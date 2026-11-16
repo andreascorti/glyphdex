@@ -2,7 +2,7 @@
 //! note file, and adding an empty drawing (frontmatter payload plus a
 //! `{canvas: id}` line) to a note. Unit tested; the workspace only wires them.
 
-use glyphdex_core::{BlockKind, Note};
+use glyphdex_core::{BlockKind, Note, vault::NoteFile};
 
 /// Payload of a freshly inserted, empty drawing.
 pub const EMPTY_DRAWING: &str =
@@ -50,11 +50,142 @@ pub fn new_note_rel<'a>(
     Ok(candidate)
 }
 
-/// Initial text of a new note.
-pub fn new_note_text(name: &str) -> String {
+/// Name of a fresh note before the user types its title.
+pub const UNTITLED: &str = "Untitled";
+
+/// The editable title of a note: its file name without `.md`.
+pub fn stem(rel: &str) -> &str {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// Check a user-typed note name; returns it without `.md` and surrounding
+/// spaces.
+fn clean_name(name: &str) -> Result<&str, String> {
     let name = name.trim();
     let name = name.strip_suffix(".md").unwrap_or(name).trim();
-    format!("# {name}\n\n")
+    if name.is_empty() {
+        return Err("Give the note a name".into());
+    }
+    if name.starts_with('.') {
+        return Err("A note name cannot start with a dot".into());
+    }
+    if name.contains(['/', '\\', ':']) || name.chars().any(char::is_control) {
+        return Err("A note name cannot contain / \\ : or control characters".into());
+    }
+    Ok(name)
+}
+
+fn taken_except<'a>(existing: impl IntoIterator<Item = &'a str>, except: &str) -> Vec<String> {
+    let except = except.to_lowercase();
+    existing
+        .into_iter()
+        .map(str::to_lowercase)
+        .filter(|e| *e != except)
+        .collect()
+}
+
+fn join_folder(folder: &str, file: &str) -> String {
+    if folder.is_empty() {
+        file.to_string()
+    } else {
+        format!("{folder}/{file}")
+    }
+}
+
+/// New path for renaming `old_rel` to `name` in the same folder. `Ok(old)`
+/// when nothing changes; an error when another note already has that name.
+pub fn rename_rel<'a>(
+    existing: impl IntoIterator<Item = &'a str>,
+    old_rel: &str,
+    name: &str,
+) -> Result<String, String> {
+    let name = clean_name(name)?;
+    let new = join_folder(folder_of(old_rel), &format!("{name}.md"));
+    if new == old_rel {
+        return Ok(new);
+    }
+    // A case-only rename (plan -> Plan) is fine; another note is not.
+    if taken_except(existing, old_rel).contains(&new.to_lowercase()) {
+        return Err(format!(
+            "A note named \u{201c}{name}\u{201d} already exists here"
+        ));
+    }
+    Ok(new)
+}
+
+/// New path for moving `old_rel` into `folder` ("" for the vault root).
+pub fn move_rel<'a>(
+    existing: impl IntoIterator<Item = &'a str>,
+    old_rel: &str,
+    folder: &str,
+) -> Result<String, String> {
+    let file = old_rel.rsplit('/').next().unwrap_or(old_rel);
+    let new = join_folder(folder, file);
+    if new == old_rel {
+        return Ok(new);
+    }
+    if taken_except(existing, old_rel).contains(&new.to_lowercase()) {
+        let place = if folder.is_empty() {
+            "the vault root"
+        } else {
+            folder
+        };
+        return Err(format!(
+            "{place} already has a note named \u{201c}{}\u{201d}",
+            stem(old_rel)
+        ));
+    }
+    Ok(new)
+}
+
+/// Rewrite the wikilinks in `text` that point at `old_rel` (resolved against
+/// the vault `files` as they were before the rename) so they point at
+/// `new_rel`. Title links (`[[Plan]]`) get the new title; path links
+/// (`[[Area/Plan]]`) get the new path. Headings and aliases are kept.
+/// Returns `None` when nothing changed.
+pub fn relink(text: &str, files: &[NoteFile], old_rel: &str, new_rel: &str) -> Option<String> {
+    let old_idx = files.iter().position(|f| f.rel == old_rel)?;
+    let note = Note::parse(text);
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for l in &note.links {
+        if crate::links::resolve_link(files, &l.target) != Some(old_idx) {
+            continue;
+        }
+        let raw = &text[l.span.clone()];
+        let Some(inner) = raw.strip_prefix("[[") else {
+            continue;
+        };
+        let end = inner.find(['#', '|', ']']).unwrap_or(inner.len());
+        let written = &inner[..end];
+        let target = written.trim();
+        let new_target = if target.contains('/') {
+            let p = new_rel.strip_suffix(".md").unwrap_or(new_rel);
+            if target.ends_with(".md") {
+                format!("{p}.md")
+            } else {
+                p.to_string()
+            }
+        } else if target.ends_with(".md") {
+            format!("{}.md", stem(new_rel))
+        } else {
+            stem(new_rel).to_string()
+        };
+        if new_target == target {
+            continue;
+        }
+        let start = l.span.start + 2;
+        edits.push((start..start + written.len(), new_target));
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut out = text.to_string();
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    for (r, t) in edits {
+        out.replace_range(r, &t);
+    }
+    Some(out)
 }
 
 /// A canvas id not used in `text` yet: `drawing`, `drawing-2`, ...
@@ -244,7 +375,78 @@ mod tests {
         }
         assert_eq!(folder_of("Area/Sub/x.md"), "Area/Sub");
         assert_eq!(folder_of("x.md"), "");
-        assert_eq!(new_note_text("Ideas.md"), "# Ideas\n\n");
+    }
+
+    fn files(rels: &[&str]) -> Vec<NoteFile> {
+        rels.iter()
+            .map(|r| NoteFile {
+                rel: (*r).to_string(),
+                mtime_ns: 0,
+                size: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rename_and_move_paths() {
+        let ex = ["Area/Plan.md", "Area/Other.md", "Top.md"];
+        assert_eq!(
+            rename_rel(ex, "Area/Plan.md", "Roadmap").unwrap(),
+            "Area/Roadmap.md"
+        );
+        assert_eq!(
+            rename_rel(ex, "Area/Plan.md", " Plan ").unwrap(),
+            "Area/Plan.md",
+            "no-op"
+        );
+        assert_eq!(
+            rename_rel(ex, "Area/Plan.md", "plan").unwrap(),
+            "Area/plan.md",
+            "case-only rename"
+        );
+        assert!(
+            rename_rel(ex, "Area/Plan.md", "other").is_err(),
+            "clash with a sibling"
+        );
+        assert!(rename_rel(ex, "Area/Plan.md", "a/b").is_err());
+        assert_eq!(move_rel(ex, "Area/Plan.md", "").unwrap(), "Plan.md");
+        assert_eq!(move_rel(ex, "Top.md", "Area").unwrap(), "Area/Top.md");
+        assert!(
+            move_rel(ex, "Top.md", "").is_ok_and(|p| p == "Top.md"),
+            "same place"
+        );
+        assert!(
+            move_rel(["A/x.md", "B/x.md"], "A/x.md", "B").is_err(),
+            "clash in the target"
+        );
+        assert_eq!(stem("Area/Plan.md"), "Plan");
+    }
+
+    #[test]
+    fn relink_rewrites_only_links_to_the_renamed_note() {
+        let f = files(&["Area/Plan.md", "Other/Plan.md", "Top.md"]);
+        // `[[Plan]]` resolves to the shallowest/alphabetical one: Area/Plan.md.
+        let text = "see [[Plan]], [[Plan#Goals|our plan]], ![[Plan]], [[Other/Plan]] and [[Top]]\n";
+        let out = relink(text, &f, "Area/Plan.md", "Area/Roadmap.md").expect("changed");
+        assert_eq!(
+            out,
+            "see [[Roadmap]], [[Roadmap#Goals|our plan]], ![[Roadmap]], [[Other/Plan]] and [[Top]]\n"
+        );
+        assert_eq!(
+            relink("no links\n", &f, "Area/Plan.md", "Area/Roadmap.md"),
+            None
+        );
+    }
+
+    #[test]
+    fn relink_updates_path_links_on_move_and_keeps_title_links() {
+        let f = files(&["Area/Plan.md", "Top.md"]);
+        let text = "[[Plan]] and [[Area/Plan]] and [[Area/Plan.md|x]]\n";
+        let out = relink(text, &f, "Area/Plan.md", "Archive/Plan.md").expect("changed");
+        assert_eq!(
+            out,
+            "[[Plan]] and [[Archive/Plan]] and [[Archive/Plan.md|x]]\n"
+        );
     }
 
     fn payload_ids(text: &str) -> Vec<String> {
