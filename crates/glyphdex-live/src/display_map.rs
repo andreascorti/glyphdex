@@ -41,6 +41,7 @@ pub struct DisplayLine {
     pub segments: Vec<(Range<usize>, Style)>,
     pieces: Vec<Piece>,
     src: Range<usize>,
+    stops: Vec<usize>,
 }
 
 fn push_segment(out: &mut Vec<(Range<usize>, Style)>, r: Range<usize>, s: Style) {
@@ -85,6 +86,7 @@ pub fn build(text: &str, spec: &LineSpec, active: bool) -> DisplayLine {
         segments: Vec::new(),
         pieces: Vec::new(),
         src: src.clone(),
+        stops: Vec::new(),
     };
     let marker = |at: usize| {
         active
@@ -137,6 +139,7 @@ pub fn build(text: &str, spec: &LineSpec, active: bool) -> DisplayLine {
             kind: PieceKind::Glyph,
         });
         push_segment(&mut d.segments, 0..d.text.len(), Style::default());
+        d.stops = d.compute_stops(text);
         return d;
     }
     let mut at = src.start;
@@ -162,6 +165,7 @@ pub fn build(text: &str, spec: &LineSpec, active: bool) -> DisplayLine {
         at = r.end;
     }
     copy(&mut d, at..src.end);
+    d.stops = d.compute_stops(text);
     d
 }
 
@@ -197,7 +201,11 @@ impl DisplayLine {
     }
 
     /// Valid caret stops, as source offsets (see the module docs).
-    pub fn stops(&self, text: &str) -> Vec<usize> {
+    pub fn stops(&self) -> &[usize] {
+        &self.stops
+    }
+
+    fn compute_stops(&self, text: &str) -> Vec<usize> {
         let line = &text[self.src.clone()];
         let inside = |at: usize| {
             self.pieces
@@ -213,7 +221,7 @@ impl DisplayLine {
 
     /// The source offset for display offset `d` (a click, or a vertical move
     /// landing on this line); always a caret stop.
-    pub fn disp_to_src(&self, text: &str, d: usize) -> usize {
+    pub fn disp_to_src(&self, d: usize) -> usize {
         let mut d = d.min(self.text.len());
         while !self.text.is_char_boundary(d) {
             d -= 1;
@@ -227,8 +235,9 @@ impl DisplayLine {
             };
         }
         let mut hits = self
-            .stops(text)
-            .into_iter()
+            .stops
+            .iter()
+            .copied()
             .filter(|s| self.src_to_disp(*s) == d);
         let first = hits.next();
         let last = hits.next_back().or(first);
@@ -309,28 +318,28 @@ mod tests {
         // `# T`: a click before T lands after `# `.
         let t = "# T";
         let (d, _) = line(t, 0, false);
-        assert_eq!(d.disp_to_src(t, 0), 2);
-        assert_eq!(d.disp_to_src(t, 1), 3);
+        assert_eq!(d.disp_to_src(0), 2);
+        assert_eq!(d.disp_to_src(1), 3);
         // `a **b** c`
         let t = "a **b** c";
         let (d, _) = line(t, 0, false);
         assert_eq!(d.text, "a b c");
-        assert_eq!(d.disp_to_src(t, 0), 0);
-        assert_eq!(d.disp_to_src(t, 2), 2, "before the opening marker");
-        assert_eq!(d.disp_to_src(t, 3), 5, "before the closing marker");
-        assert_eq!(d.disp_to_src(t, 5), 9);
+        assert_eq!(d.disp_to_src(0), 0);
+        assert_eq!(d.disp_to_src(2), 2, "before the opening marker");
+        assert_eq!(d.disp_to_src(3), 5, "before the closing marker");
+        assert_eq!(d.disp_to_src(5), 9);
         // `**b**` alone: start is inside the bold, end is after it.
         let t = "**b**";
         let (d, _) = line(t, 0, false);
-        assert_eq!(d.disp_to_src(t, 0), 2);
-        assert_eq!(d.disp_to_src(t, 1), 5);
+        assert_eq!(d.disp_to_src(0), 2);
+        assert_eq!(d.disp_to_src(1), 5);
     }
 
     #[test]
     fn caret_is_never_inside_hidden_syntax() {
         let t = "x **bold** [a](http://u.v) [[W|al]] - [ ] t";
         let (d, s) = line(t, 0, false);
-        for st in d.stops(t) {
+        for &st in d.stops() {
             assert!(
                 !s.hidden.iter().any(|h| h.start < st && st < h.end),
                 "{st} inside hidden"
@@ -338,8 +347,8 @@ mod tests {
         }
         for disp in 0..=d.text.len() {
             if d.text.is_char_boundary(disp) {
-                let src = d.disp_to_src(t, disp);
-                assert!(d.stops(t).contains(&src));
+                let src = d.disp_to_src(disp);
+                assert!(d.stops().contains(&src));
             }
         }
     }
@@ -405,14 +414,14 @@ mod tests {
             let sp = spec(&t, &infos[0]);
             for active in [false, true] {
                 let d = build(&t, &sp, active);
-                let stops = d.stops(&t);
+                let stops = d.stops().to_vec();
                 assert!(!stops.is_empty(), "{t:?}");
                 // display -> source -> display is the identity.
                 for disp in 0..=d.text.len() {
                     if !d.text.is_char_boundary(disp) || d.glyph_containing(disp).is_some() {
                         continue;
                     }
-                    let s = d.disp_to_src(&t, disp);
+                    let s = d.disp_to_src(disp);
                     assert!(
                         t.is_char_boundary(s) && d.source().contains(&s) || s == d.source().end
                     );
@@ -429,7 +438,7 @@ mod tests {
                     assert!(disp >= last, "{t:?} not monotonic");
                     last = disp;
                     assert!(d.text.is_char_boundary(disp), "{t:?}");
-                    let s2 = d.disp_to_src(&t, disp);
+                    let s2 = d.disp_to_src(disp);
                     assert_eq!(d.src_to_disp(s2), disp, "{t:?}");
                 }
                 if active {
@@ -455,7 +464,7 @@ mod tests {
                 if !inactive.text.is_char_boundary(disp) {
                     continue;
                 }
-                let src = inactive.disp_to_src(doc, disp);
+                let src = inactive.disp_to_src(disp);
                 // Activating the line: display == source, so the caret is at
                 // `src - line start`, before the source char `src`.
                 assert_eq!(active.src_to_disp(src), src - info.range.start);
