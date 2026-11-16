@@ -37,11 +37,39 @@ impl Appearance {
     }
 }
 
+/// How a note is edited: raw markdown, or rendered with the block under the
+/// caret shown as source (Obsidian's "Live Preview").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditMode {
+    Source,
+    #[default]
+    Live,
+}
+
+impl EditMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Live => "live",
+        }
+    }
+
+    /// Anything but `"source"` is the default, Live preview.
+    fn parse(s: &str) -> Self {
+        match s {
+            "source" => Self::Source,
+            _ => Self::Live,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Config {
     /// The dex folder.
     pub dex: Option<PathBuf>,
     pub appearance: Appearance,
+    /// The editing flavour Cmd+E opens.
+    pub edit_mode: EditMode,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
 }
@@ -76,9 +104,14 @@ impl Config {
             .remove("appearance")
             .and_then(|a| a.as_str().map(Appearance::parse))
             .unwrap_or_default();
+        let edit_mode = other
+            .remove("edit_mode")
+            .and_then(|a| a.as_str().map(EditMode::parse))
+            .unwrap_or_default();
         Ok(Config {
             dex,
             appearance,
+            edit_mode,
             other,
         })
     }
@@ -102,6 +135,7 @@ impl Config {
             map.insert("dex".into(), json!(d.to_string_lossy()));
         }
         map.insert("appearance".into(), json!(self.appearance.as_str()));
+        map.insert("edit_mode".into(), json!(self.edit_mode.as_str()));
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -156,6 +190,21 @@ mod tests {
         assert_eq!(again.appearance, Appearance::System);
         assert_eq!(again.dex, c.dex);
         assert!(std::fs::read_to_string(&p).unwrap().contains("\"future\""));
+    }
+
+    #[test]
+    fn the_edit_mode_round_trips_and_defaults_to_live() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"dex":"/x"}"#).unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert_eq!(c.edit_mode, EditMode::Live, "absent key");
+        c.edit_mode = EditMode::Source;
+        c.save_to(&p).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("\"source\""));
+        assert_eq!(Config::load_from(&p).unwrap().edit_mode, EditMode::Source);
+        std::fs::write(&p, r#"{"edit_mode":"bogus"}"#).unwrap();
+        assert_eq!(Config::load_from(&p).unwrap().edit_mode, EditMode::Live);
     }
 
     #[test]

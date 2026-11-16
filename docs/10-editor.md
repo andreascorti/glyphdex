@@ -4,6 +4,8 @@ The markdown editing experience. This is most of the app and the biggest MVP ris
 
 ## Editing mode: live preview (from Obsidian)
 
+**Status:** shipped as block editing, not per-line concealment (ADR 0008). Edit has two flavours, Source and Live preview (default, saved as `edit_mode` in the settings file); in Live the block you click shows its markdown, every other block is rendered. Limits are listed in the ADR.
+
 A single surface where markdown renders formatted in place while you type, and the raw syntax reveals only on the line/block the cursor is in. Not a split source/preview pane by default.
 
 - Typing `**bold**` shows bold; placing the cursor inside reveals the `**` markers for editing.

@@ -23,6 +23,7 @@ mod canvas_tool;
 mod export;
 mod home;
 mod import;
+mod live_preview;
 mod palette;
 mod session;
 mod task_edit;
