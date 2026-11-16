@@ -761,7 +761,13 @@ impl Conv {
                     push_text(&mut run.nodes, &s, marks);
                 }
                 Event::Code(s) => {
-                    let mut m = marks.to_vec();
+                    // ADF allows only link marks beside `code`; bold or italic
+                    // around inline code is dropped.
+                    let mut m: Vec<Value> = marks
+                        .iter()
+                        .filter(|m| m["type"] == "link")
+                        .cloned()
+                        .collect();
                     m.push(json!({"type": "code"}));
                     run.nodes.push(text(&s, &m));
                 }
