@@ -40,6 +40,13 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
 /// The Tasks plugin follows the Obsidian locale; Sunday is inferred (Phase 1 report).
 const FIRST_DAY: Weekday = Weekday::Sun;
 
+/// Supplied 64 px app icon (iconset `icon_32x32@2x`), shown at 24 px (retina 2x).
+const BRAND_ICON_PNG: &[u8] = include_bytes!("../assets/brand/glyphdex-64.png");
+const BRAND_ICON_SIZE: f32 = 24.0;
+static BRAND_ICON: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
+    std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, BRAND_ICON_PNG.to_vec()))
+});
+
 /// A note ready to render: body without frontmatter plus its drawings.
 pub struct LoadedNote {
     /// Bumped per load so the markdown view and parse cache never go stale.
@@ -673,14 +680,33 @@ impl Workspace {
             .border_color(theme.border)
             .p_2()
             .child(
-                Button::new("home")
-                    .label("Home")
-                    .when(self.view == View::Home, |b| b.primary())
+                div()
+                    .id("home")
+                    .h(px(32.0))
+                    .px_2()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .when(self.view == View::Home, |d| d.bg(theme.accent))
+                    .hover(|d| d.bg(theme.accent))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_home();
                         this.view = View::Home;
                         cx.notify();
-                    })),
+                    }))
+                    .child(
+                        img(BRAND_ICON.clone())
+                            .size(px(BRAND_ICON_SIZE))
+                            .flex_none()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .child("Glyphdex"),
             )
             .child(Input::new(&self.search))
             .child(
@@ -1387,5 +1413,13 @@ mod ui_tests {
             assert_eq!(c[4], 1, "the undated task has no date");
             assert_eq!(ws.view, View::Home, "a vault opens on Home");
         });
+    }
+
+    #[test]
+    fn brand_icon_is_a_64px_png() {
+        let b = BRAND_ICON_PNG;
+        assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+        let dim = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
+        assert_eq!((dim(16), dim(20)), (64, 64), "IHDR width and height");
     }
 }
