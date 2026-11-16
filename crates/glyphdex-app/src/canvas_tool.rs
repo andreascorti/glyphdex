@@ -8,7 +8,7 @@
 
 use glyphdex_draw::{
     binding::P,
-    edit::{Editor, Handle, hit},
+    edit::{Editor, Handle, StylePatch, hit},
     schema::Drawing,
 };
 use gpui_kit::assets::IconName;
@@ -601,6 +601,108 @@ impl CanvasCtl {
     pub fn to_json(&self) -> Option<String> {
         self.editor.scene.to_json().ok()
     }
+
+    // ---- style panel ------------------------------------------------------
+
+    /// What the style panel shows: the shared style of the selection, or the
+    /// style new elements will get when nothing is selected.
+    pub fn panel_style(&self) -> StylePatch {
+        if self.editor.selection.is_empty() {
+            self.editor.default_style.clone()
+        } else {
+            self.editor.selection_style()
+        }
+    }
+
+    /// Apply one style choice: to the selection (one undo step) and, as in
+    /// Excalidraw, to the style of elements created next.
+    pub fn apply_style(&mut self, patch: &StylePatch) -> Outcome {
+        merge_patch(&mut self.editor.default_style, patch);
+        if self.editor.selection.is_empty() {
+            return Outcome::Redraw;
+        }
+        let r = self.editor.set_style(patch);
+        self.editor.end_gesture();
+        match r {
+            Ok(Some(_)) => Outcome::Changed,
+            _ => Outcome::Redraw,
+        }
+    }
+
+    // ---- clipboard ---------------------------------------------------------
+
+    /// Excalidraw clipboard JSON of the selection.
+    pub fn copy(&self) -> Option<String> {
+        self.editor.copy_selection()
+    }
+
+    /// Copy then delete the selection.
+    pub fn cut(&mut self) -> (Option<String>, Outcome) {
+        match self.editor.cut_selection() {
+            Ok(Some(json)) => (Some(json), Outcome::Changed),
+            _ => (None, Outcome::Redraw),
+        }
+    }
+
+    /// Paste clipboard JSON centred at a view point, or offset when `None`.
+    /// Text that is not a drawing is pasted as a text element.
+    pub fn paste(&mut self, text: &str, at_view: Option<P>) -> Outcome {
+        let at = at_view.map(|v| self.cam.to_scene(v));
+        self.tool = Tool::Select;
+        let ok = match self.editor.paste(text, at) {
+            Ok(ids) => !ids.is_empty(),
+            Err(_) => {
+                // Plain text: drop it as a text element where the pointer is.
+                let t = text.trim();
+                let p = at.unwrap_or([self.cam.x + 40.0, self.cam.y + 40.0]);
+                !t.is_empty() && self.editor.create_text(p[0], p[1], t).is_ok()
+            }
+        };
+        self.editor.end_gesture();
+        if ok {
+            Outcome::Changed
+        } else {
+            Outcome::Redraw
+        }
+    }
+
+    pub fn duplicate(&mut self) -> Outcome {
+        let r = self.editor.duplicate_selection();
+        self.editor.end_gesture();
+        match r {
+            Ok(ids) if !ids.is_empty() => Outcome::Changed,
+            _ => Outcome::Redraw,
+        }
+    }
+
+    /// Finish a drag whose pointer-up never arrived (released outside the
+    /// window). Returns `Changed` if the unfinished drag modified the scene.
+    pub fn finish_dangling_drag(&mut self) -> Outcome {
+        if self.drag == Drag::None {
+            return Outcome::Redraw;
+        }
+        let last = self.down_at.unwrap_or([0.0, 0.0]);
+        // A far point so it never counts as a click.
+        self.pointer_up([last[0] + 1e6, last[1] + 1e6])
+    }
+}
+
+/// Overlay the `Some` fields of `patch` onto `into`.
+fn merge_patch(into: &mut StylePatch, patch: &StylePatch) {
+    macro_rules! take {
+        ($($f:ident),*) => {$( if patch.$f.is_some() { into.$f = patch.$f.clone(); } )*};
+    }
+    take!(
+        stroke_color,
+        background_color,
+        fill_style,
+        stroke_width,
+        stroke_style,
+        opacity,
+        roundness,
+        font_size,
+        text_align
+    );
 }
 
 /// Middle of an arrow or line, along its points.
@@ -781,6 +883,114 @@ mod tests {
         let json = c.to_json().expect("json");
         assert!(!json.contains('\n'));
         assert!(schema::parse(&json).is_ok());
+    }
+
+    fn select_gateway(c: &mut CanvasCtl) {
+        c.pointer_down([300.0, 50.0], false, 1);
+        c.pointer_up([300.0, 50.0]);
+        assert_eq!(c.editor.selection, vec!["g".to_string()]);
+    }
+
+    #[test]
+    fn style_applies_to_the_selection_and_to_new_shapes() {
+        use glyphdex_draw::edit::{StrokeStyle, StylePatch};
+        let mut c = demo_ctl();
+        select_gateway(&mut c);
+        let red = StylePatch {
+            stroke_color: Some("#e03131".into()),
+            ..Default::default()
+        };
+        assert_eq!(c.apply_style(&red), Outcome::Changed);
+        assert_eq!(el(&c, "g").stroke_color.as_deref(), Some("#e03131"));
+        assert_eq!(c.panel_style().stroke_color.as_deref(), Some("#e03131"));
+        let dashed = StylePatch {
+            stroke_style: Some(StrokeStyle::Dashed),
+            ..Default::default()
+        };
+        let before = el(&c, "g").stroke_style.clone();
+        c.apply_style(&dashed);
+        assert_eq!(el(&c, "g").stroke_style.as_deref(), Some("dashed"));
+        c.undo();
+        assert_eq!(
+            el(&c, "g").stroke_style,
+            before,
+            "undo restores the previous stroke style"
+        );
+        assert_eq!(
+            el(&c, "g").stroke_color.as_deref(),
+            Some("#e03131"),
+            "one undo per choice"
+        );
+
+        // With nothing selected the choice becomes the style of new shapes.
+        c.editor.clear_selection();
+        assert_eq!(c.apply_style(&red), Outcome::Redraw);
+        c.tool = Tool::Rectangle;
+        c.pointer_down([0.0, 300.0], false, 1);
+        c.pointer_move([80.0, 340.0], false);
+        c.pointer_up([80.0, 340.0]);
+        let id = c.editor.selection[0].clone();
+        assert_eq!(el(&c, &id).stroke_color.as_deref(), Some("#e03131"));
+    }
+
+    #[test]
+    fn copy_paste_brings_the_label_along_in_one_undo_step() {
+        let mut c = demo_ctl();
+        select_gateway(&mut c);
+        let n0 = c.editor.scene.live().count();
+        let json = c.copy().expect("something to copy");
+        assert!(json.contains("excalidraw/clipboard"));
+        assert_eq!(c.paste(&json, Some([360.0, 400.0])), Outcome::Changed);
+        assert_eq!(c.editor.scene.live().count(), n0 + 2, "box and its label");
+        let pasted = c.editor.selection.clone();
+        assert!(!pasted.contains(&"g".to_string()), "fresh ids");
+        c.undo();
+        assert_eq!(c.editor.scene.live().count(), n0, "paste is one undo step");
+    }
+
+    #[test]
+    fn cut_then_paste_and_duplicate() {
+        let mut c = demo_ctl();
+        select_gateway(&mut c);
+        let n0 = c.editor.scene.live().count();
+        let (json, out) = c.cut();
+        assert_eq!(out, Outcome::Changed);
+        assert_eq!(c.editor.scene.live().count(), n0 - 2);
+        c.paste(&json.expect("cut json"), None);
+        assert_eq!(c.editor.scene.live().count(), n0);
+        assert_eq!(c.duplicate(), Outcome::Changed);
+        assert_eq!(c.editor.scene.live().count(), n0 + 2);
+    }
+
+    #[test]
+    fn pasting_plain_text_makes_a_text_element() {
+        let mut c = demo_ctl();
+        let n0 = c.editor.scene.live().count();
+        assert_eq!(
+            c.paste("hello world", Some([10.0, 500.0])),
+            Outcome::Changed
+        );
+        assert_eq!(c.editor.scene.live().count(), n0 + 1);
+        assert_eq!(c.paste("   ", None), Outcome::Redraw);
+    }
+
+    #[test]
+    fn a_drag_released_outside_the_window_is_still_persisted() {
+        let mut c = demo_ctl();
+        c.pointer_down([300.0, 50.0], false, 1);
+        assert_eq!(
+            c.pointer_move([340.0, 50.0], false),
+            Outcome::Redraw,
+            "no save mid-drag"
+        );
+        // The pointer-up never arrives.
+        assert_eq!(c.finish_dangling_drag(), Outcome::Changed);
+        assert_eq!(c.drag, Drag::None);
+        assert_eq!(
+            c.finish_dangling_drag(),
+            Outcome::Redraw,
+            "nothing left to finish"
+        );
     }
 
     #[test]
