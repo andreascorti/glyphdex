@@ -18,7 +18,9 @@ gpui_kit::assets::icon_assets!(
         Trash,
         ZoomOut,
         ZoomIn,
-        Maximize
+        Maximize,
+        Copy,
+        ClipboardPaste
     ]
 );
 
@@ -64,6 +66,8 @@ mod tests {
             IconName::ZoomOut,
             IconName::ZoomIn,
             IconName::Maximize,
+            IconName::Copy,
+            IconName::ClipboardPaste,
         ];
         for icon in icons {
             let path = icon.path();

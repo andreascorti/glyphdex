@@ -18,7 +18,10 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use glyphdex_draw::schema::Drawing;
+use glyphdex_draw::{
+    edit::{Roundness, StrokeStyle, StylePatch},
+    schema::Drawing,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -50,6 +53,8 @@ pub struct CanvasEditor {
     text_input: Entity<InputState>,
     text_target: Option<TextTarget>,
     fitted: bool,
+    /// Last pointer position over the canvas (view space), for paste.
+    last_pointer: Option<[f64; 2]>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -77,6 +82,7 @@ impl CanvasEditor {
             text_input,
             text_target: None,
             fitted: false,
+            last_pointer: None,
             _subscriptions: vec![sub],
         }
     }
@@ -145,6 +151,64 @@ impl CanvasEditor {
         }
     }
 
+    /// Finish a drag whose pointer-up never arrived (released outside the
+    /// window), persisting it if it changed the scene.
+    fn finish_dangling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let o = self.ctl.finish_dangling_drag();
+        if o == Outcome::Changed {
+            self.apply(o, window, cx);
+        }
+    }
+
+    /// Commit everything and leave the editor.
+    fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
+        self.finish_dangling(window, cx);
+        // Always hand over the final drawing: a no-op downstream when unchanged.
+        self.emit_changed(cx);
+        cx.emit(CanvasEvent::Done);
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(json) = self.ctl.copy() {
+            cx.write_to_clipboard(ClipboardItem::new_string(json));
+        }
+    }
+
+    fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (json, out) = self.ctl.cut();
+        if let Some(json) = json {
+            cx.write_to_clipboard(ClipboardItem::new_string(json));
+        }
+        self.apply(out, window, cx);
+    }
+
+    /// Paste at the pointer when it is over the canvas, else offset.
+    pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let b = self.bounds.get();
+        let (w, h) = (
+            f64::from(f32::from(b.size.width)),
+            f64::from(f32::from(b.size.height)),
+        );
+        let at = self
+            .last_pointer
+            .filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= w && p[1] <= h);
+        let out = self.ctl.paste(text, at);
+        self.apply(out, window, cx);
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        self.paste_text(&text, window, cx);
+    }
+
+    pub fn style(&mut self, patch: StylePatch, window: &mut Window, cx: &mut Context<Self>) {
+        let out = self.ctl.apply_style(&patch);
+        self.apply(out, window, cx);
+    }
+
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.ctl.tool = tool;
         self.ctl.editor.clear_selection();
@@ -197,6 +261,21 @@ impl CanvasEditor {
                 self.ctl.editor.select_all();
                 Outcome::Redraw
             }
+            ("c", true, false) => {
+                self.copy(cx);
+                Outcome::Redraw
+            }
+            ("x", true, false) => {
+                cx.stop_propagation();
+                self.cut(window, cx);
+                return;
+            }
+            ("v", true, false) => {
+                cx.stop_propagation();
+                self.paste(window, cx);
+                return;
+            }
+            ("d", true, false) => self.ctl.duplicate(),
             ("backspace" | "delete", false, _) => self.ctl.delete_selection(),
             ("escape", _, _) => {
                 self.ctl.editor.clear_selection();
@@ -285,6 +364,29 @@ impl CanvasEditor {
                         this.apply(o, window, cx);
                     })),
             )
+            .child(
+                Button::new("copy")
+                    .icon(Icon::new(IconName::Copy))
+                    .tooltip("Copy (Cmd+C)")
+                    .ghost()
+                    .small()
+                    .disabled(!has_sel)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle(window, cx);
+                        this.copy(cx);
+                    })),
+            )
+            .child(
+                Button::new("paste")
+                    .icon(Icon::new(IconName::ClipboardPaste))
+                    .tooltip("Paste (Cmd+V)")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle(window, cx);
+                        this.paste(window, cx);
+                    })),
+            )
             .child(div().w(px(12.0)))
             .child(
                 Button::new("zoom-out")
@@ -323,10 +425,7 @@ impl CanvasEditor {
                     .label("Done")
                     .primary()
                     .small()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.settle(window, cx);
-                        cx.emit(CanvasEvent::Done);
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.done(window, cx))),
             )
     }
 
@@ -534,8 +633,9 @@ impl Render for CanvasEditor {
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {
                         e.update(cx, |this, cx| {
+                            let v = this.view_pt(ev.position);
+                            this.last_pointer = Some(v);
                             if this.ctl.drag != Drag::None {
-                                let v = this.view_pt(ev.position);
                                 let o = this.ctl.pointer_move(v, ev.modifiers.shift);
                                 this.apply(o, window, cx);
                             }
@@ -583,6 +683,7 @@ impl Render for CanvasEditor {
                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                             // A press outside the in-place editor commits it.
                             this.settle(window, cx);
+                            this.finish_dangling(window, cx);
                             this.focus(window, cx);
                             let v = this.view_pt(ev.position);
                             let o = this.ctl.pointer_down(v, ev.modifiers.shift, ev.click_count);
@@ -601,8 +702,262 @@ impl Render for CanvasEditor {
                         cx.notify();
                     }))
                     .child(surface)
-                    .children(self.render_inline_editor(cx)),
+                    .children(self.render_inline_editor(cx))
+                    .children(self.render_style_panel(cx)),
             )
+    }
+}
+
+// ---- style panel ---------------------------------------------------------
+
+/// Excalidraw's default palettes.
+const STROKES: [&str; 5] = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00"];
+const FILLS: [&str; 5] = ["transparent", "#ffc9c9", "#b2f2bb", "#a5d8ff", "#ffec99"];
+const WIDTHS: [(f64, &str); 3] = [(1.0, "Thin"), (2.0, "Bold"), (4.0, "Extra bold")];
+const FONT_SIZES: [(f64, &str); 4] = [(16.0, "S"), (20.0, "M"), (28.0, "L"), (36.0, "XL")];
+const OPACITIES: [f64; 4] = [25.0, 50.0, 75.0, 100.0];
+
+fn hex_color(c: &str) -> Option<Hsla> {
+    let (r, g, b, a) = crate::canvas::parse_color(c)?;
+    let mut h: Hsla = rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).into();
+    h.a = a;
+    Some(h)
+}
+
+impl CanvasEditor {
+    /// One option cell: highlighted when `selected`, applies `patch` on click.
+    fn option_cell(
+        &self,
+        id: SharedString,
+        selected: bool,
+        tooltip: &'static str,
+        content: AnyElement,
+        patch: StylePatch,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .id(id)
+            .size(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(if selected {
+                rgb(ACCENT).into()
+            } else {
+                theme.border
+            })
+            .when(selected, |d| d.bg(theme.accent))
+            .hover(|d| d.bg(theme.accent))
+            .cursor_pointer()
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.style(patch.clone(), window, cx);
+            }))
+            .child(content)
+    }
+
+    fn panel_row(title: &'static str, cx: &App) -> Div {
+        div().flex().flex_col().gap_1().child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(title),
+        )
+    }
+
+    /// The style panel: shown while something is selected or a drawing tool
+    /// is active, like Excalidraw. Choices apply to the selection and to the
+    /// next shapes drawn.
+    fn render_style_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.ctl.editor.selection.is_empty() && self.ctl.tool == Tool::Select {
+            return None;
+        }
+        if self.text_target.is_some() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let cur = self.ctl.panel_style();
+        let swatch = |c: &str| -> AnyElement {
+            match hex_color(c) {
+                Some(col) => div()
+                    .size(px(18.0))
+                    .rounded_sm()
+                    .bg(col)
+                    .border_1()
+                    .border_color(gpui_kit::black().opacity(0.15))
+                    .into_any_element(),
+                None => div()
+                    .size(px(18.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("∅")
+                    .into_any_element(),
+            }
+        };
+
+        let mut stroke = div().flex().gap_1();
+        for (i, c) in STROKES.into_iter().enumerate() {
+            let p = StylePatch {
+                stroke_color: Some(c.into()),
+                ..Default::default()
+            };
+            let sel = cur.stroke_color.as_deref() == Some(c);
+            stroke = stroke.child(self.option_cell(
+                format!("st-stroke-{i}").into(),
+                sel,
+                "Stroke colour",
+                swatch(c),
+                p,
+                cx,
+            ));
+        }
+        let mut fill = div().flex().gap_1();
+        for (i, c) in FILLS.into_iter().enumerate() {
+            let p = StylePatch {
+                background_color: Some(c.into()),
+                ..Default::default()
+            };
+            let sel = cur.background_color.as_deref() == Some(c);
+            fill = fill.child(self.option_cell(
+                format!("st-fill-{i}").into(),
+                sel,
+                "Background",
+                swatch(c),
+                p,
+                cx,
+            ));
+        }
+        let mut widths = div().flex().gap_1();
+        for (i, (w, tip)) in WIDTHS.into_iter().enumerate() {
+            let p = StylePatch {
+                stroke_width: Some(w),
+                ..Default::default()
+            };
+            let bar = div()
+                .w(px(16.0))
+                .h(px(w as f32 + 0.5))
+                .rounded_full()
+                .bg(theme.foreground)
+                .into_any_element();
+            widths = widths.child(self.option_cell(
+                format!("st-w-{i}").into(),
+                cur.stroke_width == Some(w),
+                tip,
+                bar,
+                p,
+                cx,
+            ));
+        }
+        let mut styles = div().flex().gap_1();
+        for (i, (st, glyph, tip)) in [
+            (StrokeStyle::Solid, "—", "Solid"),
+            (StrokeStyle::Dashed, "- -", "Dashed"),
+            (StrokeStyle::Dotted, "···", "Dotted"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = StylePatch {
+                stroke_style: Some(st),
+                ..Default::default()
+            };
+            styles = styles.child(self.option_cell(
+                format!("st-s-{i}").into(),
+                cur.stroke_style == Some(st),
+                tip,
+                div().text_sm().child(glyph).into_any_element(),
+                p,
+                cx,
+            ));
+        }
+        let mut edges = div().flex().gap_1();
+        for (i, (r, glyph, tip)) in [
+            (Roundness::Sharp, "┌", "Sharp"),
+            (Roundness::Round, "╭", "Round"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = StylePatch {
+                roundness: Some(r),
+                ..Default::default()
+            };
+            edges = edges.child(self.option_cell(
+                format!("st-e-{i}").into(),
+                cur.roundness == Some(r),
+                tip,
+                div().text_sm().child(glyph).into_any_element(),
+                p,
+                cx,
+            ));
+        }
+        let mut fonts = div().flex().gap_1();
+        for (i, (size, label)) in FONT_SIZES.into_iter().enumerate() {
+            let p = StylePatch {
+                font_size: Some(size),
+                ..Default::default()
+            };
+            fonts = fonts.child(self.option_cell(
+                format!("st-f-{i}").into(),
+                cur.font_size == Some(size),
+                "Font size",
+                div().text_xs().child(label).into_any_element(),
+                p,
+                cx,
+            ));
+        }
+        let mut opac = div().flex().gap_1();
+        for (i, o) in OPACITIES.into_iter().enumerate() {
+            let p = StylePatch {
+                opacity: Some(o),
+                ..Default::default()
+            };
+            opac = opac.child(self.option_cell(
+                format!("st-o-{i}").into(),
+                cur.opacity == Some(o),
+                "Opacity",
+                div().text_xs().child(format!("{o:.0}")).into_any_element(),
+                p,
+                cx,
+            ));
+        }
+
+        Some(
+            div()
+                .id("style-panel")
+                .absolute()
+                .top(px(12.0))
+                .left(px(12.0))
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .shadow_md()
+                // Clicks in the panel must not reach the canvas (no deselect).
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Self::panel_row("Stroke", cx).child(stroke))
+                .child(Self::panel_row("Background", cx).child(fill))
+                .child(Self::panel_row("Stroke width", cx).child(widths))
+                .child(Self::panel_row("Stroke style", cx).child(styles))
+                .child(Self::panel_row("Edges", cx).child(edges))
+                .child(Self::panel_row("Font size", cx).child(fonts))
+                .child(Self::panel_row("Opacity", cx).child(opac)),
+        )
     }
 }
 
@@ -659,6 +1014,89 @@ mod tests {
             changed,
             _sub,
         }
+    }
+
+    fn with_editor<R>(
+        cx: &mut TestAppContext,
+        f: &Fx,
+        run: impl FnOnce(&mut CanvasEditor, &mut Window, &mut Context<CanvasEditor>) -> R,
+    ) -> R {
+        cx.update_window(f.window, |_, window, cx| {
+            f.editor.update(cx, |e, cx| run(e, window, cx))
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn done_saves_a_drag_whose_release_never_arrived(cx: &mut TestAppContext) {
+        let f = open(cx);
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.pointer_down([300.0, 50.0], false, 1);
+            e.apply(o, window, cx);
+            let o = e.ctl.pointer_move([360.0, 50.0], false);
+            e.apply(o, window, cx);
+            // The mouse is released outside the window: no pointer-up.
+        });
+        cx.run_until_parked();
+        assert_eq!(*f.changed.borrow(), 0, "nothing emitted mid-drag");
+        with_editor(cx, &f, |e, window, cx| e.done(window, cx));
+        cx.run_until_parked();
+        assert!(
+            *f.changed.borrow() >= 1,
+            "Done hands over the moved drawing"
+        );
+        let x = cx.update(|cx| f.editor.read(cx).ctl.editor.scene.get("g").expect("g").x);
+        assert_eq!(x, 340.0);
+    }
+
+    #[gpui_kit::test]
+    fn a_new_press_after_a_lost_release_persists_the_drag(cx: &mut TestAppContext) {
+        let f = open(cx);
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.pointer_down([300.0, 50.0], false, 1);
+            e.apply(o, window, cx);
+            let o = e.ctl.pointer_move([320.0, 50.0], false);
+            e.apply(o, window, cx);
+            e.finish_dangling(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*f.changed.borrow(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn style_and_paste_from_the_view_emit_changes(cx: &mut TestAppContext) {
+        let f = open(cx);
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.pointer_down([300.0, 50.0], false, 1);
+            e.apply(o, window, cx);
+            let o = e.ctl.pointer_up([300.0, 50.0]);
+            e.apply(o, window, cx);
+            e.style(
+                StylePatch {
+                    background_color: Some("#ffc9c9".into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            let json = e.ctl.copy().expect("copy");
+            e.paste_text(&json, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *f.changed.borrow(),
+            2,
+            "one for the style, one for the paste"
+        );
+        let (bg, n) = cx.update(|cx| {
+            let ed = &f.editor.read(cx).ctl.editor;
+            (
+                ed.scene.get("g").and_then(|g| g.background_color.clone()),
+                ed.scene.live().count(),
+            )
+        });
+        assert_eq!(bg.as_deref(), Some("#ffc9c9"));
+        assert_eq!(n, 14, "12 elements plus the pasted box and its label");
     }
 
     /// Double-click the Gateway box ("g", labelled "Gateway") at view (300, 50).
