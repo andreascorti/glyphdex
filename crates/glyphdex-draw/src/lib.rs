@@ -10,6 +10,7 @@ pub mod binding;
 pub mod edit;
 pub mod font;
 pub mod label;
+pub mod layout;
 pub mod oracle;
 pub mod scene;
 pub mod schema;
