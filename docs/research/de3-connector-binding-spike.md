@@ -51,7 +51,9 @@ Box with 7 bound arrows in `secure-bootstrap-current.excalidraw.md`, moved by (1
 
 Caveat: arrow endpoints on a moved box jump when the stored end was inside the shape; that matches Excalidraw.
 
-## Verdict: DE3 risk reduced to low (effectively retired for geometry)
+## Verdict: DE3 risk reduced (geometry sound, not fully retired)
+
+Corrected by the lead after review of the renders (the worker's original verdict said "low, effectively retired for geometry"). Endpoint geometry is proven on 1090 real ends. Two gaps remain that the stats do not show: (1) labels bound to ARROWS (279 text elements in the vault carry a `containerId` that is an arrow) do not follow their arrow when a shape moves; only labels inside shapes are recentered; (2) the SVG renderer draws arrows through their labels with no gap, unlike Excalidraw. Follow-up work is tracked in `13-implementation-plan.md` Phase 3.
 
 The hard math is done, tested on 1090 real ends. Remaining: creating bindings by drag with hover snapping (about 3 days), arrow point editing and curve control (about 3 days), multi-select move re-route with simultaneous updates (about 1 day), arrow rotation (1 day), a proper curved-path renderer matching Excalidraw (2 days). Total about 2 weeks inside Phase 3.
 

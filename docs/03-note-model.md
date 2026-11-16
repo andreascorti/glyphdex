@@ -37,6 +37,20 @@ This mirrors how text-sourced diagrams already work (small reference in prose, d
 
 Implementation note: the inline canvas block is rendered through gpui-component's public `MarkdownPlugin` API (a block plugin that parses the placeholder and renders the glyphdex canvas entity in the document flow). Confirmed viable by the embed-canvas spike (ADR 0007, `research/gpui-embed-canvas-spike.md`).
 
+### Canvas payload format (defined in Phase 1, was open)
+
+The payload lives in the frontmatter under `canvases:`, a map from canvas id to an Excalidraw scene object (`elements`, `appState`, optional `files`). The scene is written in YAML flow style, which is JSON, so it is a valid YAML value and parsers need nothing special:
+
+```
+---
+title: My architecture
+canvases:
+  diag1: {"type":"excalidraw","version":2,"elements":[...],"appState":{}}
+---
+```
+
+The placeholder in the prose is a line containing only `{canvas: diag1}`. The existing vault uses Obsidian's `.excalidraw.md` wrapper (LZ-String compressed), not this format; reading those is import, which is post-MVP, but `glyphdex-draw` already loads both. Real data check (Phase 1): the user's vault has 0 notes using `canvases:`, so this format is unit-tested only until Phase 2 produces one.
+
 ## Images
 
 Pasted screenshots (162 across the vault) are NOT embedded base64 in the prose. They are content-addressed sidecar files referenced by hash, even in the inline case. This keeps the note file small and diffable while the drawing still lives in the note. The vault's existing drawings already store images outside the drawing file, so this matches current data (to be confirmed, see open questions).

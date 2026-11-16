@@ -34,7 +34,8 @@ Dependencies: `glyphdex-app` depends on `gpui-kit` (pins GPUI). `glyphdex-core` 
 - Verified: `cargo build`, `cargo fmt --check`, `cargo clippy -D warnings` clean; the app bundle launches, stays up, and opens a 1536x1128 window; bundle Info.plist valid, icns valid, ad-hoc signed. NOT verified by the agent: rendered pixels and the Dock icon (macOS privacy blocks agent screenshots); the user confirms visually.
 - Acceptance: the app opens with the Glyphdex icon in the Dock, shows styled markdown, light/dark follows the OS.
 
-### Phase 1: the note model and vault (core, no UI risk)
+### Phase 1: the note model and vault (core, no UI risk) - DONE 2026-11-16, merged to main
+- Delivered in `glyphdex-core` (4 commits); see `research/phase-1-core-report.md`. Real vault: 667 of 667 notes round trip byte-identical; 447 tasks, 545 wikilinks, 230 tags; FTS5 available. Week start is a parameter (Sunday inferred, not configured).
 - `glyphdex-core`: parse a note into blocks (markdown, task, tag, wikilink, mermaid placeholder, canvas placeholder); frontmatter with the segregated canvas payload (A-prime); write back losslessly.
 - Vault: open a folder, file-tree model, file-watcher, atomic save.
 - SQLite index: notes, tags, links, tasks; FTS5 over extracted prose + in-canvas text labels (S3).
@@ -46,6 +47,7 @@ Dependencies: `glyphdex-app` depends on `gpui-kit` (pins GPUI). `glyphdex-core` 
 - Acceptance: open one of the user's real notes with an embedded diagram and SEE the diagram rendered inline, read-only. The "it is real" moment, and it validates the whole glyphdex premise.
 
 ### Phase 3: editing + connector binding (the top risk, reached early)
+- DE3 spike DONE 2026-11-16 (merged; see `research/de3-connector-binding-spike.md`): binding geometry ported and validated on 1090 real ends (90.5% at 1px, 95.8% on the comparable subset); 0 elbowed arrows so elbow routing is out of MVP. Open: arrow-bound labels (279 in the vault) must follow their arrow, and the renderer must leave a gap behind arrow labels.
 - Canvas editing: select, move, resize, multi-select, delete, create shapes, inline text editing; text bound inside a shape (the label pattern).
 - DE3: arrows that bind to shapes and re-route on move. Prototype this in isolation first (a throwaway scene with two boxes and a bound arrow) before wiring into the full editor.
 - Acceptance: reproduce a bound-arrow diagram from the vault, move a box, arrow re-routes correctly. If DE3 proves harder than expected, this is where we learn it, with the rest of the app already standing.
