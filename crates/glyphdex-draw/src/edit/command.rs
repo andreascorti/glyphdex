@@ -519,9 +519,19 @@ fn bind_if_hovered(scene: &mut Scene, arrow: &str, start: bool) {
     let Some(p) = (if start { pts.first() } else { pts.last() }).copied() else {
         return;
     };
+    // `isLinearElementSimpleAndAlreadyBoundOnOppositeEdge`: a two-point arrow
+    // never binds both ends to the same shape.
+    let other = if start {
+        &a.end_binding
+    } else {
+        &a.start_binding
+    };
+    let simple = pts.len() < 3;
     match hovered_for_binding(scene, p, &[arrow]) {
-        Some(s) => bind_end(scene, arrow, start, &s),
-        None => unbind_end(scene, arrow, start),
+        Some(s) if !(simple && other.as_ref().is_some_and(|b| b.element_id == s)) => {
+            bind_end(scene, arrow, start, &s)
+        }
+        _ => unbind_end(scene, arrow, start),
     }
 }
 
@@ -540,7 +550,7 @@ fn move_arrow_end(scene: &mut Scene, id: &str, start: bool, to: P) {
     reposition_label(scene, id);
 }
 
-fn set_text(scene: &mut Scene, id: &str, text: &str, measure: TextMeasure) {
+pub(super) fn set_text(scene: &mut Scene, id: &str, text: &str, measure: TextMeasure) {
     if text.is_empty() {
         delete_set(scene, &[id.to_string()]);
         return;

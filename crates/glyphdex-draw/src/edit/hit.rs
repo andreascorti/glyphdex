@@ -68,6 +68,13 @@ fn in_box(e: &Element, p: P, tol: f64) -> bool {
     p[0] >= b[0] - tol && p[0] <= b[2] + tol && p[1] >= b[1] - tol && p[1] <= b[3] + tol
 }
 
+/// Non-transparent background (Excalidraw `isTransparent` is false).
+fn is_filled(e: &Element) -> bool {
+    e.background_color
+        .as_deref()
+        .is_some_and(|c| c != "transparent")
+}
+
 /// Does `p` hit element `e`? `tol` is in scene units (callers divide by zoom).
 /// Filled shapes hit inside; transparent shapes only near the outline.
 pub fn hits(e: &Element, p: P, tol: f64) -> bool {
@@ -76,11 +83,7 @@ pub fn hits(e: &Element, p: P, tol: f64) -> bool {
         "line" | "arrow" => distance_to_path(e, p) <= tol + half,
         "rectangle" | "ellipse" | "diamond" => {
             let d = distance_to_shape(e, p);
-            let filled = e
-                .background_color
-                .as_deref()
-                .is_some_and(|c| c != "transparent");
-            if filled {
+            if is_filled(e) {
                 d <= tol + half
             } else {
                 d.abs() <= tol + half
@@ -108,7 +111,11 @@ pub fn hit_test(scene: &Scene, p: P, tol: f64) -> Option<String> {
 }
 
 /// `getHoveredElementForBinding`: topmost bindable shape whose outline is
-/// within the binding gap of `p`, ignoring `exclude`.
+/// within the binding gap of `p`, ignoring `exclude`. A shape with a
+/// non-transparent background also binds from anywhere inside it, the
+/// `isInsideCheck` that `isElementDraggableFromInside` selects in Excalidraw's
+/// `isHittingElementNotConsideringBoundingBox` (`collision.ts`); the
+/// v0.17.6 `bindingBorderTest` itself only used the outside check.
 pub fn hovered_for_binding(scene: &Scene, p: P, exclude: &[&str]) -> Option<String> {
     scene
         .drawing
@@ -121,7 +128,14 @@ pub fn hovered_for_binding(scene: &Scene, p: P, exclude: &[&str]) -> Option<Stri
         .find(|e| {
             let gap = max_binding_gap(e, e.width, e.height);
             match e.kind.as_str() {
-                "rectangle" | "ellipse" | "diamond" => distance_to_shape(e, p).abs() <= gap,
+                "rectangle" | "ellipse" | "diamond" => {
+                    let d = distance_to_shape(e, p);
+                    if is_filled(e) {
+                        d <= gap
+                    } else {
+                        d.abs() <= gap
+                    }
+                }
                 _ => in_box(e, p, gap),
             }
         })
