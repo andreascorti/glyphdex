@@ -1,0 +1,677 @@
+//! The canvas editor's interaction state, UI-free so every gesture is unit
+//! tested: tools, camera (pan and zoom), and the pointer state machine that
+//! drives `glyphdex_draw::edit::Editor` (select, marquee, move, resize by
+//! handle, drag an arrow end with binding, create shapes, lines and arrows).
+//!
+//! Coordinates: "view" points are pixels relative to the canvas element's
+//! top-left corner; "scene" points are drawing coordinates.
+
+use glyphdex_draw::{
+    binding::P,
+    edit::{Editor, Handle, hit},
+    schema::Drawing,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Rectangle,
+    Ellipse,
+    Diamond,
+    Arrow,
+    Line,
+    Text,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 7] = [
+        Tool::Select,
+        Tool::Rectangle,
+        Tool::Ellipse,
+        Tool::Diamond,
+        Tool::Arrow,
+        Tool::Line,
+        Tool::Text,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "Select",
+            Tool::Rectangle => "Rectangle",
+            Tool::Ellipse => "Ellipse",
+            Tool::Diamond => "Diamond",
+            Tool::Arrow => "Arrow",
+            Tool::Line => "Line",
+            Tool::Text => "Text",
+        }
+    }
+    /// Single-key shortcut, as in Excalidraw.
+    pub fn key(self) -> &'static str {
+        match self {
+            Tool::Select => "v",
+            Tool::Rectangle => "r",
+            Tool::Ellipse => "o",
+            Tool::Diamond => "d",
+            Tool::Arrow => "a",
+            Tool::Line => "l",
+            Tool::Text => "t",
+        }
+    }
+    pub fn from_key(k: &str) -> Option<Tool> {
+        Tool::ALL.into_iter().find(|t| t.key() == k)
+    }
+}
+
+/// Scene point at the view origin, plus zoom (view pixels per scene unit).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    pub x: f64,
+    pub y: f64,
+    pub zoom: f64,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+pub const MIN_ZOOM: f64 = 0.1;
+pub const MAX_ZOOM: f64 = 8.0;
+
+impl Camera {
+    pub fn to_scene(self, v: P) -> P {
+        [self.x + v[0] / self.zoom, self.y + v[1] / self.zoom]
+    }
+    #[cfg(test)]
+    pub fn to_view(self, s: P) -> P {
+        [(s[0] - self.x) * self.zoom, (s[1] - self.y) * self.zoom]
+    }
+    /// Zoom by `factor` keeping the scene point under `at` (view) fixed.
+    pub fn zoom_at(&mut self, at: P, factor: f64) {
+        let before = self.to_scene(at);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.x = before[0] - at[0] / self.zoom;
+        self.y = before[1] - at[1] / self.zoom;
+    }
+    pub fn pan_view(&mut self, dx: f64, dy: f64) {
+        self.x -= dx / self.zoom;
+        self.y -= dy / self.zoom;
+    }
+    /// Fit scene bounds `[x0,y0,x1,y1]` in a view of `w` by `h` with margin.
+    pub fn fit(b: [f64; 4], w: f64, h: f64) -> Camera {
+        let margin = 40.0;
+        let (sw, sh) = ((b[2] - b[0]).max(1.0), (b[3] - b[1]).max(1.0));
+        let zoom = ((w - 2.0 * margin) / sw)
+            .min((h - 2.0 * margin) / sh)
+            .clamp(MIN_ZOOM, 2.0);
+        Camera {
+            x: b[0] - ((w / zoom) - sw) / 2.0,
+            y: b[1] - ((h / zoom) - sh) / 2.0,
+            zoom,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Drag {
+    None,
+    Marquee { from: P, to: P, additive: bool },
+    Move { last: P },
+    Resize { id: String, handle: Handle, last: P },
+    ArrowEnd { id: String, start: bool },
+    Create { kind: Tool, from: P, to: P },
+}
+
+/// Something the host should react to after an input event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    /// Nothing to persist (selection, camera or preview changed).
+    Redraw,
+    /// The drawing changed: persist it.
+    Changed,
+    /// Ask the user for text: a new text element at a scene point, or new
+    /// text for an element (shape or arrow label, or a free text element).
+    EditText { target: TextTarget, current: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextTarget {
+    NewText(P),
+    /// Free text element or an existing label, by its own id.
+    Element(String),
+    /// A shape or arrow with no label yet.
+    NewLabel(String),
+}
+
+/// Handle hit radius in view pixels.
+pub const HANDLE_PX: f64 = 7.0;
+/// Pointer hit tolerance in view pixels.
+const HIT_PX: f64 = 6.0;
+/// Drags shorter than this many view pixels count as a click.
+const CLICK_PX: f64 = 3.0;
+
+pub struct CanvasCtl {
+    pub editor: Editor,
+    pub tool: Tool,
+    pub cam: Camera,
+    pub drag: Drag,
+    down_at: Option<P>,
+}
+
+fn dist(a: P, b: P) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+impl CanvasCtl {
+    pub fn new(drawing: Drawing) -> Self {
+        let mut editor = Editor::new(drawing);
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64);
+        editor.seed_ids(seed | 1);
+        Self {
+            editor,
+            tool: Tool::Select,
+            cam: Camera::default(),
+            drag: Drag::None,
+            down_at: None,
+        }
+    }
+
+    fn tol(&self) -> f64 {
+        HIT_PX / self.cam.zoom
+    }
+
+    /// Bounds of all live elements, for "fit to view".
+    pub fn scene_bounds(&self) -> Option<[f64; 4]> {
+        let mut out: Option<[f64; 4]> = None;
+        for e in self.editor.scene.live() {
+            let b = hit::element_bounds(e);
+            out = Some(match out {
+                None => b,
+                Some(o) => [
+                    o[0].min(b[0]),
+                    o[1].min(b[1]),
+                    o[2].max(b[2]),
+                    o[3].max(b[3]),
+                ],
+            });
+        }
+        out
+    }
+
+    /// The single selected element, if exactly one is selected.
+    pub fn single_selected(&self) -> Option<&glyphdex_draw::schema::Element> {
+        match self.editor.selection.as_slice() {
+            [id] => self.editor.scene.get(id),
+            _ => None,
+        }
+    }
+
+    /// The 8 resize handles of the single selected shape, in scene space.
+    pub fn handles(&self) -> Vec<(Handle, P)> {
+        let Some(e) = self.single_selected() else {
+            return Vec::new();
+        };
+        if matches!(e.kind.as_str(), "arrow" | "line") {
+            return Vec::new();
+        }
+        let [x0, y0, x1, y1] = hit::element_bounds(e);
+        let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        vec![
+            (Handle::NW, [x0, y0]),
+            (Handle::N, [mx, y0]),
+            (Handle::NE, [x1, y0]),
+            (Handle::E, [x1, my]),
+            (Handle::SE, [x1, y1]),
+            (Handle::S, [mx, y1]),
+            (Handle::SW, [x0, y1]),
+            (Handle::W, [x0, my]),
+        ]
+    }
+
+    /// Both ends of the single selected arrow or line, in scene space.
+    pub fn arrow_ends(&self) -> Option<(P, P)> {
+        let e = self.single_selected()?;
+        if !matches!(e.kind.as_str(), "arrow" | "line") {
+            return None;
+        }
+        let pts = e.points.as_ref()?;
+        let (a, b) = (pts.first()?, pts.last()?);
+        Some(([e.x + a[0], e.y + a[1]], [e.x + b[0], e.y + b[1]]))
+    }
+
+    pub fn pointer_down(&mut self, view: P, shift: bool, click_count: usize) -> Outcome {
+        let s = self.cam.to_scene(view);
+        self.down_at = Some(view);
+        if self.tool != Tool::Select {
+            if self.tool == Tool::Text {
+                self.drag = Drag::None;
+                return Outcome::EditText {
+                    target: TextTarget::NewText(s),
+                    current: String::new(),
+                };
+            }
+            self.drag = Drag::Create {
+                kind: self.tool,
+                from: s,
+                to: s,
+            };
+            return Outcome::Redraw;
+        }
+        // Handles of the current selection win over everything else.
+        let r = HANDLE_PX / self.cam.zoom;
+        if let Some(e) = self.single_selected() {
+            let id = e.id.clone();
+            if let Some((h, _)) = self.handles().into_iter().find(|(_, p)| dist(*p, s) <= r) {
+                self.drag = Drag::Resize {
+                    id,
+                    handle: h,
+                    last: s,
+                };
+                return Outcome::Redraw;
+            }
+            if let Some((a, b)) = self.arrow_ends() {
+                let start = dist(a, s) <= r;
+                if start || dist(b, s) <= r {
+                    self.drag = Drag::ArrowEnd { id, start };
+                    return Outcome::Redraw;
+                }
+            }
+        }
+        if click_count >= 2 {
+            if let Some(id) = self.editor.hit_test(s, self.tol()) {
+                self.drag = Drag::None;
+                return self.text_target_for(&id);
+            }
+            return Outcome::EditText {
+                target: TextTarget::NewText(s),
+                current: String::new(),
+            };
+        }
+        match self.editor.select_at(s, self.tol(), shift) {
+            Some(_) if !shift => {
+                self.drag = Drag::Move { last: s };
+            }
+            Some(_) => self.drag = Drag::None,
+            None => {
+                self.drag = Drag::Marquee {
+                    from: s,
+                    to: s,
+                    additive: shift,
+                }
+            }
+        }
+        Outcome::Redraw
+    }
+
+    /// What double-clicking element `id` edits.
+    fn text_target_for(&mut self, id: &str) -> Outcome {
+        let Some(e) = self.editor.scene.get(id).cloned() else {
+            return Outcome::Redraw;
+        };
+        // A label belongs to its container: edit the label itself.
+        if e.kind == "text" {
+            return Outcome::EditText {
+                target: TextTarget::Element(e.id.clone()),
+                current: e.text.clone().unwrap_or_default(),
+            };
+        }
+        // The container lists its label in `boundElements`; fall back to the
+        // label's `containerId` for files where only one side is linked.
+        let label = e
+            .bound_elements
+            .iter()
+            .flatten()
+            .find(|b| b.kind == "text")
+            .and_then(|b| self.editor.scene.get(&b.id))
+            .filter(|l| !l.is_deleted)
+            .or_else(|| {
+                self.editor
+                    .scene
+                    .live()
+                    .find(|l| l.kind == "text" && l.container_id.as_deref() == Some(&e.id))
+            });
+        match label {
+            Some(l) => Outcome::EditText {
+                target: TextTarget::Element(l.id.clone()),
+                current: l.text.clone().unwrap_or_default(),
+            },
+            None => Outcome::EditText {
+                target: TextTarget::NewLabel(e.id.clone()),
+                current: String::new(),
+            },
+        }
+    }
+
+    pub fn pointer_move(&mut self, view: P, shift: bool) -> Outcome {
+        let s = self.cam.to_scene(view);
+        match &mut self.drag {
+            Drag::None => Outcome::Redraw,
+            Drag::Marquee { to, .. } | Drag::Create { to, .. } => {
+                *to = s;
+                Outcome::Redraw
+            }
+            Drag::Move { last } => {
+                let (dx, dy) = (s[0] - last[0], s[1] - last[1]);
+                *last = s;
+                match self.editor.move_selection(dx, dy) {
+                    Ok(Some(_)) => Outcome::Changed,
+                    _ => Outcome::Redraw,
+                }
+            }
+            Drag::Resize { id, handle, last } => {
+                let (dx, dy) = (s[0] - last[0], s[1] - last[1]);
+                *last = s;
+                let (id, handle) = (id.clone(), *handle);
+                match self.editor.resize(&id, handle, dx, dy, shift) {
+                    Ok(Some(_)) => Outcome::Changed,
+                    _ => Outcome::Redraw,
+                }
+            }
+            Drag::ArrowEnd { id, start } => {
+                let (id, start) = (id.clone(), *start);
+                match self.editor.drag_arrow_end(&id, start, s) {
+                    Ok(Some(_)) => Outcome::Changed,
+                    _ => Outcome::Redraw,
+                }
+            }
+        }
+    }
+
+    pub fn pointer_up(&mut self, view: P) -> Outcome {
+        let was_click = self.down_at.is_none_or(|d| dist(d, view) < CLICK_PX);
+        self.down_at = None;
+        let drag = std::mem::replace(&mut self.drag, Drag::None);
+        let out = match drag {
+            Drag::Marquee { from, to, additive } => {
+                if !was_click {
+                    self.editor.select_rect(from, to, additive);
+                }
+                Outcome::Redraw
+            }
+            Drag::Create { kind, from, to } => {
+                let made = match kind {
+                    Tool::Arrow | Tool::Line => {
+                        if was_click {
+                            None
+                        } else {
+                            let k = if kind == Tool::Arrow { "arrow" } else { "line" };
+                            self.editor.create_linear(k, from, to).ok()
+                        }
+                    }
+                    Tool::Rectangle | Tool::Ellipse | Tool::Diamond => {
+                        let k = match kind {
+                            Tool::Rectangle => "rectangle",
+                            Tool::Ellipse => "ellipse",
+                            _ => "diamond",
+                        };
+                        let (x, y, w, h) = if was_click {
+                            (from[0] - 80.0, from[1] - 40.0, 160.0, 80.0)
+                        } else {
+                            (
+                                from[0].min(to[0]),
+                                from[1].min(to[1]),
+                                (to[0] - from[0]).abs().max(8.0),
+                                (to[1] - from[1]).abs().max(8.0),
+                            )
+                        };
+                        self.editor.create_shape(k, x, y, w, h).ok()
+                    }
+                    Tool::Select | Tool::Text => None,
+                };
+                if made.is_some() {
+                    // Like Excalidraw: back to Select after drawing one shape.
+                    self.tool = Tool::Select;
+                    Outcome::Changed
+                } else {
+                    Outcome::Redraw
+                }
+            }
+            Drag::Move { .. } | Drag::Resize { .. } | Drag::ArrowEnd { .. } => Outcome::Redraw,
+            Drag::None => Outcome::Redraw,
+        };
+        self.editor.end_gesture();
+        out
+    }
+
+    /// Apply text from the text prompt. Empty text on a new element is a no-op.
+    pub fn commit_text(&mut self, target: &TextTarget, text: &str) -> Outcome {
+        let text = text.trim_end_matches('\n');
+        let r = match target {
+            TextTarget::NewText(p) => {
+                if text.trim().is_empty() {
+                    return Outcome::Redraw;
+                }
+                self.editor.create_text(p[0], p[1], text).map(|_| ())
+            }
+            TextTarget::NewLabel(container) => {
+                if text.trim().is_empty() {
+                    return Outcome::Redraw;
+                }
+                self.editor.add_label(container, text).map(|_| ())
+            }
+            TextTarget::Element(id) => self.editor.set_text(id, text).map(|_| ()),
+        };
+        self.editor.end_gesture();
+        self.tool = Tool::Select;
+        if r.is_ok() {
+            Outcome::Changed
+        } else {
+            Outcome::Redraw
+        }
+    }
+
+    pub fn delete_selection(&mut self) -> Outcome {
+        match self.editor.delete_selection() {
+            Ok(Some(_)) => Outcome::Changed,
+            _ => Outcome::Redraw,
+        }
+    }
+
+    pub fn undo(&mut self) -> Outcome {
+        if self.editor.undo().is_some() {
+            Outcome::Changed
+        } else {
+            Outcome::Redraw
+        }
+    }
+
+    pub fn redo(&mut self) -> Outcome {
+        if self.editor.redo().is_some() {
+            Outcome::Changed
+        } else {
+            Outcome::Redraw
+        }
+    }
+
+    /// The drawing as one-line JSON for the note payload.
+    pub fn to_json(&self) -> Option<String> {
+        self.editor.scene.to_json().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glyphdex_draw::schema;
+    use std::prelude::v1::test;
+
+    const DEMO: &str = include_str!("../assets/demo-note.md");
+
+    fn demo_ctl() -> CanvasCtl {
+        let v = crate::canvas_payload::read_payload(DEMO, "arch").expect("demo drawing");
+        CanvasCtl::new(schema::parse(&v.to_string()).expect("drawing"))
+    }
+
+    fn el<'a>(c: &'a CanvasCtl, id: &str) -> &'a schema::Element {
+        c.editor.scene.get(id).expect("element")
+    }
+
+    #[test]
+    fn camera_round_trips_and_zooms_about_the_pointer() {
+        let mut cam = Camera {
+            x: 10.0,
+            y: 20.0,
+            zoom: 2.0,
+        };
+        let v = [50.0, 30.0];
+        assert_eq!(cam.to_view(cam.to_scene(v)), v);
+        let before = cam.to_scene(v);
+        cam.zoom_at(v, 1.5);
+        let after = cam.to_scene(v);
+        assert!((before[0] - after[0]).abs() < 1e-9 && (before[1] - after[1]).abs() < 1e-9);
+        cam.zoom_at(v, 1e9);
+        assert_eq!(cam.zoom, MAX_ZOOM);
+    }
+
+    #[test]
+    fn drag_a_box_moves_it_and_its_label_and_undo_restores() {
+        let mut c = demo_ctl();
+        let (x0, lx0) = (el(&c, "g").x, el(&c, "tg").x);
+        // Gateway box spans x 280..440, y 40..120 at zoom 1.
+        assert_eq!(c.pointer_down([300.0, 50.0], false, 1), Outcome::Redraw);
+        assert_eq!(c.editor.selection, vec!["g".to_string()]);
+        assert_eq!(c.pointer_move([330.0, 70.0], false), Outcome::Changed);
+        c.pointer_up([330.0, 70.0]);
+        assert_eq!(el(&c, "g").x, x0 + 30.0);
+        assert_eq!(el(&c, "tg").x, lx0 + 30.0, "the label moves with its box");
+        assert_eq!(c.undo(), Outcome::Changed);
+        assert_eq!(el(&c, "g").x, x0, "one drag is one undo step");
+    }
+
+    #[test]
+    fn resize_by_the_corner_handle() {
+        let mut c = demo_ctl();
+        c.pointer_down([300.0, 50.0], false, 1);
+        c.pointer_up([300.0, 50.0]);
+        let w0 = el(&c, "g").width;
+        // SE handle of g at (440, 120).
+        c.pointer_down([440.0, 120.0], false, 1);
+        assert!(
+            matches!(
+                c.drag,
+                Drag::Resize {
+                    handle: Handle::SE,
+                    ..
+                }
+            ),
+            "{:?}",
+            c.drag
+        );
+        c.pointer_move([480.0, 140.0], false);
+        c.pointer_up([480.0, 140.0]);
+        assert_eq!(el(&c, "g").width, w0 + 40.0);
+    }
+
+    #[test]
+    fn create_a_rectangle_by_dragging_then_back_to_select() {
+        let mut c = demo_ctl();
+        let n0 = c.editor.scene.live().count();
+        c.tool = Tool::Rectangle;
+        c.pointer_down([0.0, 300.0], false, 1);
+        c.pointer_move([100.0, 360.0], false);
+        assert_eq!(c.pointer_up([100.0, 360.0]), Outcome::Changed);
+        assert_eq!(c.editor.scene.live().count(), n0 + 1);
+        let id = c.editor.selection[0].clone();
+        let r = el(&c, &id);
+        assert_eq!(
+            (r.kind.as_str(), r.x, r.y, r.width, r.height),
+            ("rectangle", 0.0, 300.0, 100.0, 60.0)
+        );
+        assert_eq!(c.tool, Tool::Select);
+    }
+
+    #[test]
+    fn a_new_arrow_between_two_boxes_binds_both_ends() {
+        let mut c = demo_ctl();
+        c.tool = Tool::Arrow;
+        // Ends just inside the edges of Client (x 0..160) and Service A
+        // (x 560..720). Binding snaps near an outline, as in Excalidraw 0.17;
+        // ends deep inside a shape do not bind (inside-binding is deferred).
+        c.pointer_down([157.0, 80.0], false, 1);
+        c.pointer_move([563.0, 35.0], false);
+        assert_eq!(c.pointer_up([563.0, 35.0]), Outcome::Changed);
+        let id = c.editor.selection[0].clone();
+        let a = el(&c, &id);
+        assert_eq!(
+            a.start_binding.as_ref().map(|b| b.element_id.as_str()),
+            Some("c")
+        );
+        assert_eq!(
+            a.end_binding.as_ref().map(|b| b.element_id.as_str()),
+            Some("sa")
+        );
+    }
+
+    #[test]
+    fn marquee_selects_the_boxes_inside() {
+        let mut c = demo_ctl();
+        c.pointer_down([540.0, -20.0], false, 1);
+        c.pointer_move([760.0, 200.0], false);
+        c.pointer_up([760.0, 200.0]);
+        let mut sel = c.editor.selection.clone();
+        sel.sort();
+        assert!(
+            sel.contains(&"sa".to_string()) && sel.contains(&"sb".to_string()),
+            "{sel:?}"
+        );
+    }
+
+    #[test]
+    fn double_click_edits_the_label_and_commit_changes_it() {
+        let mut c = demo_ctl();
+        let out = c.pointer_down([300.0, 50.0], false, 2);
+        let Outcome::EditText { target, current } = out else {
+            panic!("expected a text prompt, got {out:?}");
+        };
+        assert_eq!(target, TextTarget::Element("tg".into()));
+        assert_eq!(current, "Gateway");
+        assert_eq!(c.commit_text(&target, "API Gateway"), Outcome::Changed);
+        assert_eq!(el(&c, "tg").text.as_deref(), Some("API Gateway"));
+    }
+
+    #[test]
+    fn text_tool_creates_free_text_and_empty_text_is_ignored() {
+        let mut c = demo_ctl();
+        let n0 = c.editor.scene.live().count();
+        c.tool = Tool::Text;
+        let Outcome::EditText { target, .. } = c.pointer_down([0.0, 400.0], false, 1) else {
+            panic!("text prompt expected");
+        };
+        assert_eq!(c.commit_text(&target, "   "), Outcome::Redraw);
+        assert_eq!(c.editor.scene.live().count(), n0);
+        assert_eq!(c.commit_text(&target, "A note"), Outcome::Changed);
+        assert_eq!(c.editor.scene.live().count(), n0 + 1);
+    }
+
+    #[test]
+    fn delete_and_redo_and_json_reparses() {
+        let mut c = demo_ctl();
+        c.pointer_down([300.0, 50.0], false, 1);
+        c.pointer_up([300.0, 50.0]);
+        assert_eq!(c.delete_selection(), Outcome::Changed);
+        assert!(el(&c, "g").is_deleted);
+        c.undo();
+        assert!(!el(&c, "g").is_deleted);
+        assert_eq!(c.redo(), Outcome::Changed);
+        let json = c.to_json().expect("json");
+        assert!(!json.contains('\n'));
+        assert!(schema::parse(&json).is_ok());
+    }
+
+    #[test]
+    fn fit_contains_the_bounds() {
+        let cam = Camera::fit([0.0, 0.0, 720.0, 170.0], 1000.0, 600.0);
+        let a = cam.to_view([0.0, 0.0]);
+        let b = cam.to_view([720.0, 170.0]);
+        assert!(
+            a[0] >= 39.0 && b[0] <= 961.0 && a[1] >= 0.0 && b[1] <= 600.0,
+            "{a:?} {b:?}"
+        );
+    }
+}
