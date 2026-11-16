@@ -2,7 +2,10 @@
 //! `~/Library/Application Support/Glyphdex/config.json`, shared with the
 //! menu bar helper and the MCP server.
 
-use glyphdex_core::{Vault, config::Appearance};
+use glyphdex_core::{
+    Vault,
+    config::{Appearance, EditMode},
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, button::*};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -136,7 +139,10 @@ impl Workspace {
         .detach();
     }
 
-    fn save_config(&self, config: &glyphdex_core::config::Config) -> std::io::Result<()> {
+    pub(super) fn save_config(
+        &self,
+        config: &glyphdex_core::config::Config,
+    ) -> std::io::Result<()> {
         match &self.config_path {
             Some(p) => config.save_to(p),
             None => Ok(()),
@@ -157,6 +163,16 @@ impl Workspace {
         self.config = config;
         crate::theme::set_appearance(choice, window.appearance().into(), cx);
         cx.notify();
+    }
+
+    pub fn set_default_edit_mode(
+        &mut self,
+        mode: EditMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // While editing, this also switches the open note (keeping the caret).
+        self.set_edit_mode(mode, window, cx);
     }
 
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -194,6 +210,18 @@ impl Workspace {
                 b.outline()
             }
         };
+        let edit_current = self.config.edit_mode;
+        let edit_choice =
+            |id: &'static str, label: &'static str, m: EditMode| {
+                let b = Button::new(id).label(label).on_click(cx.listener(
+                    move |this, _, window, cx| this.set_default_edit_mode(m, window, cx),
+                ));
+                if edit_current == m {
+                    b.primary()
+                } else {
+                    b.outline()
+                }
+            };
         div()
             .id("settings")
             .flex_1()
@@ -292,6 +320,23 @@ impl Workspace {
                             .child(choice("look-system", "System", IconName::Monitor, Appearance::System))
                             .child(choice("look-light", "Light", IconName::Sun, Appearance::Light))
                             .child(choice("look-dark", "Dark", IconName::Moon, Appearance::Dark)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(section(
+                        "Editing",
+                        "Live preview shows the note rendered and turns the block you click into its markdown. Source is the plain markdown. Cmd+E opens the one chosen here.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(edit_choice("edit-default-live", "Live preview", EditMode::Live))
+                            .child(edit_choice("edit-default-source", "Source", EditMode::Source)),
                     ),
             )
             .child(

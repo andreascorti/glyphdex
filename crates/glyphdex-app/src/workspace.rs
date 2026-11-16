@@ -10,6 +10,7 @@ use std::{path::PathBuf, time::Duration};
 use chrono::{Local, NaiveDate, Weekday};
 use glyphdex_core::{
     BlockKind, Index, Note, Vault,
+    config::EditMode,
     index::{Backlink, SearchHit, TaskRow},
     vault::{NoteFile, TreeKind, TreeNode, VaultEvent, VaultWatcher},
 };
@@ -17,7 +18,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::*,
-    input::{Editor, EditorState, Input, InputEvent, InputState},
+    input::{Editor, EditorState, Input, InputEvent, InputState, TextareaState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     text::{MarkdownExtensions, TextView},
 };
@@ -38,6 +39,7 @@ use crate::{
 
 mod file_ops;
 mod home_view;
+mod live_view;
 mod palette_view;
 mod settings_view;
 
@@ -217,6 +219,9 @@ pub struct Workspace {
     note: LoadedNote,
     generation: u64,
     editor: Entity<EditorState>,
+    /// The block being edited in Live preview, and its text area.
+    live: Option<live_view::LiveEdit>,
+    live_state: Entity<TextareaState>,
     search: Entity<InputState>,
     results: Vec<SearchHit>,
     query: String,
@@ -304,12 +309,14 @@ impl Workspace {
                 .line_number(false)
                 .soft_wrap(true)
         });
+        let live_state = live_view::new_state(window, cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
         let folder_input = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
 
         let subscriptions = vec![
+            live_view::subscribe(&live_state, window, cx),
             cx.subscribe_in(
                 &folder_input,
                 window,
@@ -346,8 +353,7 @@ impl Workspace {
                 |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => {
                         this.commit_title(window, cx);
-                        let h = this.editor.read(cx).focus_handle(cx);
-                        window.focus(&h, cx);
+                        this.focus_body(window, cx);
                     }
                     InputEvent::Blur => this.commit_title(window, cx),
                     _ => {}
@@ -402,6 +408,8 @@ impl Workspace {
             index,
             files,
             editor,
+            live: None,
+            live_state,
             search,
             results: Vec::new(),
             query: String::new(),
@@ -446,6 +454,7 @@ impl Workspace {
     fn load_into_editor(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         // The editor never shows the drawing JSON (the user edits drawings on
         // the canvas); it is put back verbatim when the text is saved.
+        self.live = None;
         let (view, hidden) = edit_view::split(&text);
         self.hidden = hidden;
         self.editor
@@ -474,6 +483,9 @@ impl Workspace {
         self.view = View::Note;
         self.notice = None;
         self.refresh_note();
+        if self.live_enabled() {
+            self.live_enter(None, window, cx);
+        }
         cx.notify();
     }
 
@@ -596,11 +608,17 @@ impl Workspace {
         match self.mode {
             Mode::Preview => {
                 self.mode = Mode::Edit;
-                let handle = self.editor.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
+                if self.config.edit_mode == EditMode::Live {
+                    self.live_enter(None, window, cx);
+                } else {
+                    self.sync_source_editor(window, cx);
+                    let handle = self.editor.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
+                }
             }
             Mode::Edit => {
                 self.flush_save(cx);
+                self.live = None;
                 self.mode = Mode::Preview;
                 self.refresh_note();
                 // The editor leaves the tree; keep shortcuts live by
@@ -767,6 +785,7 @@ impl Workspace {
     pub fn close_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_save(cx);
         self.canvas = None;
+        self.live = None;
         self.view = View::Note;
         self.mode = Mode::Preview;
         self.refresh_note();
@@ -1056,7 +1075,11 @@ impl Workspace {
         if self.view != View::Note {
             return;
         }
-        let cursor = (self.mode == Mode::Edit).then(|| self.editor.read(cx).cursor());
+        let cursor = match (self.mode, self.config.edit_mode) {
+            (Mode::Edit, EditMode::Live) => self.live_caret_in_view(cx),
+            (Mode::Edit, EditMode::Source) => Some(self.editor.read(cx).cursor()),
+            _ => None,
+        };
         let Some((full, id)) = note_ops::insert_drawing(&self.session.text, cursor) else {
             self.notice =
                 Some("Could not add a drawing: the note's frontmatter is not valid YAML".into());
@@ -1064,6 +1087,7 @@ impl Workspace {
             return;
         };
         if self.session.set_text(&full) {
+            self.live = None;
             let (view, hidden) = edit_view::split(&full);
             self.hidden = hidden;
             self.editor
@@ -1522,6 +1546,30 @@ impl Workspace {
                                     this.insert_drawing(window, cx);
                                 })),
                         )
+                        .when(self.mode == Mode::Edit, |d| {
+                            let live = self.config.edit_mode == EditMode::Live;
+                            let flavour = |id: &'static str,
+                                           label: &'static str,
+                                           on: bool,
+                                           m: EditMode| {
+                                let b = Button::new(id).label(label).small().on_click(cx.listener(
+                                    move |this, _, window, cx| this.set_edit_mode(m, window, cx),
+                                ));
+                                if on { b.primary() } else { b.ghost() }
+                            };
+                            d.child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(flavour(
+                                        "edit-source",
+                                        "Source",
+                                        !live,
+                                        EditMode::Source,
+                                    ))
+                                    .child(flavour("edit-live", "Live", live, EditMode::Live)),
+                            )
+                        })
                         .child(
                             Button::new("toggle-mode")
                                 .label(if self.mode == Mode::Edit {
@@ -1537,14 +1585,14 @@ impl Workspace {
             )
     }
 
-    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let n = &self.note;
+    /// The markdown extensions of the rendered note: drawings with their
+    /// Edit / Delete buttons.
+    fn markdown_extensions(&self, cx: &mut Context<Self>) -> MarkdownExtensions {
         let this = cx.entity();
         let opener = this.clone();
-        let extensions = MarkdownExtensions::default()
+        MarkdownExtensions::default()
             .plugin(
-                CanvasPlugin::new(n.scenes.clone())
+                CanvasPlugin::new(self.note.scenes.clone())
                     .on_open(std::sync::Arc::new(
                         move |id: &str, window: &mut Window, cx: &mut App| {
                             let id = id.to_string();
@@ -1559,7 +1607,28 @@ impl Workspace {
                         }
                     })),
             )
-            .parser_revision(n.generation + 1);
+            .parser_revision(self.note.generation + 1)
+    }
+
+    /// Focus the note body in whichever editing flavour is on.
+    pub(super) fn focus_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.live_enabled() {
+            if self.live.is_none() {
+                self.live_enter(None, window, cx);
+            }
+            let h = self.live_state.read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+        } else {
+            let h = self.editor.read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+        }
+    }
+
+    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let n = &self.note;
+        let this = cx.entity();
+        let extensions = self.markdown_extensions(cx);
         let view = TextView::markdown(format!("note-{}", n.generation), n.body.clone())
             .markdown_extensions(extensions)
             .selectable(true)
@@ -1649,6 +1718,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.live_check(cx);
         let theme = cx.theme().clone();
         let palette = self.render_palette(cx);
         let body = match (self.view, self.mode) {
@@ -1661,6 +1731,14 @@ impl Render for Workspace {
                 .flex_col()
                 .child(self.render_title(cx))
                 .child(self.render_preview(cx))
+                .into_any_element(),
+            (View::Note, Mode::Edit) if self.config.edit_mode == EditMode::Live => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.render_title(cx))
+                .child(self.render_live(cx))
                 .into_any_element(),
             (View::Note, Mode::Edit) => div()
                 .flex_1()
@@ -1960,6 +2038,7 @@ mod ui_tests {
     fn editor_hides_drawing_json_but_saves_it_back(cx: &mut TestAppContext) {
         let note = "---\ntitle: T\ncanvases:\n  d: {\"elements\":[]}\n---\n{canvas: d}\nbody\n";
         let f = setup(cx, "hidejson", &[("n.md", note)]);
+        with_ws(cx, &f, |ws, _, _| ws.config.edit_mode = EditMode::Source);
         with_ws(cx, &f, |ws, window, cx| ws.open(0, window, cx));
         cx.run_until_parked();
         with_ws(cx, &f, |ws, _, cx| {
@@ -2142,6 +2221,7 @@ mod ui_tests {
     #[gpui_kit::test]
     fn canvas_edits_are_written_into_the_note(cx: &mut TestAppContext) {
         let f = setup(cx, "canvas", &[("n.md", DRAWING_NOTE)]);
+        with_ws(cx, &f, |ws, _, _| ws.config.edit_mode = EditMode::Source);
         with_ws(cx, &f, |ws, window, cx| {
             ws.open(0, window, cx);
             ws.open_canvas("d", window, cx);
@@ -2928,6 +3008,261 @@ mod ui_tests {
             assert_eq!(c[4], 1, "the undated task has no date");
             assert_eq!(ws.view, View::Home, "a vault opens on Home");
         });
+    }
+
+    // ----- Live preview -----------------------------------------------------
+
+    const LIVE_NOTE: &str = "---\ntitle: T\ncanvases:\n  d: {\"elements\":[]}\n---\n# Title\n\nfirst **bold** para\n\n- [ ] task\n\n{canvas: d}\n\nlast para\n";
+
+    fn live_text(cx: &mut TestAppContext, f: &Fixture) -> Option<String> {
+        with_ws(cx, f, |ws, _, cx| {
+            ws.live
+                .as_ref()
+                .map(|_| ws.live_state.read(cx).value().to_string())
+        })
+    }
+
+    fn edit_block(cx: &mut TestAppContext, f: &Fixture, needle: &str) {
+        let needle = needle.to_string();
+        with_ws(cx, f, |ws, window, cx| {
+            let at = ws.session.text.find(&needle).expect("block text");
+            assert!(ws.live_activate(at, Some(0), window, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    fn open_live(cx: &mut TestAppContext, name: &str, note: &str) -> Fixture {
+        let f = setup(cx, name, &[("n.md", note)]);
+        with_ws(cx, &f, |ws, window, cx| ws.open(0, window, cx));
+        cx.run_until_parked();
+        f
+    }
+
+    #[gpui_kit::test]
+    fn live_preview_is_the_default_flavour_and_edits_one_block(cx: &mut TestAppContext) {
+        let f = open_live(cx, "live1", LIVE_NOTE);
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.config.edit_mode, EditMode::Live);
+        });
+        type_text(cx, &f, "");
+        // Entering Edit puts the caret at the start of the first block.
+        assert_eq!(live_text(cx, &f).as_deref(), Some("# Title"));
+        cx.simulate_input(f.window, "My ");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            LIVE_NOTE.replace("# Title", "My # Title"),
+            "typing edits the block and nothing else"
+        );
+        // Another block: only its source shows, markers included.
+        edit_block(cx, &f, "first **bold** para");
+        assert_eq!(live_text(cx, &f).as_deref(), Some("first **bold** para"));
+        cx.simulate_input(f.window, ">> ");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            LIVE_NOTE
+                .replace("# Title", "My # Title")
+                .replace("first **bold**", ">> first **bold**"),
+        );
+    }
+
+    #[gpui_kit::test]
+    fn live_preview_never_shows_the_drawing_payload_and_keeps_it(cx: &mut TestAppContext) {
+        let f = open_live(cx, "live2", LIVE_NOTE);
+        type_text(cx, &f, "");
+        for needle in ["# Title", "first", "- [ ]", "last para"] {
+            edit_block(cx, &f, needle);
+            let shown = live_text(cx, &f).unwrap();
+            assert!(
+                !shown.contains("elements") && !shown.contains("canvases"),
+                "{shown}"
+            );
+        }
+        // Neither the frontmatter nor a drawing line is an editable block.
+        with_ws(cx, &f, |ws, window, cx| {
+            assert!(!ws.live_activate(0, None, window, cx), "frontmatter");
+            let at = ws.session.text.find("{canvas: d}").unwrap();
+            assert!(!ws.live_activate(at, None, window, cx), "drawing");
+        });
+        edit_block(cx, &f, "last para");
+        with_ws(cx, &f, |ws, _, cx| {
+            ws.live_state
+                .update(cx, |s, cx| s.set_selected_range(9..9, cx))
+        });
+        cx.simulate_input(f.window, "!");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            LIVE_NOTE.replace("last para", "last para!"),
+            "the payload is saved back verbatim"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn opening_blocks_and_switching_flavours_never_rewrite_a_note(cx: &mut TestAppContext) {
+        let f = open_live(cx, "live3", LIVE_NOTE);
+        type_text(cx, &f, "");
+        for needle in ["# Title", "first", "- [ ]", "last para"] {
+            edit_block(cx, &f, needle);
+        }
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Source, window, cx)
+        });
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Live, window, cx)
+        });
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| ws.toggle_mode(window, cx));
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(fs::read_to_string(f.dir.join("n.md")).unwrap(), LIVE_NOTE);
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.state, SaveState::Clean);
+            assert_eq!(ws.mode, Mode::Preview);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn switching_flavours_keeps_the_text_and_the_caret(cx: &mut TestAppContext) {
+        let f = open_live(cx, "live4", LIVE_NOTE);
+        type_text(cx, &f, "");
+        edit_block(cx, &f, "first **bold** para");
+        with_ws(cx, &f, |ws, _, cx| {
+            ws.live_state
+                .update(cx, |s, cx| s.set_selected_range(6..6, cx))
+        });
+        cx.simulate_input(f.window, "X");
+        cx.run_until_parked();
+        let expected = LIVE_NOTE.replace("first **", "first X**");
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Source, window, cx)
+        });
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, cx| {
+            let view = ws.editor.read(cx).value().to_string();
+            assert!(!view.contains("elements"), "source view hides the payload");
+            assert_eq!(edit_view::join(&view, ws.hidden.as_ref()), expected);
+            let caret = ws.editor.read(cx).cursor();
+            assert_eq!(&view[..caret], &view[..view.find("**bold").unwrap()]);
+        });
+        cx.simulate_input(f.window, "Y");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Live, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(live_text(cx, &f).as_deref(), Some("first XY**bold** para"));
+        with_ws(cx, &f, |ws, _, cx| {
+            assert_eq!(ws.live_state.read(cx).cursor(), 8, "caret after XY");
+            assert_eq!(ws.session.text, expected.replace("X**", "XY**"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn live_keys_move_between_blocks_and_escape_leaves(cx: &mut TestAppContext) {
+        let f = open_live(cx, "live5", LIVE_NOTE);
+        type_text(cx, &f, "");
+        cx.simulate_keystrokes(f.window, "down");
+        cx.run_until_parked();
+        assert_eq!(live_text(cx, &f).as_deref(), Some("first **bold** para"));
+        cx.simulate_keystrokes(f.window, "down down");
+        cx.run_until_parked();
+        assert_eq!(
+            live_text(cx, &f).as_deref(),
+            Some("last para"),
+            "the drawing is skipped"
+        );
+        cx.simulate_keystrokes(f.window, "up");
+        cx.run_until_parked();
+        assert_eq!(live_text(cx, &f).as_deref(), Some("- [ ] task"));
+        cx.simulate_keystrokes(f.window, "escape");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| assert_eq!(ws.mode, Mode::Preview));
+    }
+
+    #[gpui_kit::test]
+    fn live_preview_adds_a_paragraph_after_a_trailing_drawing(cx: &mut TestAppContext) {
+        let note = "---\ncanvases:\n  d: {\"elements\":[]}\n---\nhello\n\n{canvas: d}\n";
+        let f = open_live(cx, "live6", note);
+        type_text(cx, &f, "");
+        with_ws(cx, &f, |ws, window, cx| ws.live_activate_tail(window, cx));
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            note,
+            "an empty new paragraph changes nothing"
+        );
+        cx.simulate_input(f.window, "after");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            format!("{note}\nafter")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn live_preview_ticks_tasks_by_the_source_line(cx: &mut TestAppContext) {
+        let f = open_live(cx, "live7", LIVE_NOTE);
+        type_text(cx, &f, "");
+        with_ws(cx, &f, |ws, window, cx| {
+            let start = ws.session.text.find("- [ ] task").unwrap();
+            ws.live_toggle_task(start, 2, true, window, cx);
+            assert!(ws.live.is_none());
+        });
+        cx.run_until_parked();
+        let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert!(saved.contains("- [x] task"), "{saved}");
+    }
+
+    #[gpui_kit::test]
+    fn the_flavour_is_remembered_in_the_config(cx: &mut TestAppContext) {
+        let f = open_live(cx, "live8", LIVE_NOTE);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Source, window, cx);
+            assert_eq!(ws.config.edit_mode, EditMode::Source);
+            assert!(ws.config_path.is_none(), "tests never write real settings");
+            ws.toggle_mode(window, cx);
+            assert!(ws.live.is_none(), "Source flavour: no live block");
+        });
+        cx.run_until_parked();
+        let shown = with_ws(cx, &f, |ws, _, cx| ws.editor.read(cx).value().to_string());
+        assert!(shown.contains("first **bold**"));
+    }
+
+    #[gpui_kit::test]
+    fn live_edits_after_a_drawing_change_keep_the_new_drawing(cx: &mut TestAppContext) {
+        let f = open_live(cx, "live9", DRAWING_NOTE);
+        type_text(cx, &f, "");
+        assert_eq!(live_text(cx, &f).as_deref(), Some("prose"));
+        let moved = DRAWING_NOTE.replace("\"x\":0", "\"x\":40");
+        with_ws(cx, &f, |ws, _, cx| {
+            let json = canvas_payload::read_payload(&moved, "d")
+                .unwrap()
+                .to_string();
+            ws.on_canvas_changed("d", &json, cx);
+        });
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(ws.live.is_none(), "the note changed under the block")
+        });
+        edit_block(cx, &f, "prose");
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "more");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert!(
+            saved.ends_with("---\n{canvas: d}\n\nprosemore\n"),
+            "{saved}"
+        );
+        assert_eq!(box_x(&saved), 40.0, "the text edit kept the edited drawing");
     }
 
     #[test]
