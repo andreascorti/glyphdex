@@ -2,7 +2,7 @@
 //! note file, and adding an empty drawing (frontmatter payload plus a
 //! `{canvas: id}` line) to a note. Unit tested; the workspace only wires them.
 
-use glyphdex_core::{BlockKind, Note, vault::NoteFile};
+use crate::{BlockKind, Note, vault::NoteFile};
 
 /// Payload of a freshly inserted, empty drawing.
 pub const EMPTY_DRAWING: &str =

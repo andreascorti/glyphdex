@@ -2,7 +2,7 @@
 //! vault file and rewrite wikilinks into clickable markdown links.
 //! Pure functions, unit tested.
 
-use glyphdex_core::{note::WikiLink, vault::NoteFile};
+use crate::{note::WikiLink, vault::NoteFile};
 
 /// URL scheme of rewritten wikilinks.
 pub const SCHEME: &str = "glyphdex-note:";
@@ -121,7 +121,7 @@ pub fn rewrite_wikilinks(body: &str, body_start: usize, links: &[WikiLink]) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glyphdex_core::Note;
+    use crate::Note;
     use std::prelude::v1::test;
 
     fn files(rels: &[&str]) -> Vec<NoteFile> {

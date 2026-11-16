@@ -6,7 +6,7 @@
 //! unedited note round trips byte for byte and the save path never rewrites
 //! a file it did not change.
 
-use glyphdex_core::{BlockKind, Note};
+use crate::{BlockKind, Note};
 
 /// The removed `canvases:` block and where it sat.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,7 +135,7 @@ mod tests {
     use super::*;
     use std::prelude::v1::test;
 
-    const DEMO: &str = include_str!("../assets/demo-note.md");
+    const DEMO: &str = include_str!("../../glyphdex-app/assets/demo-note.md");
 
     fn roundtrip(s: &str) {
         let (view, hidden) = split(s);
@@ -226,7 +226,7 @@ mod tests {
         let Some(root) = std::env::var_os("GLYPHDEX_VAULT") else {
             return;
         };
-        let vault = glyphdex_core::Vault::open(&root).expect("open vault");
+        let vault = crate::Vault::open(&root).expect("open vault");
         let files = vault.scan().expect("scan");
         assert!(!files.is_empty());
         for f in &files {

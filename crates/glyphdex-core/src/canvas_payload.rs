@@ -6,7 +6,7 @@
 //! the same drawing for `id` and the same set of other canvases; otherwise
 //! nothing is returned and the caller must not save.
 
-use glyphdex_core::{BlockKind, Note};
+use crate::{BlockKind, Note};
 use serde_json::Value as Json;
 
 fn frontmatter_yaml(text: &str) -> Option<std::ops::Range<usize>> {
@@ -118,7 +118,7 @@ mod tests {
     use super::*;
     use std::prelude::v1::test;
 
-    const DEMO: &str = include_str!("../assets/demo-note.md");
+    const DEMO: &str = include_str!("../../glyphdex-app/assets/demo-note.md");
 
     #[test]
     fn replaces_only_that_canvas_line() {

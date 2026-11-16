@@ -15,20 +15,19 @@ mod agenda;
 mod app_assets;
 mod canvas;
 mod canvas_editor;
-mod canvas_payload;
 #[cfg(test)]
 mod canvas_perf;
 mod canvas_plugin;
 mod canvas_tool;
-mod edit_view;
 mod export;
 mod home;
-mod links;
-mod note_ops;
 mod session;
 mod task_edit;
 mod theme;
 mod workspace;
+
+// Pure note editing, shared with glyphdex-mcp.
+use glyphdex_core::{canvas_payload, edit_view, links, note_ops};
 
 use glyphdex_core::Vault;
 use gpui_kit::component::Theme;
