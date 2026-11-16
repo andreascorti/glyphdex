@@ -1,319 +1,319 @@
 {
+  "version": 1,
+  "type": "doc",
   "content": [
     {
+      "type": "heading",
       "attrs": {
         "level": 1
       },
       "content": [
         {
-          "text": "Sample architecture",
-          "type": "text"
+          "type": "text",
+          "text": "Sample architecture"
         }
-      ],
-      "type": "heading"
+      ]
     },
     {
+      "type": "paragraph",
       "content": [
         {
-          "text": "The gateway fans out to Workers with ",
-          "type": "text"
+          "type": "text",
+          "text": "The gateway fans out to Workers with "
         },
         {
+          "type": "text",
+          "text": "bold",
           "marks": [
             {
               "type": "strong"
             }
-          ],
-          "text": "bold",
-          "type": "text"
+          ]
         },
         {
-          "text": ", ",
-          "type": "text"
+          "type": "text",
+          "text": ", "
         },
         {
+          "type": "text",
+          "text": "emphasis",
           "marks": [
             {
               "type": "em"
             }
-          ],
-          "text": "emphasis",
-          "type": "text"
+          ]
         },
         {
-          "text": ", ",
-          "type": "text"
+          "type": "text",
+          "text": ", "
         },
         {
+          "type": "text",
+          "text": "code",
           "marks": [
             {
               "type": "code"
             }
-          ],
-          "text": "code",
-          "type": "text"
+          ]
         },
         {
-          "text": " and a ",
-          "type": "text"
+          "type": "text",
+          "text": " and a "
         },
         {
+          "type": "text",
+          "text": "link",
           "marks": [
             {
+              "type": "link",
               "attrs": {
                 "href": "https://example.com"
-              },
-              "type": "link"
+              }
             }
-          ],
-          "text": "link",
-          "type": "text"
+          ]
         },
         {
-          "text": ".",
-          "type": "text"
+          "type": "text",
+          "text": "."
         }
-      ],
-      "type": "paragraph"
+      ]
     },
     {
+      "type": "panel",
       "attrs": {
         "panelType": "warning"
       },
       "content": [
         {
+          "type": "paragraph",
           "content": [
             {
+              "type": "text",
+              "text": "Heads up",
               "marks": [
                 {
                   "type": "strong"
                 }
-              ],
-              "text": "Heads up",
-              "type": "text"
+              ]
             }
-          ],
-          "type": "paragraph"
+          ]
         },
         {
+          "type": "paragraph",
           "content": [
             {
-              "text": "Callouts become panels.",
-              "type": "text"
+              "type": "text",
+              "text": "Callouts become panels."
             }
-          ],
-          "type": "paragraph"
+          ]
         }
-      ],
-      "type": "panel"
+      ]
     },
     {
+      "type": "heading",
       "attrs": {
         "level": 2
       },
       "content": [
         {
-          "text": "Data flow",
-          "type": "text"
+          "type": "text",
+          "text": "Data flow"
         }
-      ],
-      "type": "heading"
+      ]
     },
     {
+      "type": "mediaSingle",
       "attrs": {
         "layout": "center"
       },
       "content": [
         {
+          "type": "media",
           "attrs": {
-            "alt": "canvas:diag1",
-            "collection": "",
-            "height": 108,
-            "id": "GLYPHDEX-PLACEHOLDER-sample-diag1.png",
             "type": "file",
-            "width": 428
-          },
-          "type": "media"
+            "id": "GLYPHDEX-PLACEHOLDER-sample-diag1.png",
+            "collection": "",
+            "alt": "canvas:diag1",
+            "width": 428,
+            "height": 108
+          }
         }
-      ],
-      "type": "mediaSingle"
+      ]
     },
     {
+      "type": "taskList",
       "attrs": {
         "localId": "e1e2348f-2e4d-4daf-8adb-656ab7093654"
       },
       "content": [
         {
+          "type": "taskItem",
           "attrs": {
             "localId": "e1e2368f-2e4d-4115-8adb-676ab70939ba",
             "state": "TODO"
           },
           "content": [
             {
-              "text": "write the exporter (due 2026-11-20, priority high)",
-              "type": "text"
+              "type": "text",
+              "text": "write the exporter (due 2026-11-20, priority high)"
             }
-          ],
-          "type": "taskItem"
+          ]
         },
         {
+          "type": "taskItem",
           "attrs": {
             "localId": "e1e2338f-2e4d-4bfc-8adb-666ab7093807",
             "state": "DONE"
           },
           "content": [
             {
-              "text": "read the ADRs",
-              "type": "text"
+              "type": "text",
+              "text": "read the ADRs"
             }
-          ],
-          "type": "taskItem"
+          ]
         }
-      ],
-      "type": "taskList"
+      ]
     },
     {
+      "type": "table",
       "attrs": {
         "isNumberColumnEnabled": false,
         "layout": "default"
       },
       "content": [
         {
+          "type": "tableRow",
           "content": [
             {
+              "type": "tableHeader",
               "content": [
                 {
+                  "type": "paragraph",
                   "content": [
                     {
-                      "text": "name",
-                      "type": "text"
+                      "type": "text",
+                      "text": "name"
                     }
-                  ],
-                  "type": "paragraph"
+                  ]
                 }
-              ],
-              "type": "tableHeader"
+              ]
             },
             {
+              "type": "tableHeader",
               "content": [
                 {
+                  "type": "paragraph",
                   "content": [
                     {
-                      "text": "role",
-                      "type": "text"
+                      "type": "text",
+                      "text": "role"
                     }
-                  ],
-                  "type": "paragraph"
+                  ]
                 }
-              ],
-              "type": "tableHeader"
+              ]
             }
-          ],
-          "type": "tableRow"
+          ]
         },
         {
+          "type": "tableRow",
           "content": [
             {
+              "type": "tableCell",
               "content": [
                 {
+                  "type": "paragraph",
                   "content": [
                     {
-                      "text": "gateway",
-                      "type": "text"
+                      "type": "text",
+                      "text": "gateway"
                     }
-                  ],
-                  "type": "paragraph"
+                  ]
                 }
-              ],
-              "type": "tableCell"
+              ]
             },
             {
+              "type": "tableCell",
               "content": [
                 {
+                  "type": "paragraph",
                   "content": [
                     {
-                      "text": "fan out",
-                      "type": "text"
+                      "type": "text",
+                      "text": "fan out"
                     }
-                  ],
-                  "type": "paragraph"
+                  ]
                 }
-              ],
-              "type": "tableCell"
+              ]
             }
-          ],
-          "type": "tableRow"
+          ]
         },
         {
+          "type": "tableRow",
           "content": [
             {
+              "type": "tableCell",
               "content": [
                 {
+                  "type": "paragraph",
                   "content": [
                     {
-                      "text": "worker",
-                      "type": "text"
+                      "type": "text",
+                      "text": "worker"
                     }
-                  ],
-                  "type": "paragraph"
+                  ]
                 }
-              ],
-              "type": "tableCell"
+              ]
             },
             {
+              "type": "tableCell",
               "content": [
                 {
+                  "type": "paragraph",
                   "content": [
                     {
-                      "text": "execute",
-                      "type": "text"
+                      "type": "text",
+                      "text": "execute"
                     }
-                  ],
-                  "type": "paragraph"
+                  ]
                 }
-              ],
-              "type": "tableCell"
+              ]
             }
-          ],
-          "type": "tableRow"
+          ]
         }
-      ],
-      "type": "table"
+      ]
     },
     {
+      "type": "codeBlock",
       "attrs": {
         "language": "rust"
       },
       "content": [
         {
-          "text": "fn main() {}",
-          "type": "text"
+          "type": "text",
+          "text": "fn main() {}"
         }
-      ],
-      "type": "codeBlock"
+      ]
     },
     {
+      "type": "codeBlock",
       "attrs": {
         "language": "mermaid"
       },
       "content": [
         {
-          "text": "graph TD\n  A --> B",
-          "type": "text"
+          "type": "text",
+          "text": "graph TD\n  A --> B"
         }
-      ],
-      "type": "codeBlock"
+      ]
     },
     {
+      "type": "paragraph",
       "content": [
         {
-          "text": "Ping @alice about it.",
-          "type": "text"
+          "type": "text",
+          "text": "Ping @alice about it."
         }
-      ],
-      "type": "paragraph"
+      ]
     }
-  ],
-  "type": "doc",
-  "version": 1
+  ]
 }

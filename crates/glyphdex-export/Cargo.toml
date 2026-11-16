@@ -11,7 +11,10 @@ glyphdex-core = { path = "../glyphdex-core" }
 glyphdex-draw = { path = "../glyphdex-draw" }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 resvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
-serde_json = "=1.0.154"
+# preserve_order: ADF keys in insertion order ("type" first). Set here so the
+# output is the same whether or not another crate in the build enables it
+# (gpui does, via Cargo feature unification).
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 
 [dev-dependencies]
 jsonschema = { version = "=0.61.2", default-features = false }
