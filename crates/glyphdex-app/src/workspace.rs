@@ -38,6 +38,7 @@ use crate::{
 
 mod file_ops;
 mod home_view;
+mod settings_view;
 
 use file_ops::Entry;
 
@@ -52,7 +53,9 @@ gpui_kit::actions!(
         RenameNote,
         NewFolder,
         ExportMarkdown,
-        ExportConfluence
+        ExportConfluence,
+        OpenSettings,
+        OpenDex
     ]
 );
 
@@ -68,6 +71,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameNote, None),
         KeyBinding::new("cmd-shift-n", NewFolder, None),
         KeyBinding::new("cmd-shift-e", ExportMarkdown, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-shift-o", OpenDex, None),
     ]);
 }
 
@@ -188,6 +193,8 @@ enum View {
     Home,
     /// Full-pane editor for one drawing of the open note.
     Canvas,
+    /// Dex folder and appearance.
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +243,12 @@ pub struct Workspace {
     folder_input: Entity<InputState>,
     /// Where deleted notes and folders go (the system Trash; a temp dir in tests).
     trasher: file_ops::Trasher,
+    /// User settings and where they are saved (`None` in tests: never the
+    /// user's real file).
+    config: glyphdex_core::config::Config,
+    config_path: Option<PathBuf>,
+    /// Whether this workspace follows external changes (kept when the dex changes).
+    watching: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -369,10 +382,11 @@ impl Workspace {
         });
 
         let mut ws = Self {
+            // No dex yet: start where one is chosen.
             view: if vault.is_some() {
                 View::Home
             } else {
-                View::Note
+                View::Settings
             },
             mode: Mode::Preview,
             session: Session::open(None, DEMO_NOTE.to_string()),
@@ -402,9 +416,16 @@ impl Workspace {
             renaming: None,
             folder_input,
             trasher: file_ops::system_trash(),
+            config: Default::default(),
+            config_path: None,
+            watching: watch,
             _subscriptions: subscriptions,
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
+        if !cfg!(test) {
+            ws.config_path = glyphdex_core::config::default_path();
+            ws.config = glyphdex_core::config::Config::load();
+        }
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
         window.focus(&ws.focus, cx);
         ws.refresh_home();
@@ -767,7 +788,7 @@ impl Workspace {
     /// from its title, as [`Self::new_note`].
     pub fn new_note_in(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(vault) = self.vault.clone() else {
-            self.notice = Some("Open a vault to create notes".into());
+            self.notice = Some("Choose your dex in Settings to create notes".into());
             cx.notify();
             return;
         };
@@ -913,7 +934,7 @@ impl Workspace {
             format!(
                 "Moved to {}",
                 if place.is_empty() {
-                    "the vault root"
+                    "the dex root"
                 } else {
                     place
                 }
@@ -1296,6 +1317,15 @@ impl Workspace {
                                 let parent = this.new_note_folder();
                                 this.new_folder(&parent, window, cx)
                             })),
+                    )
+                    .child(
+                        Button::new("settings")
+                            .icon(Icon::new(IconName::Settings))
+                            .tooltip("Settings (Cmd+,)")
+                            .ghost()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            ),
                     ),
             )
             .child(
@@ -1313,7 +1343,7 @@ impl Workspace {
                     }))
                     .child(match &self.vault {
                         Some(v) => format!("{} notes · {}", self.files.len(), v.root().display()),
-                        None => "demo note (no vault)".to_string(),
+                        None => "demo note (no dex: choose one in Settings)".to_string(),
                     })
                     .context_menu(root_menu),
             )
@@ -1325,7 +1355,7 @@ impl Workspace {
         match self.session.rel.as_deref() {
             None => "Demo note".to_string(),
             Some(rel) => match note_ops::folder_of(rel) {
-                "" => "Vault root".to_string(),
+                "" => "Dex root".to_string(),
                 folder => folder.replace('/', " / "),
             },
         }
@@ -1370,6 +1400,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let title = match self.view {
             View::Home => "Home".to_string(),
+            View::Settings => "Settings".to_string(),
             View::Note => self.location(),
             View::Canvas => match &self.canvas {
                 Some((id, _, _)) => format!(
@@ -1413,7 +1444,7 @@ impl Workspace {
                             Button::new("export")
                                 .icon(Icon::new(IconName::FileOutput))
                                 .label("Export")
-                                .tooltip("Export a copy outside the vault (Cmd+Shift+E: markdown)")
+                                .tooltip("Export a copy outside the dex (Cmd+Shift+E: markdown)")
                                 .ghost()
                                 .dropdown_menu(move |menu, _, _| {
                                     let item = |format: Format| {
@@ -1559,6 +1590,7 @@ impl Render for Workspace {
         let theme = cx.theme().clone();
         let body = match (self.view, self.mode) {
             (View::Home, _) => self.render_home(cx).into_any_element(),
+            (View::Settings, _) => self.render_settings(cx).into_any_element(),
             (View::Note, Mode::Preview) => div()
                 .flex_1()
                 .min_h_0()
@@ -1608,6 +1640,10 @@ impl Render for Workspace {
                 this.go_home(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RenameNote, window, cx| this.focus_title(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenDex, window, cx| this.choose_dex(window, cx)))
             .on_action(cx.listener(|this, _: &ExportMarkdown, window, cx| {
                 this.export(Format::Markdown, window, cx)
             }))
@@ -2539,7 +2575,7 @@ mod ui_tests {
                 ws.notice
                     .as_deref()
                     .unwrap_or("")
-                    .contains("outside the vault")
+                    .contains("outside the dex")
             );
         });
         assert!(out.join("Plan (markdown)/Plan.md").exists());
@@ -2554,6 +2590,58 @@ mod ui_tests {
             "vault untouched"
         );
         let _ = fs::remove_dir_all(out);
+    }
+
+    #[gpui_kit::test]
+    fn choosing_another_dex_reloads_on_its_notes(cx: &mut TestAppContext) {
+        let f = setup(cx, "dexA", &[("a.md", "a\n")]);
+        let other = tempdir("dexB");
+        fs::write(other.join("b.md"), "b\n").unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("a.md", window, cx);
+            ws.set_dex(&other, window, cx);
+            assert_eq!(ws.view, View::Home);
+            let rels: Vec<&str> = ws.files.iter().map(|n| n.rel.as_str()).collect();
+            assert_eq!(rels, ["b.md"]);
+            assert_eq!(ws.session.rel, None, "the old note is closed");
+            assert_eq!(ws.config_path, None, "tests never write the real settings");
+            ws.set_dex(std::path::Path::new("/no/such/dex"), window, cx);
+            assert!(ws.notice.as_deref().unwrap_or("").contains("Cannot use"));
+            assert_eq!(ws.files.len(), 1, "a bad folder changes nothing");
+        });
+        let _ = fs::remove_dir_all(other);
+    }
+
+    #[gpui_kit::test]
+    fn without_a_dex_the_app_opens_on_settings(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(bind_keys);
+        let (window, ws) = cx.update(|cx| {
+            let mut ws = None;
+            let w = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let e = cx.new(|cx| Workspace::new(None, None, false, window, cx));
+                ws = Some(e.clone());
+                e
+            })
+            .unwrap();
+            (w.0, ws.unwrap())
+        });
+        cx.update_window(window, |_, _, cx| {
+            assert_eq!(ws.read(cx).view, View::Settings);
+        })
+        .unwrap();
+        cx.simulate_keystrokes(window, "cmd-n");
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            assert!(
+                ws.read(cx)
+                    .notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Settings")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

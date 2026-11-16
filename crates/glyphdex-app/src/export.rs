@@ -84,7 +84,7 @@ pub fn export_note(
     vault: Option<&Path>,
 ) -> Result<Done, String> {
     if vault.is_some_and(|v| inside(dest, v)) {
-        return Err("Choose a folder outside the vault: exports are copies for elsewhere".into());
+        return Err("Choose a folder outside the dex: exports are copies for elsewhere".into());
     }
     let note = Note::parse(text);
     let export = match format {

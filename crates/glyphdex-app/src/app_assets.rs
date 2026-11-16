@@ -27,7 +27,12 @@ gpui_kit::assets::icon_assets!(
         FolderPlus,
         FileOutput,
         Pencil,
-        FileText
+        FileText,
+        Settings,
+        FolderOpen,
+        Monitor,
+        Sun,
+        Moon
     ]
 );
 
@@ -82,6 +87,11 @@ mod tests {
             IconName::FileOutput,
             IconName::Pencil,
             IconName::FileText,
+            IconName::Settings,
+            IconName::FolderOpen,
+            IconName::Monitor,
+            IconName::Sun,
+            IconName::Moon,
         ];
         for icon in icons {
             let path = icon.path();

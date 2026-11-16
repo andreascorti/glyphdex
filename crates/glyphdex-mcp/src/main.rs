@@ -1,7 +1,9 @@
 //! glyphdex-mcp: an MCP server over stdio, so an AI assistant can create and
 //! edit notes, tasks and drawings in a Glyphdex vault.
 //!
-//! Usage: `glyphdex-mcp --vault <path> [--read-only]` (or `GLYPHDEX_VAULT`).
+//! Usage: `glyphdex-mcp [--dex <path>] [--read-only]`. Without `--dex`
+//! (or the older `--vault`): `GLYPHDEX_DEX`, then the dex chosen in Glyphdex
+//! Settings.
 //! Messages are newline-delimited JSON-RPC 2.0 on stdin/stdout; logs go to
 //! stderr. The running Glyphdex app picks up changes through its file
 //! watcher.
@@ -16,23 +18,26 @@ use glyphdex_core::Vault;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("usage: glyphdex-mcp --vault <path> [--read-only]   (or set GLYPHDEX_VAULT)");
+        println!(
+            "usage: glyphdex-mcp [--dex <path>] [--read-only]\n  without --dex: GLYPHDEX_DEX, then the dex chosen in Glyphdex Settings"
+        );
         return;
     }
     let read_only = args.iter().any(|a| a == "--read-only");
-    let vault_path = args
+    let explicit = args
         .iter()
-        .position(|a| a == "--vault")
-        .and_then(|i| args.get(i + 1).cloned())
-        .or_else(|| std::env::var("GLYPHDEX_VAULT").ok());
-    let Some(vault_path) = vault_path else {
-        eprintln!("glyphdex-mcp: pass --vault <path> or set GLYPHDEX_VAULT");
+        .position(|a| a == "--dex" || a == "--vault")
+        .and_then(|i| args.get(i + 1).map(std::path::PathBuf::from));
+    let config = glyphdex_core::config::Config::load();
+    let Some(vault_path) = glyphdex_core::config::resolve_dex(explicit, &config) else {
+        eprintln!("glyphdex-mcp: no dex: pass --dex <path> or choose one in Glyphdex Settings");
         std::process::exit(2);
     };
+    let vault_path = vault_path.display().to_string();
     let vault = match Vault::open(&vault_path) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("glyphdex-mcp: cannot open vault {vault_path}: {e}");
+            eprintln!("glyphdex-mcp: cannot open dex {vault_path}: {e}");
             std::process::exit(2);
         }
     };

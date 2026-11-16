@@ -29,9 +29,36 @@ pub fn init(cx: &mut App) {
     });
 }
 
-/// Switch to `mode`, keeping the Glyphdex colours (used when macOS switches).
+/// Switch to `mode`, keeping the Glyphdex colours.
 pub fn apply(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
+}
+
+/// Whether the app follows the macOS appearance (Settings: System).
+static FOLLOW_SYSTEM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// macOS switched light/dark: follow it unless the user picked one.
+pub fn system_changed(mode: ThemeMode, cx: &mut App) {
+    if FOLLOW_SYSTEM.load(std::sync::atomic::Ordering::Relaxed) {
+        apply(mode, cx);
+    }
+}
+
+/// Apply the Settings choice; `system` is the current macOS appearance.
+pub fn set_appearance(choice: glyphdex_core::config::Appearance, system: ThemeMode, cx: &mut App) {
+    use glyphdex_core::config::Appearance;
+    FOLLOW_SYSTEM.store(
+        choice == Appearance::System,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    apply(
+        match choice {
+            Appearance::System => system,
+            Appearance::Light => ThemeMode::Light,
+            Appearance::Dark => ThemeMode::Dark,
+        },
+        cx,
+    );
 }
 
 #[cfg(test)]

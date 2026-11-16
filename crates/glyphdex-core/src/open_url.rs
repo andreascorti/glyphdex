@@ -1,13 +1,19 @@
 //! `glyphdex://open?vault=<abs path>&note=<vault path>` links: how other
 //! processes (the menu bar helper) ask the app to show a vault, and
 //! optionally one note in it. Without `note` the app shows Home.
+//! `glyphdex://settings` opens Settings.
 
 /// A parsed `glyphdex://open` link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenRequest {
     pub vault: Option<String>,
     pub note: Option<String>,
+    /// Show Settings instead of a note or Home.
+    pub settings: bool,
 }
+
+/// The link that opens Settings.
+pub const SETTINGS_LINK: &str = "glyphdex://settings";
 
 pub const SCHEME: &str = "glyphdex";
 
@@ -58,6 +64,13 @@ pub fn link(vault: &str, note: Option<&str>) -> String {
 
 /// Parse a `glyphdex://open?...` link; `None` for anything else.
 pub fn parse(url: &str) -> Option<OpenRequest> {
+    if url.trim_end_matches('/') == SETTINGS_LINK {
+        return Some(OpenRequest {
+            vault: None,
+            note: None,
+            settings: true,
+        });
+    }
     let rest = url.strip_prefix(&format!("{SCHEME}://open"))?;
     let query = match rest {
         "" | "/" => "",
@@ -66,6 +79,7 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
     let mut req = OpenRequest {
         vault: None,
         note: None,
+        settings: false,
     };
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
@@ -95,6 +109,7 @@ mod tests {
             Some(OpenRequest {
                 vault: Some("/Users/a/my notes".into()),
                 note: Some("02 Meeting Notes/Réunion & plan.md".into()),
+                settings: false,
             })
         );
         assert_eq!(parse(&link("/v", None)).unwrap().note, None);
@@ -109,8 +124,10 @@ mod tests {
             parse("glyphdex://open").unwrap(),
             OpenRequest {
                 vault: None,
-                note: None
+                note: None,
+                settings: false,
             }
         );
+        assert!(parse("glyphdex://settings").unwrap().settings);
     }
 }

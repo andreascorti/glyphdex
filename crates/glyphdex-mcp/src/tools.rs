@@ -44,9 +44,7 @@ fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 pub fn note_path(raw: &str) -> Result<String, String> {
     let p = raw.trim().trim_start_matches("./").replace('\\', "/");
     if p.is_empty() || p.starts_with('/') {
-        return Err(format!(
-            "`{raw}` is not a vault path: use e.g. `Folder/Note`"
-        ));
+        return Err(format!("`{raw}` is not a dex path: use e.g. `Folder/Note`"));
     }
     for seg in p.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.') {
@@ -178,7 +176,7 @@ impl Tools {
         }
         let real = probe.canonicalize().map_err(|e| e.to_string())?;
         if !real.starts_with(&root) {
-            return Err(format!("`{rel}` leads outside the vault"));
+            return Err(format!("`{rel}` leads outside the dex"));
         }
         Ok(abs)
     }
@@ -481,14 +479,14 @@ impl Tools {
 
 /// The `tools/list` entries.
 pub fn definitions() -> Value {
-    let path = json!({"type": "string", "description": "Vault path of the note, e.g. `Projects/Plan` (`.md` optional)"});
+    let path = json!({"type": "string", "description": "Dex path of the note, e.g. `Projects/Plan` (`.md` optional)"});
     let heading = |what: &str| json!({"type": "string", "description": format!("Heading such as `## Data flow` (or just `Data flow`). {what}")});
     json!([
         {
             "name": "list_notes",
-            "description": "List notes in the Glyphdex vault, most recently changed first.",
+            "description": "List notes in the Glyphdex dex, most recently changed first.",
             "inputSchema": {"type": "object", "properties": {
-                "folder": {"type": "string", "description": "Only notes in this folder (vault path); omit for all"},
+                "folder": {"type": "string", "description": "Only notes in this folder (dex path); omit for all"},
                 "limit": {"type": "integer", "minimum": 1, "description": "Default 200"}
             }},
             "annotations": {"readOnlyHint": true}
@@ -501,7 +499,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": "search_notes",
-            "description": "Full-text search across the vault (SQLite FTS5: plain words, \"exact phrase\", prefix*).",
+            "description": "Full-text search across the dex (SQLite FTS5: plain words, \"exact phrase\", prefix*).",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20"}

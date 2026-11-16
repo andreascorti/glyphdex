@@ -161,7 +161,7 @@ impl Workspace {
     /// it in place.
     pub(super) fn new_folder(&mut self, parent: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(vault) = self.vault.clone() else {
-            self.notice = Some("Open a vault to create folders".into());
+            self.notice = Some("Choose your dex in Settings to create folders".into());
             cx.notify();
             return;
         };
@@ -249,7 +249,7 @@ impl Workspace {
         let files_before = self.files.clone();
         let renamed = match (vault.resolve(old), vault.resolve(&new)) {
             (Ok(a), Ok(b)) => std::fs::rename(a, b),
-            _ => Err(std::io::Error::other("outside the vault")),
+            _ => Err(std::io::Error::other("outside the dex")),
         };
         if let Err(e) = renamed {
             self.notice = Some(format!("Could not rename {old}: {e}"));

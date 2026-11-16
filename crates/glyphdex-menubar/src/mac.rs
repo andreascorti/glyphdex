@@ -30,7 +30,10 @@ const MAX_CARDS: usize = 8;
 const MAX_TEXT: usize = 64;
 
 struct State {
-    vault: PathBuf,
+    /// The dex given on the command line; `None` follows Settings.
+    explicit: Option<PathBuf>,
+    /// The dex shown now.
+    vault: Option<PathBuf>,
     item: Retained<NSStatusItem>,
     menu: Retained<NSMenu>,
     target: Retained<Target>,
@@ -75,6 +78,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(openSettings:))]
+        fn open_settings(&self, _sender: Option<&AnyObject>) {
+            open_url(glyphdex_core::open_url::SETTINGS_LINK);
+        }
+
         #[unsafe(method(refresh:))]
         fn refresh_action(&self, _sender: Option<&AnyObject>) {
             refresh(self.mtm());
@@ -90,19 +98,24 @@ define_class!(
 /// Ask Glyphdex to show the vault (Home) or one `note` in it, through a
 /// `glyphdex://open` link: works whether or not the app is running.
 fn open_link(note: Option<&str>) {
-    let vault = STATE.with(|s| s.borrow().as_ref().map(|s| s.vault.clone()));
-    let Some(vault) = vault else { return };
-    let url = glyphdex_core::open_url::link(&vault.to_string_lossy(), note);
+    let vault = STATE.with(|s| s.borrow().as_ref().and_then(|s| s.vault.clone()));
+    match vault {
+        Some(v) => open_url(&glyphdex_core::open_url::link(&v.to_string_lossy(), note)),
+        // No dex yet: Glyphdex opens on Settings to choose one.
+        None => open_url(glyphdex_core::open_url::SETTINGS_LINK),
+    }
+}
+
+fn open_url(url: &str) {
     let ok = Command::new("/usr/bin/open")
-        .arg(&url)
+        .arg(url)
         .status()
         .is_ok_and(|s| s.success());
     if !ok {
         // No `glyphdex:` handler registered yet: launch the app by bundle id.
         eprintln!("glyphdex-menubar: {url} not handled; launching {APP_BUNDLE_ID}");
         if let Err(e) = Command::new("/usr/bin/open")
-            .args(["-b", APP_BUNDLE_ID, "--args"])
-            .arg(&vault)
+            .args(["-b", APP_BUNDLE_ID])
             .status()
         {
             eprintln!("glyphdex-menubar: cannot run open: {e}");
@@ -142,12 +155,19 @@ fn refresh(mtm: MainThreadMarker) {
         let Some(s) = s.as_mut() else { return };
         let started = Instant::now();
         let today = Local::now().date_naive();
-        let a = match agenda(&s.vault, today) {
-            Ok(a) => a,
-            Err(e) => {
-                eprintln!("glyphdex-menubar: scan failed: {e}");
-                return;
-            }
+        if s.explicit.is_none() {
+            s.vault =
+                glyphdex_core::config::resolve_dex(None, &glyphdex_core::config::Config::load());
+        }
+        let a = match &s.vault {
+            None => Agenda::default(),
+            Some(v) => match agenda(v, today) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("glyphdex-menubar: scan of {} failed: {e}", v.display());
+                    Agenda::default()
+                }
+            },
         };
         eprintln!(
             "glyphdex-menubar: {today} today={} overdue={} scan={:?}",
@@ -161,7 +181,7 @@ fn refresh(mtm: MainThreadMarker) {
                 None => b.setTitle(ns_string!("")),
             }
         }
-        s.cards = build_menu(mtm, &s.menu, &s.target, &a, today);
+        s.cards = build_menu(mtm, &s.menu, &s.target, &a, today, s.vault.is_some());
     });
 }
 
@@ -199,6 +219,7 @@ fn build_menu(
     target: &Target,
     a: &Agenda,
     today: chrono::NaiveDate,
+    has_dex: bool,
 ) -> Vec<Card> {
     menu.removeAllItems();
     let mut cards = Vec::new();
@@ -255,7 +276,16 @@ fn build_menu(
             menu.addItem(&more);
         }
     }
-    if a.overdue.is_empty() && a.today.is_empty() {
+    if !has_dex {
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let none = menu_item(
+            mtm,
+            "Choose your dex in Glyphdex Settings\u{2026}",
+            Some(sel!(openSettings:)),
+            target,
+        );
+        menu.addItem(&none);
+    } else if a.overdue.is_empty() && a.today.is_empty() {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let none = menu_item(mtm, "Nothing due today", None, target);
         none.setEnabled(false);
@@ -263,6 +293,14 @@ fn build_menu(
     }
 
     menu.addItem(&NSMenuItem::separatorItem(mtm));
+    let settings = menu_item(
+        mtm,
+        "Glyphdex Settings\u{2026}",
+        Some(sel!(openSettings:)),
+        target,
+    );
+    settings.setKeyEquivalent(ns_string!(","));
+    menu.addItem(&settings);
     let refresh_mi = menu_item(mtm, "Refresh", Some(sel!(refresh:)), target);
     refresh_mi.setKeyEquivalent(ns_string!("r"));
     menu.addItem(&refresh_mi);
@@ -290,7 +328,7 @@ fn menu_item(
     mi
 }
 
-pub fn run(vault: PathBuf) {
+pub fn run(explicit: Option<PathBuf>) {
     let mtm = MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -314,7 +352,8 @@ pub fn run(vault: PathBuf) {
 
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
-            vault,
+            vault: explicit.clone(),
+            explicit,
             item,
             menu,
             target: target.clone(),

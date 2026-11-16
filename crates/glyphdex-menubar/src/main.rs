@@ -8,21 +8,16 @@ mod mac;
 
 #[cfg(target_os = "macos")]
 fn main() {
-    let vault = std::env::args_os()
-        .nth(1)
-        .or_else(|| std::env::var_os("GLYPHDEX_VAULT"));
-    let Some(vault) = vault else {
-        eprintln!(
-            "glyphdex-menubar: pass the vault path as the first argument or set GLYPHDEX_VAULT"
-        );
-        std::process::exit(2);
-    };
-    let vault = std::path::PathBuf::from(vault);
-    if !vault.is_dir() {
-        eprintln!("glyphdex-menubar: not a directory: {}", vault.display());
+    // An explicit dex (argument) is fixed; otherwise the helper follows the
+    // dex chosen in Glyphdex Settings, re-read on every refresh.
+    let explicit = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    if let Some(d) = &explicit
+        && !d.is_dir()
+    {
+        eprintln!("glyphdex-menubar: not a directory: {}", d.display());
         std::process::exit(2);
     }
-    mac::run(vault);
+    mac::run(explicit);
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -13,6 +13,7 @@
 
 mod agenda;
 mod app_assets;
+mod app_menu;
 mod canvas;
 mod canvas_editor;
 #[cfg(test)]
@@ -36,10 +37,13 @@ use gpui_kit::*;
 use workspace::Workspace;
 
 fn main() {
-    let vault_arg = std::env::args_os()
-        .nth(1)
-        .or_else(|| std::env::var_os("GLYPHDEX_VAULT"))
-        .map(std::path::PathBuf::from);
+    // The dex: a path argument, else GLYPHDEX_DEX / GLYPHDEX_VAULT, else Settings.
+    let config = glyphdex_core::config::Config::load();
+    let vault_arg = glyphdex_core::config::resolve_dex(
+        std::env::args_os().nth(1).map(std::path::PathBuf::from),
+        &config,
+    );
+    let appearance = config.appearance;
 
     let app = gpui_kit::application().with_assets(app_assets::AppAssets);
     // Closing the window leaves the app running (macOS convention). The Dock
@@ -65,8 +69,11 @@ fn main() {
         workspace::bind_keys(cx);
         canvas::fonts::init(cx);
         theme::init(cx);
-        // Follow the OS light/dark appearance (requirement R5).
+        // Follow the OS light/dark appearance (requirement R5), unless
+        // Settings picked one.
         Theme::sync_system_appearance(None, cx);
+        theme::set_appearance(appearance, cx.window_appearance().into(), cx);
+        app_menu::install(cx);
         // A launch from a link opens the link's vault instead of the demo.
         let first_link = queue.lock().ok().and_then(|q| q.first().cloned());
         let link_vault = first_link
@@ -100,6 +107,12 @@ thread_local! {
     /// The vault the last window showed, reopened from the Dock.
     static LAST_VAULT: std::cell::RefCell<Option<std::path::PathBuf>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// The dex the window shows now (Settings changed it): reopening from the
+/// Dock and links without a dex use it.
+pub fn remember_dex(root: &std::path::Path) {
+    LAST_VAULT.with(|v| *v.borrow_mut() = Some(root.to_path_buf()));
 }
 
 /// The main window when it is still open.
@@ -150,6 +163,7 @@ fn handle_links(urls: &[String], cx: &mut App) {
         handle
             .update(cx, |_, window, cx| {
                 ws.update(cx, |ws, cx| match req.note.as_deref() {
+                    _ if req.settings => ws.open_settings(window, cx),
                     Some(note) => ws.open_note(note, window, cx),
                     None => ws.go_home(window, cx),
                 });
@@ -183,7 +197,7 @@ fn open_main_window(vault_path: Option<&std::path::Path>, cx: &mut App) {
         cx.new(|cx| {
             // Switch live when macOS changes between light and dark.
             cx.observe_window_appearance(window, |_, window, cx| {
-                theme::apply(window.appearance().into(), cx);
+                theme::system_changed(window.appearance().into(), cx);
             })
             .detach();
             Workspace::new(vault, index_file, true, window, cx)

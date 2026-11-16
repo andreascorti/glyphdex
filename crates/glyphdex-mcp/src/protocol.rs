@@ -11,7 +11,7 @@ use crate::tools::{self, Tools};
 const LATEST: &str = "2025-06-18";
 const KNOWN: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
-const INSTRUCTIONS: &str = "Glyphdex is the user's notes app: a folder of markdown notes (Obsidian-compatible). \
+const INSTRUCTIONS: &str = "Glyphdex is the user's notes app. Their notes live in a dex: a folder of markdown notes (Obsidian-compatible). \
 Use search_notes or list_notes before creating, to avoid duplicates. Tools only add: they never delete or rewrite existing text. \
 Use [[Note title]] for links between notes. For diagrams the user may want to edit, use insert_drawing instead of ASCII art.";
 

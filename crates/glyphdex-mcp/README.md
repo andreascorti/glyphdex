@@ -1,6 +1,6 @@
 # glyphdex-mcp
 
-An MCP server (stdio) that lets an AI assistant work in a Glyphdex vault.
+An MCP server (stdio) that lets an AI assistant work in a Glyphdex dex (the folder of notes).
 
 ## Tools
 
@@ -32,17 +32,17 @@ cargo build --release -p glyphdex-mcp
   "mcpServers": {
     "glyphdex": {
       "command": "/Users/ascorti/personal_project/glyphdex/target/release/glyphdex-mcp",
-      "args": ["--vault", "/path/to/vault"]
+      "args": ["--dex", "/path/to/dex"]
     }
   }
 }
 ```
 
-Add `"--read-only"` to `args` to let the assistant search and read only. The
+Without `--dex` it uses the dex chosen in Glyphdex Settings. Add `"--read-only"` to `args` to let the assistant search and read only. The
 Glyphdex app shows changes as they land (file watcher).
 
 ## Test it by hand
 
 ```bash
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | target/release/glyphdex-mcp --vault /path/to/vault
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | target/release/glyphdex-mcp --dex /path/to/dex
 ```
