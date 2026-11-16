@@ -87,6 +87,11 @@ impl Session {
         self.rel.is_some() && self.text != self.disk
     }
 
+    /// The text last read from or written to disk by this session.
+    pub fn disk_text(&self) -> &str {
+        &self.disk
+    }
+
     /// Write the note if it changed and the file on disk is still ours.
     pub fn save(&mut self, vault: Option<&Vault>) -> &SaveState {
         let (Some(rel), Some(vault)) = (self.rel.clone(), vault) else {

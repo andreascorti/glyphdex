@@ -23,6 +23,7 @@ mod canvas_tool;
 mod edit_view;
 mod home;
 mod links;
+mod note_ops;
 mod session;
 mod task_edit;
 mod workspace;
@@ -63,7 +64,7 @@ fn main() {
             };
             gpui_kit::open_window(options, cx, |window, cx| {
                 let index_file = vault.as_ref().and_then(workspace::index_path);
-                cx.new(|cx| Workspace::new(vault, index_file, window, cx))
+                cx.new(|cx| Workspace::new(vault, index_file, true, window, cx))
             })
             .expect("failed to open the glyphdex window");
             cx.activate(true);

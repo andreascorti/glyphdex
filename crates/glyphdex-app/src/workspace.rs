@@ -11,10 +11,11 @@ use chrono::{Local, NaiveDate, Weekday};
 use glyphdex_core::{
     BlockKind, Index, Note, Vault,
     index::{Backlink, SearchHit, TaskRow},
-    vault::{NoteFile, TreeKind, TreeNode},
+    vault::{NoteFile, TreeKind, TreeNode, VaultEvent, VaultWatcher},
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Icon,
     button::*,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     text::{MarkdownExtensions, TextView},
@@ -28,7 +29,7 @@ use crate::{
     canvas_payload,
     canvas_plugin::{CanvasPlugin, Scenes, load_scenes},
     edit_view::{self, Hidden},
-    home, links,
+    home, links, note_ops,
     session::{SaveState, Session},
     task_edit,
 };
@@ -37,6 +38,8 @@ mod home_view;
 
 const DEMO_NOTE: &str = include_str!("../assets/demo-note.md");
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
+/// How often the file watcher's events are collected (also a debounce).
+const WATCH_POLL: Duration = Duration::from_millis(400);
 /// The Tasks plugin follows the Obsidian locale; Sunday is inferred (Phase 1 report).
 const FIRST_DAY: Weekday = Weekday::Sun;
 
@@ -124,6 +127,12 @@ pub struct Workspace {
     /// The drawing payload removed from the editor view (see `edit_view`).
     hidden: Option<Hidden>,
     tree: Option<TreeNode>,
+    /// "New note" name prompt in the sidebar.
+    new_note_input: Entity<InputState>,
+    creating_note: bool,
+    /// Reports external changes to the vault; polled by `_watch_task`.
+    watcher: Option<VaultWatcher>,
+    _watch_task: Option<Task<()>>,
     /// The drawing being edited (canvas id, editor) and its event subscription.
     canvas: Option<(String, Entity<CanvasEditor>, Subscription)>,
     /// Folder paths currently expanded in the sidebar tree.
@@ -162,9 +171,12 @@ fn sorted_files(vault: &Vault) -> Vec<NoteFile> {
 }
 
 impl Workspace {
+    /// `watch`: follow external changes to the vault (off in tests that need
+    /// deterministic file contents).
     pub fn new(
         vault: Option<Vault>,
         index_file: Option<PathBuf>,
+        watch: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -175,6 +187,7 @@ impl Workspace {
                 .soft_wrap(true)
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
+        let new_note_input = cx.new(|cx| InputState::new(window, cx).placeholder("New note name"));
 
         let subscriptions = vec![
             cx.subscribe_in(
@@ -197,7 +210,36 @@ impl Workspace {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &new_note_input,
+                window,
+                |this: &mut Workspace, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        let name = state.read(cx).value().to_string();
+                        this.create_note(&name, window, cx);
+                    }
+                },
+            ),
         ];
+
+        let watcher = if watch {
+            vault.as_ref().and_then(|v| v.watch().ok())
+        } else {
+            None
+        };
+        let watch_task = watcher.is_some().then(|| {
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(WATCH_POLL).await;
+                    if this
+                        .update_in(cx, |ws, window, cx| ws.poll_watcher(window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        });
 
         let files = vault.as_ref().map(sorted_files).unwrap_or_default();
         let index = vault.as_ref().and_then(|v| {
@@ -237,6 +279,10 @@ impl Workspace {
             save_task: None,
             hidden: None,
             tree: None,
+            new_note_input,
+            creating_note: false,
+            watcher,
+            _watch_task: watch_task,
             canvas: None,
             expanded: Default::default(),
             _subscriptions: subscriptions,
@@ -550,6 +596,158 @@ impl Workspace {
         cx.notify();
     }
 
+    // ----- new note, insert drawing, file watcher ---------------------------
+
+    fn start_new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault.is_none() {
+            self.notice = Some("Open a vault to create notes".into());
+            cx.notify();
+            return;
+        }
+        self.creating_note = true;
+        self.new_note_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        let h = self.new_note_input.read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    fn cancel_new_note(&mut self, cx: &mut Context<Self>) {
+        self.creating_note = false;
+        cx.notify();
+    }
+
+    /// Folder new notes go to: the open note's folder, else the vault root.
+    fn new_note_folder(&self) -> String {
+        self.session
+            .rel
+            .as_deref()
+            .map_or_else(String::new, |r| note_ops::folder_of(r).to_string())
+    }
+
+    /// Create a note named `name` next to the open note and open it to edit.
+    pub fn create_note(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let folder = self.new_note_folder();
+        let existing = self.files.iter().map(|f| f.rel.as_str());
+        let rel = match note_ops::new_note_rel(existing, &folder, name) {
+            Ok(rel) => rel,
+            Err(e) => {
+                self.notice = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        if let Err(e) = vault.write_atomic(&rel, &note_ops::new_note_text(name)) {
+            self.notice = Some(format!("Could not create {rel}: {e}"));
+            cx.notify();
+            return;
+        }
+        self.creating_note = false;
+        self.rescan_vault(&vault);
+        self.open_path(&rel, window, cx);
+        if self.mode == Mode::Preview {
+            self.toggle_mode(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Add an empty drawing to the open note (after the cursor line in Edit
+    /// mode, at the end in Preview) and open it in the canvas editor.
+    pub fn insert_drawing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != View::Note {
+            return;
+        }
+        let cursor = (self.mode == Mode::Edit).then(|| self.editor.read(cx).cursor());
+        let Some((full, id)) = note_ops::insert_drawing(&self.session.text, cursor) else {
+            self.notice =
+                Some("Could not add a drawing: the note's frontmatter is not valid YAML".into());
+            cx.notify();
+            return;
+        };
+        if self.session.set_text(&full) {
+            let (view, hidden) = edit_view::split(&full);
+            self.hidden = hidden;
+            self.editor
+                .update(cx, |e, cx| e.set_value(view, window, cx));
+            self.save_now(cx);
+            self.refresh_note();
+        }
+        self.open_canvas(&id, window, cx);
+    }
+
+    /// Files, tree, index and Home after the vault changed on disk.
+    fn rescan_vault(&mut self, vault: &Vault) {
+        self.files = sorted_files(vault);
+        self.tree = vault.file_tree().ok();
+        if let Some(ix) = self.index.as_mut()
+            && let Err(e) = ix.sync(vault)
+        {
+            eprintln!("glyphdex: index sync failed: {e}");
+        }
+        self.refresh_home();
+    }
+
+    fn poll_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(w) = &self.watcher else { return };
+        let events: Vec<VaultEvent> = w.events.try_iter().collect();
+        if !events.is_empty() {
+            self.handle_vault_events(&events, window, cx);
+        }
+    }
+
+    /// React to external changes: refresh the vault views, and reload the open
+    /// note when it changed on disk, unless the user has unsaved edits (then
+    /// keep them; saving is refused anyway since the file is not ours any
+    /// more). The app's own saves are recognised and ignored.
+    pub fn handle_vault_events(
+        &mut self,
+        events: &[VaultEvent],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        self.rescan_vault(&vault);
+        let Some(rel) = self.session.rel.clone() else {
+            cx.notify();
+            return;
+        };
+        let touched = events.iter().any(|e| match e {
+            VaultEvent::Changed(r) | VaultEvent::Removed(r) => *r == rel,
+        });
+        if touched {
+            match vault.read(&rel) {
+                Ok(disk) => {
+                    let ours = disk == self.session.text || disk == self.session.disk_text();
+                    if !ours {
+                        let busy =
+                            self.session.state == SaveState::Dirty || self.view == View::Canvas;
+                        if busy {
+                            self.notice = Some(
+                                "This note changed on disk. Your unsaved edits are kept and \
+                                 will not overwrite it."
+                                    .into(),
+                            );
+                        } else {
+                            self.session = Session::open(Some(rel.clone()), disk.clone());
+                            self.load_into_editor(disk, window, cx);
+                            self.refresh_note();
+                            self.notice = Some("Reloaded: the note changed on disk".into());
+                        }
+                    }
+                }
+                Err(_) => {
+                    self.notice = Some("This note was deleted or moved on disk".into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.results = match (&self.index, query.trim().is_empty()) {
             (Some(ix), false) => ix.search(&query, 40).unwrap_or_default(),
@@ -708,7 +906,49 @@ impl Workspace {
                     )
                     .child("Glyphdex"),
             )
-            .child(Input::new(&self.search))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().child(Input::new(&self.search)))
+                    .child(
+                        Button::new("new-note")
+                            .icon(Icon::new(IconName::FilePlus))
+                            .tooltip("New note")
+                            .ghost()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_new_note(window, cx)),
+                            ),
+                    ),
+            )
+            .when(self.creating_note, |d| {
+                let folder = self.new_note_folder();
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                            if ev.keystroke.key == "escape" {
+                                this.cancel_new_note(cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(Input::new(&self.new_note_input))
+                        .child(
+                            div()
+                                .px_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(if folder.is_empty() {
+                                    "Enter to create in the vault root, Esc to cancel".to_string()
+                                } else {
+                                    format!("Enter to create in {folder}, Esc to cancel")
+                                }),
+                        ),
+                )
+            })
             .child(
                 div()
                     .px_2()
@@ -759,6 +999,16 @@ impl Workspace {
                     )
                     .when(self.view == View::Note, |d| {
                         d.child(
+                            Button::new("insert-drawing")
+                                .icon(Icon::new(IconName::ImagePlus))
+                                .label("Drawing")
+                                .tooltip("Insert a drawing")
+                                .ghost()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.insert_drawing(window, cx);
+                                })),
+                        )
+                        .child(
                             Button::new("toggle-mode")
                                 .label(if self.mode == Mode::Edit {
                                     "Preview"
@@ -948,6 +1198,15 @@ mod ui_tests {
     }
 
     fn setup(cx: &mut TestAppContext, name: &str, notes: &[(&str, &str)]) -> Fixture {
+        setup_with(cx, name, notes, false)
+    }
+
+    fn setup_with(
+        cx: &mut TestAppContext,
+        name: &str,
+        notes: &[(&str, &str)],
+        watch: bool,
+    ) -> Fixture {
         let dir = tempdir(name);
         for (rel, text) in notes {
             let p = dir.join(rel);
@@ -959,7 +1218,7 @@ mod ui_tests {
         let (window, ws) = cx.update(|cx| {
             let mut ws = None;
             let w = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                let e = cx.new(|cx| Workspace::new(Some(vault), None, window, cx));
+                let e = cx.new(|cx| Workspace::new(Some(vault), None, watch, window, cx));
                 ws = Some(e.clone());
                 e
             })
@@ -1389,6 +1648,166 @@ mod ui_tests {
             (x - 40.0).abs() < 0.01,
             "dragging with the mouse moved the box by 40: x = {x}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn new_note_is_created_next_to_the_open_note_and_opened_to_edit(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "newnote",
+            &[("Area/a.md", "a\n"), ("Area/Idea.md", "x\n")],
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("Area/a.md", window, cx);
+            ws.start_new_note(window, cx);
+            assert!(ws.creating_note);
+            ws.create_note("Idea", window, cx);
+            assert!(!ws.creating_note);
+            assert_eq!(
+                ws.session.rel.as_deref(),
+                Some("Area/Idea 2.md"),
+                "no clash"
+            );
+            assert_eq!(ws.mode, Mode::Edit, "opened ready to type");
+            assert!(
+                ws.files.iter().any(|n| n.rel == "Area/Idea 2.md"),
+                "listed at once"
+            );
+            // Bad names are refused with a message and nothing is written.
+            ws.create_note("../escape", window, cx);
+            assert!(ws.notice.is_some());
+        });
+        assert_eq!(
+            fs::read_to_string(f.dir.join("Area/Idea 2.md")).unwrap(),
+            "# Idea\n\n"
+        );
+        assert_eq!(
+            fs::read_to_string(f.dir.join("Area/Idea.md")).unwrap(),
+            "x\n",
+            "untouched"
+        );
+        assert!(
+            !f.dir.join("escape.md").exists()
+                && !f.dir.parent().unwrap().join("escape.md").exists()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn insert_drawing_adds_an_empty_canvas_and_opens_it(cx: &mut TestAppContext) {
+        let f = setup(cx, "insdraw", &[("n.md", "# Title\n\nfirst\nsecond\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.insert_drawing(window, cx);
+            assert_eq!(ws.view, View::Canvas, "the new drawing opens in the editor");
+            assert_eq!(ws.session.state, SaveState::Saved, "saved at once");
+        });
+        let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert!(saved.starts_with("---\ncanvases:\n  drawing: {"), "{saved}");
+        assert!(saved.ends_with("second\n\n{canvas: drawing}\n"), "{saved}");
+        // Back in the note: Edit mode never shows the payload.
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.close_canvas(window, cx);
+            ws.toggle_mode(window, cx);
+            let shown = ws.editor.read(cx).value().to_string();
+            assert!(
+                !shown.contains("elements") && shown.contains("{canvas: drawing}"),
+                "{shown}"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn insert_drawing_in_edit_mode_goes_after_the_cursor_line(cx: &mut TestAppContext) {
+        let f = setup(cx, "inscur", &[("n.md", "first\nsecond\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx); // Edit; the caret starts at offset 0
+            ws.insert_drawing(window, cx);
+        });
+        let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert!(
+            saved.contains("first\n\n{canvas: drawing}\n\nsecond\n"),
+            "{saved}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn external_changes_reload_a_clean_note_and_never_clobber_edits(cx: &mut TestAppContext) {
+        let f = setup(cx, "extchg", &[("n.md", "v1\n"), ("other.md", "o\n")]);
+        let changed = |rel: &str| vec![VaultEvent::Changed(rel.to_string())];
+        with_ws(cx, &f, |ws, window, cx| ws.open_path("n.md", window, cx));
+
+        // 1. Clean note changed elsewhere: reloaded.
+        fs::write(f.dir.join("n.md"), "v2 from elsewhere\n").unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.handle_vault_events(&changed("n.md"), window, cx);
+            assert_eq!(ws.session.text, "v2 from elsewhere\n");
+            assert_eq!(ws.session.state, SaveState::Clean);
+            assert!(ws.notice.as_deref().unwrap_or("").contains("Reloaded"));
+        });
+
+        // 2. Our own save is not mistaken for an external change.
+        type_text(cx, &f, "mine ");
+        after_autosave_delay(cx);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.notice = None;
+            ws.handle_vault_events(&changed("n.md"), window, cx);
+            assert!(ws.notice.is_none(), "own write ignored: {:?}", ws.notice);
+            assert_eq!(ws.session.text, "mine v2 from elsewhere\n");
+        });
+
+        // 3. Unsaved edits are kept and the external version is not overwritten.
+        type_text(cx, &f, "more ");
+        fs::write(f.dir.join("n.md"), "v3 from elsewhere\n").unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.handle_vault_events(&changed("n.md"), window, cx);
+            assert!(
+                ws.session.text.contains("more "),
+                "edits kept: {:?}",
+                ws.session.text
+            );
+            assert_eq!(ws.session.state, SaveState::Dirty);
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("changed on disk")
+            );
+        });
+        after_autosave_delay(cx);
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            "v3 from elsewhere\n"
+        );
+
+        // 4. A new file elsewhere shows up in the tree.
+        fs::write(f.dir.join("fresh.md"), "x\n").unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.handle_vault_events(&changed("fresh.md"), window, cx);
+            assert!(ws.files.iter().any(|n| n.rel == "fresh.md"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_real_file_watcher_picks_up_a_new_note(cx: &mut TestAppContext) {
+        let f = setup_with(cx, "watch", &[("a.md", "a\n")], true);
+        cx.run_until_parked();
+        fs::write(f.dir.join("from-finder.md"), "hi\n").unwrap();
+        // FSEvents delivers on its own thread with real latency: wait for it,
+        // then let the poll task run on the test clock.
+        let mut seen = false;
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(100));
+            cx.executor().advance_clock(WATCH_POLL);
+            cx.run_until_parked();
+            seen = with_ws(cx, &f, |ws, _, _| {
+                ws.files.iter().any(|n| n.rel == "from-finder.md")
+            });
+            if seen {
+                break;
+            }
+        }
+        assert!(seen, "the watcher reported the new note within 6 s");
     }
 
     #[gpui_kit::test]
