@@ -1,13 +1,18 @@
 //! Per-line markdown analysis for the live editor.
 //!
 //! [`scan`] is a cheap pass (line ranges plus the multi-line state: front
-//! matter, fenced code, tables). [`spec`] then analyses ONE line: what it is,
+//! matter, fenced code, tables). [`paragraph`] says which lines form one
+//! paragraph (a paragraph line or list item with the plain lines that
+//! continue it), and [`analyze_run`] analyses such a run: what each line is,
 //! which source ranges are styled, which are hidden (the markers, when the
-//! caret is not on the line) and which are replaced by a glyph. Only lines
-//! that are drawn need a [`spec`], so a keystroke never re-parses the note.
+//! caret is not on the line), which are replaced by a glyph and which are
+//! links. Inline syntax is parsed over the whole paragraph, so `**bold**`
+//! across a line break is hidden correctly. Only the lines that are drawn
+//! need analysing, so a keystroke never re-parses the note.
 //!
-//! shortcut: inline syntax is parsed per line, so bold or italics that span
-//! a line break stay raw; upgrade by parsing whole paragraphs.
+//! shortcut: a run is at most 63 lines around the line asked for (a longer
+//! unbroken block is analysed in overlapping windows); upgrade by caching
+//! per block.
 
 use std::ops::Range;
 
@@ -91,11 +96,31 @@ pub struct Glyph {
     pub text: String,
 }
 
+/// Where a link goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// `[[target|alias]]`: the note title or path.
+    Wiki(String),
+    /// `[text](url)`, `<url>` or a bare `https://` address.
+    Url(String),
+}
+
+/// The visible text of a link, as a source range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkSpan {
+    pub range: Range<usize>,
+    pub target: LinkTarget,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineSpec {
     /// Source range, without the line break.
     pub range: Range<usize>,
     pub kind: LineKind,
+    /// Where the line's own text starts, after its list or quote marker (the
+    /// hanging indent of a wrapped line is the width of what precedes it).
+    pub content: usize,
+    pub links: Vec<LinkSpan>,
     pub spans: Vec<Span>,
     /// Sorted, disjoint, never adjacent.
     pub hidden: Vec<Range<usize>>,
@@ -220,17 +245,20 @@ pub fn line_at(infos: &[LineInfo], at: usize) -> usize {
 }
 
 /// Which lines are active (shown raw) for a selection `sel`: every line the
-/// selection touches, and the whole unit of a fenced block or table.
-pub fn active_lines(infos: &[LineInfo], sel: Range<usize>) -> Vec<bool> {
-    let mut on = vec![false; infos.len()];
+/// selection touches, and the whole unit of a fenced block or table. The
+/// active lines are always contiguous.
+pub fn active_range(infos: &[LineInfo], sel: Range<usize>) -> Range<usize> {
     let (a, b) = (line_at(infos, sel.start), line_at(infos, sel.end));
-    for info in &infos[a..=b] {
-        for k in info.unit.clone() {
-            on[k] = true;
-        }
-    }
-    on
+    infos[a].unit.start.min(infos[b].unit.start)..infos[a].unit.end.max(infos[b].unit.end)
 }
+
+/// [`active_range`] as one flag per line.
+pub fn active_lines(infos: &[LineInfo], sel: Range<usize>) -> Vec<bool> {
+    let r = active_range(infos, sel);
+    (0..infos.len()).map(|i| r.contains(&i)).collect()
+}
+
+// ----- one line ----------------------------------------------------------------
 
 // ----- one line ------------------------------------------------------------
 
@@ -253,12 +281,12 @@ fn sty(f: impl FnOnce(&mut Style)) -> Style {
     s
 }
 
-struct Block {
-    kind: LineKind,
+pub(crate) struct Block {
+    pub kind: LineKind,
     /// Where inline content starts, relative to the line.
-    content: usize,
-    hidden: Vec<Range<usize>>,
-    glyphs: Vec<Glyph>,
+    pub content: usize,
+    pub hidden: Vec<Range<usize>>,
+    pub glyphs: Vec<Glyph>,
 }
 
 fn indent_width(s: &str) -> (usize, usize) {
@@ -275,7 +303,7 @@ fn indent_width(s: &str) -> (usize, usize) {
     (bytes, w)
 }
 
-fn is_rule(rest: &str) -> bool {
+pub(crate) fn is_rule(rest: &str) -> bool {
     let Some(c) = rest.chars().next().filter(|c| "-*_".contains(*c)) else {
         return false;
     };
@@ -283,7 +311,7 @@ fn is_rule(rest: &str) -> bool {
     t.len() >= 3 && t.chars().all(|x| x == c)
 }
 
-fn classify(line: &str, base: usize) -> Block {
+pub(crate) fn classify(line: &str, base: usize) -> Block {
     let plain = |kind, content| Block {
         kind,
         content,
@@ -396,159 +424,263 @@ fn classify(line: &str, base: usize) -> Block {
     plain(LineKind::Paragraph, ws)
 }
 
+// ----- paragraphs and inline syntax ------------------------------------------
+
 fn count_run(s: &str, c: char) -> usize {
     s.chars().take_while(|x| *x == c).count()
 }
 
-/// Inline syntax of `content` (absolute offset `base`): spans and hidden ranges.
-fn inline(content: &str, base: usize, spans: &mut Vec<Span>, hidden: &mut Vec<Range<usize>>) {
-    let abs = |r: Range<usize>| base + r.start..base + r.end;
+/// Inline results in the coordinates of the joined paragraph text.
+#[derive(Default)]
+struct Inline {
+    spans: Vec<(Range<usize>, Style)>,
+    hidden: Vec<Range<usize>>,
+    links: Vec<(Range<usize>, LinkTarget)>,
+}
+
+fn inline(j: &str) -> Inline {
+    let mut out = Inline::default();
     let mut code: Vec<Range<usize>> = Vec::new();
-    let mut links: Vec<(Range<usize>, usize)> = Vec::new();
-    let hide_pair = |r: &Range<usize>,
-                     n: usize,
-                     spans: &mut Vec<Span>,
-                     hidden: &mut Vec<Range<usize>>,
-                     style: Style| {
-        spans.push(Span {
-            range: abs(r.clone()),
-            style,
-        });
+    // Every markdown link in full (`[t](u)`, `<u>`): bare URLs inside are not
+    // links of their own.
+    let mut link_full: Vec<Range<usize>> = Vec::new();
+    // Open links: whole range, end of the last child, destination.
+    let mut open: Vec<(Range<usize>, usize, String, bool)> = Vec::new();
+    let pair = |out: &mut Inline, r: &Range<usize>, n: usize, style: Style| {
+        out.spans.push((r.clone(), style));
         if r.len() > 2 * n {
-            for h in [r.start..r.start + n, r.end - n..r.end] {
-                hidden.push(abs(h));
-            }
+            out.hidden.push(r.start..r.start + n);
+            out.hidden.push(r.end - n..r.end);
         }
     };
-    for (ev, r) in Parser::new_ext(content, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
+    for (ev, r) in Parser::new_ext(j, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
         match ev {
             Event::Start(Tag::Strong) => {
-                let s = &content[r.clone()];
+                let s = &j[r.clone()];
                 let ok = s.starts_with("**") || s.starts_with("__");
-                hide_pair(
-                    &r,
-                    if ok { 2 } else { 0 },
-                    spans,
-                    hidden,
-                    sty(|s| s.bold = true),
-                );
+                pair(&mut out, &r, if ok { 2 } else { 0 }, sty(|s| s.bold = true));
             }
             Event::Start(Tag::Emphasis) => {
-                let s = &content[r.clone()];
-                let ok = s.starts_with(['*', '_']);
-                hide_pair(&r, ok as usize, spans, hidden, sty(|s| s.italic = true));
+                let ok = j[r.clone()].starts_with(['*', '_']);
+                pair(&mut out, &r, ok as usize, sty(|s| s.italic = true));
             }
             Event::Start(Tag::Strikethrough) => {
-                let n = count_run(&content[r.clone()], '~');
-                hide_pair(&r, n, spans, hidden, sty(|s| s.strike = true));
+                let n = count_run(&j[r.clone()], '~');
+                pair(&mut out, &r, n, sty(|s| s.strike = true));
             }
             Event::Code(_) => {
-                let n = count_run(&content[r.clone()], '`');
-                hide_pair(&r, n, spans, hidden, sty(|s| s.code = true));
+                let n = count_run(&j[r.clone()], '`');
+                pair(&mut out, &r, n, sty(|s| s.code = true));
                 code.push(r);
             }
-            Event::Start(Tag::Link { link_type, .. }) => {
-                links.push((r.clone(), r.start + 1));
-                let s = &content[r.clone()];
-                if matches!(link_type, LinkType::Autolink | LinkType::Email) {
-                    hidden.push(abs(r.start..r.start + 1));
-                    hidden.push(abs(r.end - 1..r.end));
-                } else if s.starts_with('[') {
-                    hidden.push(abs(r.start..r.start + 1));
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) => {
+                let auto = matches!(link_type, LinkType::Autolink | LinkType::Email);
+                open.push((r.clone(), r.start + 1, dest_url.to_string(), auto));
+                if auto {
+                    out.hidden.push(r.start..r.start + 1);
+                    out.hidden.push(r.end - 1..r.end);
+                } else if j[r.clone()].starts_with('[') {
+                    out.hidden.push(r.start..r.start + 1);
                 }
-                spans.push(Span {
-                    range: abs(r.clone()),
-                    style: sty(|s| s.link = true),
-                });
+                out.spans.push((r.clone(), sty(|s| s.link = true)));
+                link_full.push(r);
             }
             Event::End(TagEnd::Link) => {
-                if let Some((lr, last)) = links.pop()
-                    && content[lr.clone()].starts_with('[')
-                    && last < lr.end
-                {
-                    hidden.push(abs(last..lr.end));
+                if let Some((lr, last, url, auto)) = open.pop() {
+                    let shown = if auto {
+                        lr.start + 1..lr.end - 1
+                    } else if j[lr.clone()].starts_with('[') {
+                        if last < lr.end {
+                            out.hidden.push(last..lr.end);
+                        }
+                        lr.start + 1..last
+                    } else {
+                        lr.clone()
+                    };
+                    if shown.start < shown.end {
+                        out.links.push((shown, LinkTarget::Url(url)));
+                    }
                 }
             }
             _ => {
-                if let Some(top) = links.last_mut() {
+                if let Some(top) = open.last_mut() {
                     top.1 = top.1.max(r.end);
                 }
             }
         }
     }
     let in_code = |at: usize| code.iter().any(|c| c.contains(&at));
-    // Wikilinks `[[target|alias]]`.
+    // Wikilinks `[[target|alias]]`, on one line.
     let mut i = 0;
-    while let Some(p) = content[i..].find("[[") {
+    while let Some(p) = j[i..].find("[[") {
         let s = i + p;
-        let Some(q) = content[s + 2..].find("]]") else {
+        let Some(q) = j[s + 2..].find("]]") else {
             break;
         };
         let e = s + 2 + q;
-        let inner = &content[s + 2..e];
+        let inner = &j[s + 2..e];
         i = e + 2;
-        if inner.is_empty() || in_code(s) || (s > 0 && content.as_bytes()[s - 1] == b'!') {
+        if inner.is_empty()
+            || inner.contains('\n')
+            || in_code(s)
+            || (s > 0 && j.as_bytes()[s - 1] == b'!')
+        {
             continue;
         }
         let shown_start = inner.find('|').map_or(s + 2, |b| s + 2 + b + 1);
-        hidden.push(abs(s..shown_start));
-        hidden.push(abs(e..e + 2));
-        spans.push(Span {
-            range: abs(shown_start..e),
-            style: sty(|x| x.wikilink = true),
-        });
+        out.hidden.push(s..shown_start);
+        out.hidden.push(e..e + 2);
+        out.spans.push((shown_start..e, sty(|x| x.wikilink = true)));
+        let target = inner.split(['|', '#']).next().unwrap_or("").trim();
+        if !target.is_empty() && shown_start < e {
+            out.links
+                .push((shown_start..e, LinkTarget::Wiki(target.to_string())));
+        }
     }
-    // Highlights `==text==`.
+    // Highlights `==text==`, on one line.
     let mut i = 0;
-    while let Some(p) = content[i..].find("==") {
+    while let Some(p) = j[i..].find("==") {
         let s = i + p;
-        let Some(q) = content[s + 2..].find("==") else {
+        let Some(q) = j[s + 2..].find("==") else {
             break;
         };
         let e = s + 2 + q;
         i = e + 2;
-        let inner = &content[s + 2..e];
-        if inner.is_empty() || inner.starts_with(' ') || inner.ends_with(' ') || in_code(s) {
+        let inner = &j[s + 2..e];
+        if inner.is_empty()
+            || inner.contains('\n')
+            || inner.starts_with(' ')
+            || inner.ends_with(' ')
+            || in_code(s)
+        {
             continue;
         }
-        hidden.push(abs(s..s + 2));
-        hidden.push(abs(e..e + 2));
-        spans.push(Span {
-            range: abs(s + 2..e),
-            style: sty(|x| x.highlight = true),
-        });
+        out.hidden.push(s..s + 2);
+        out.hidden.push(e..e + 2);
+        out.spans.push((s + 2..e, sty(|x| x.highlight = true)));
     }
     // Tags `#tag`.
-    for (s, _) in content.match_indices('#') {
+    for (s, _) in j.match_indices('#') {
         let prev_ok = s == 0
-            || content[..s]
+            || j[..s]
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_whitespace() || c == '(');
         if !prev_ok || in_code(s) {
             continue;
         }
-        let body: String = content[s + 1..]
+        let body: String = j[s + 1..]
             .chars()
             .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '/' | '-'))
             .collect();
         if body.is_empty() || body.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        spans.push(Span {
-            range: abs(s..s + 1 + body.len()),
-            style: sty(|x| x.tag = true),
-        });
+        out.spans
+            .push((s..s + 1 + body.len(), sty(|x| x.tag = true)));
     }
+    // Bare addresses.
+    for (s, _) in j.match_indices("http") {
+        let rest = &j[s..];
+        if !(rest.starts_with("http://") || rest.starts_with("https://"))
+            || in_code(s)
+            || link_full.iter().any(|l| l.contains(&s))
+            || out.links.iter().any(|(l, _)| l.contains(&s))
+            || j[..s]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+        {
+            continue;
+        }
+        let len = rest
+            .find(|c: char| c.is_whitespace() || "<>)]\"'".contains(c))
+            .unwrap_or(rest.len());
+        let url = rest[..len].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        if url.len() > "https://".len() {
+            out.spans.push((s..s + url.len(), sty(|x| x.link = true)));
+            out.links
+                .push((s..s + url.len(), LinkTarget::Url(url.to_string())));
+        }
+    }
+    out
 }
 
-/// Analyse one line.
-pub fn spec(text: &str, info: &LineInfo) -> LineSpec {
+/// Which line a piece of a paragraph came from and where.
+struct Seg {
+    /// Start in the joined text.
+    joined: usize,
+    /// Start in the source.
+    src: usize,
+    len: usize,
+    line: usize,
+}
+
+/// Split a joined-text range into per-line source ranges.
+fn to_source(segs: &[Seg], r: &Range<usize>) -> Vec<(usize, Range<usize>)> {
+    segs.iter()
+        .filter_map(|g| {
+            let (a, b) = (r.start.max(g.joined), r.end.min(g.joined + g.len));
+            (a < b).then(|| (g.line, g.src + (a - g.joined)..g.src + (b - g.joined)))
+        })
+        .collect()
+}
+
+fn is_inline_kind(k: &LineKind) -> bool {
+    matches!(
+        k,
+        LineKind::Heading(_)
+            | LineKind::Bullet { .. }
+            | LineKind::Ordered { .. }
+            | LineKind::Task { .. }
+            | LineKind::Quote { .. }
+            | LineKind::Paragraph
+    )
+}
+
+fn kind_of(text: &str, info: &LineInfo) -> LineKind {
+    classify(&text[info.range.clone()], 0).kind
+}
+
+/// The lines (indices into `infos`) that form the paragraph holding line `i`.
+pub fn paragraph(text: &str, infos: &[LineInfo], i: usize) -> Range<usize> {
+    const REACH: usize = 31;
+    let single = i..i + 1;
+    if infos[i].state != State::Normal || !is_inline_kind(&kind_of(text, &infos[i])) {
+        return single;
+    }
+    let continues = |k: usize| -> bool {
+        use LineKind::*;
+        k > 0
+            && infos[k].state == State::Normal
+            && infos[k - 1].state == State::Normal
+            && matches!(
+                (kind_of(text, &infos[k - 1]), kind_of(text, &infos[k])),
+                (
+                    Paragraph | Bullet { .. } | Ordered { .. } | Task { .. },
+                    Paragraph
+                ) | (Quote { .. }, Quote { .. })
+            )
+    };
+    let mut a = i;
+    while a > 0 && i - a < REACH && continues(a) {
+        a -= 1;
+    }
+    let mut b = i + 1;
+    while b < infos.len() && b - i <= REACH && continues(b) {
+        b += 1;
+    }
+    a..b
+}
+
+fn single(info: &LineInfo) -> LineSpec {
     let r = info.range.clone();
-    let line = &text[r.clone()];
     let mut spans = Vec::new();
     let mut hidden = Vec::new();
-    let mut glyphs = Vec::new();
     let kind = match info.state {
         State::Frontmatter => {
             spans.push(Span {
@@ -563,45 +695,140 @@ pub fn spec(text: &str, info: &LineInfo) -> LineSpec {
         }
         State::FenceBody => LineKind::Code,
         State::Table => LineKind::Table,
-        State::Normal => {
-            let b = classify(line, r.start);
-            hidden = b.hidden;
-            glyphs = b.glyphs;
-            if matches!(
-                b.kind,
-                LineKind::Heading(_)
-                    | LineKind::Bullet { .. }
-                    | LineKind::Ordered { .. }
-                    | LineKind::Task { .. }
-                    | LineKind::Quote { .. }
-                    | LineKind::Paragraph
-            ) {
-                inline(
-                    &line[b.content..],
-                    r.start + b.content,
-                    &mut spans,
-                    &mut hidden,
-                );
-            }
-            if matches!(b.kind, LineKind::Rule) {
-                hidden.push(r.clone());
-            }
-            b.kind
-        }
+        State::Normal => unreachable!("analysed as a run"),
     };
     LineSpec {
+        content: r.start,
         range: r,
         kind,
+        links: Vec::new(),
         spans,
         hidden: merge(hidden),
-        glyphs,
+        glyphs: Vec::new(),
     }
 }
 
-/// Every line analysed (tests and small texts; the editor calls [`spec`]
-/// only for the lines it draws).
+/// Analyse the lines `run` of `infos` (see [`paragraph`]); one spec per line.
+pub fn analyze_run(text: &str, infos: &[LineInfo], run: Range<usize>) -> Vec<LineSpec> {
+    let lines = &infos[run];
+    if lines.iter().any(|l| l.state != State::Normal) {
+        return lines
+            .iter()
+            .map(|l| {
+                if l.state == State::Normal {
+                    analyze_run(text, std::slice::from_ref(l), 0..1).remove(0)
+                } else {
+                    single(l)
+                }
+            })
+            .collect();
+    }
+    let mut specs: Vec<LineSpec> = Vec::new();
+    let mut segs: Vec<Seg> = Vec::new();
+    let mut joined = String::new();
+    for (k, info) in lines.iter().enumerate() {
+        let r = info.range.clone();
+        let line = &text[r.clone()];
+        let b = classify(line, r.start);
+        let (hidden, glyphs) = (b.hidden, b.glyphs);
+        let mut hidden = hidden;
+        if b.kind == LineKind::Rule {
+            hidden.push(r.clone());
+        }
+        if is_inline_kind(&b.kind) {
+            if !joined.is_empty() {
+                joined.push('\n');
+            }
+            segs.push(Seg {
+                joined: joined.len(),
+                src: r.start + b.content,
+                len: line.len() - b.content,
+                line: k,
+            });
+            joined.push_str(&line[b.content..]);
+        }
+        specs.push(LineSpec {
+            content: r.start + b.content,
+            range: r,
+            kind: b.kind,
+            links: Vec::new(),
+            spans: Vec::new(),
+            hidden,
+            glyphs,
+        });
+    }
+    let inl = inline(&joined);
+    for (r, st) in &inl.spans {
+        for (k, sr) in to_source(&segs, r) {
+            specs[k].spans.push(Span {
+                range: sr,
+                style: *st,
+            });
+        }
+    }
+    for r in &inl.hidden {
+        for (k, sr) in to_source(&segs, r) {
+            specs[k].hidden.push(sr);
+        }
+    }
+    for (r, t) in &inl.links {
+        for (k, sr) in to_source(&segs, r) {
+            specs[k].links.push(LinkSpan {
+                range: sr,
+                target: t.clone(),
+            });
+        }
+    }
+    for s in &mut specs {
+        s.hidden = merge(std::mem::take(&mut s.hidden));
+        s.links.sort_by_key(|l| l.range.start);
+    }
+    specs
+}
+
+impl LineSpec {
+    /// The same spec with every offset made relative to `origin` (the start
+    /// of the line when it was analysed inside a paragraph text), so equal
+    /// lines at different places have equal specs.
+    pub fn rebase(mut self, origin: usize) -> LineSpec {
+        let sh = |r: &Range<usize>| r.start - origin..r.end - origin;
+        self.range = sh(&self.range);
+        self.content -= origin;
+        for l in &mut self.links {
+            l.range = sh(&l.range);
+        }
+        for s in &mut self.spans {
+            s.range = sh(&s.range);
+        }
+        for h in &mut self.hidden {
+            *h = sh(h);
+        }
+        for g in &mut self.glyphs {
+            g.range = sh(&g.range);
+        }
+        self
+    }
+}
+
+/// One line analysed on its own (it is its own paragraph).
+pub fn spec(text: &str, info: &LineInfo) -> LineSpec {
+    analyze_run(text, std::slice::from_ref(info), 0..1).remove(0)
+}
+
+/// Every line analysed (tests and small texts; the editor analyses only the
+/// paragraphs it draws).
 pub fn analyze(text: &str) -> Vec<LineSpec> {
-    scan(text).iter().map(|i| spec(text, i)).collect()
+    let infos = scan(text);
+    let mut out = Vec::with_capacity(infos.len());
+    let mut i = 0;
+    while i < infos.len() {
+        let p = paragraph(text, &infos, i);
+        // A window may start before `i`: only take from `i` on.
+        let specs = analyze_run(text, &infos, p.clone());
+        out.extend(specs.into_iter().skip(i - p.start));
+        i = p.end;
+    }
+    out
 }
 
 /// The combined style of the spans covering source byte `at`.
@@ -776,6 +1003,103 @@ mod tests {
         assert_eq!(active_lines(&i, 0..t.len()), [true; 5]);
         assert_eq!(line_at(&i, 2), 1);
         assert_eq!(line_at(&i, t.len()), 4);
+    }
+
+    fn shown_all(doc: &str) -> String {
+        let specs = analyze(doc);
+        let mut out = String::new();
+        for (i, c) in doc.char_indices() {
+            if !specs
+                .iter()
+                .any(|s| s.hidden.iter().any(|h| h.contains(&i)))
+            {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn inline_syntax_spans_the_lines_of_a_paragraph() {
+        assert_eq!(
+            shown_all("a **bold\nstill** b\n\nnext"),
+            "a bold\nstill b\n\nnext"
+        );
+        assert_eq!(shown_all("some `code\nacross` x"), "some code\nacross x");
+        assert_eq!(shown_all("*a\nb*"), "a\nb");
+        // A blank line ends the paragraph: the markers stay.
+        assert_eq!(shown_all("**a\n\nb**"), "**a\n\nb**");
+        // A list item continues over its plain lines, not over the next item.
+        assert_eq!(
+            shown_all("- one **two\n  three** four\n- x"),
+            "- one two\n  three four\n- x"
+        );
+        assert_eq!(shown_all("- **a\n- b**"), "- **a\n- b**");
+        assert_eq!(shown_all("> *a\n> b*"), "a\nb");
+        // A heading is its own block.
+        assert_eq!(shown_all("# **a\nb**"), "**a\nb**");
+    }
+
+    #[test]
+    fn paragraph_bounds() {
+        let t = "intro\ncont\n\n- item\n  more\n- next\n# H\ntext";
+        let i = scan(t);
+        assert_eq!(paragraph(t, &i, 0), 0..2);
+        assert_eq!(paragraph(t, &i, 1), 0..2);
+        assert_eq!(paragraph(t, &i, 2), 2..3);
+        assert_eq!(paragraph(t, &i, 3), 3..5);
+        assert_eq!(paragraph(t, &i, 4), 3..5);
+        assert_eq!(paragraph(t, &i, 5), 5..6);
+        assert_eq!(paragraph(t, &i, 6), 6..7);
+        assert_eq!(paragraph(t, &i, 7), 7..8);
+    }
+
+    #[test]
+    fn a_very_long_paragraph_is_analysed_in_bounded_windows() {
+        let t = "word\n".repeat(500);
+        let i = scan(&t);
+        let p = paragraph(&t, &i, 250);
+        assert!(p.len() <= 63 && p.contains(&250), "{p:?}");
+        assert_eq!(analyze(&t).len(), i.len());
+    }
+
+    #[test]
+    fn content_starts_after_the_marker() {
+        let content = |l: &str| {
+            let s = one(l);
+            s.content - s.range.start
+        };
+        assert_eq!(content("plain"), 0);
+        assert_eq!(content("  - item"), 4);
+        assert_eq!(content("- [ ] task"), 6);
+        assert_eq!(content("10. ten"), 4);
+        assert_eq!(content("> quote"), 2);
+        assert_eq!(content("## Head"), 3);
+    }
+
+    #[test]
+    fn links_are_found_with_their_visible_text() {
+        let t = "see [[Note#Sec|the note]] and [x](https://a.b/c) or https://d.e/f. <https://g.h>";
+        let s = one(t);
+        let got: Vec<(String, LinkTarget)> = s
+            .links
+            .iter()
+            .map(|l| (t[l.range.clone()].to_string(), l.target.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("the note".into(), LinkTarget::Wiki("Note".into())),
+                ("x".into(), LinkTarget::Url("https://a.b/c".into())),
+                (
+                    "https://d.e/f".into(),
+                    LinkTarget::Url("https://d.e/f".into())
+                ),
+                ("https://g.h".into(), LinkTarget::Url("https://g.h".into())),
+            ]
+        );
+        assert!(one("`https://code.x`").links.is_empty());
+        assert!(one("[[a]] `[[b]]`").links.len() == 1);
     }
 
     #[test]

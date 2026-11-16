@@ -192,6 +192,15 @@ impl DisplayLine {
         0
     }
 
+    /// The replaced ranges: (source range, display range) of every glyph.
+    pub fn glyph_ranges(&self) -> Vec<(Range<usize>, Range<usize>)> {
+        self.pieces
+            .iter()
+            .filter(|p| p.kind == PieceKind::Glyph)
+            .map(|p| (p.src.clone(), p.disp.clone()))
+            .collect()
+    }
+
     /// The display range of the glyph strictly containing `d`.
     fn glyph_containing(&self, d: usize) -> Option<Range<usize>> {
         self.pieces
@@ -447,6 +456,151 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Check one analysed line against the mapping invariants.
+    fn check_line(doc: &str, sp: &LineSpec, ctx: &str) {
+        let line = &doc[sp.range.clone()];
+        for h in &sp.hidden {
+            assert!(
+                sp.range.start <= h.start && h.end <= sp.range.end,
+                "{ctx}: hidden range {h:?} outside the line {:?}",
+                sp.range
+            );
+        }
+        for l in &sp.links {
+            assert!(
+                sp.range.start <= l.range.start && l.range.end <= sp.range.end,
+                "{ctx}"
+            );
+        }
+        for active in [false, true] {
+            let d = build(doc, sp, active);
+            let stops = d.stops().to_vec();
+            assert!(!stops.is_empty(), "{ctx}");
+            let mut last = 0;
+            // `disp_to_src` is linear in the stops: sample the huge lines
+            // (a note can hold a 100 KB line of embedded data).
+            let step = (stops.len() / 300).max(1);
+            for (k, &s) in stops.iter().enumerate() {
+                let disp = d.src_to_disp(s);
+                assert!(disp >= last, "{ctx}: not monotonic");
+                last = disp;
+                assert!(d.text.is_char_boundary(disp), "{ctx}");
+                if k % step == 0 {
+                    assert_eq!(d.src_to_disp(d.disp_to_src(disp)), disp, "{ctx}");
+                }
+            }
+            if active {
+                assert_eq!(d.text, line, "{ctx}");
+            }
+            assert_eq!(
+                d.segments.last().map_or(0, |s| s.0.end),
+                d.text.len(),
+                "{ctx}"
+            );
+        }
+    }
+
+    fn random_doc(r: &mut Rng) -> String {
+        const LINES: &[&str] = &[
+            "plain text",
+            "**bold",
+            "still bold** x",
+            "*it",
+            "it*",
+            "`code",
+            "code` y",
+            "- item",
+            "- [ ] task",
+            "  - nested",
+            "1. one",
+            "> quote",
+            "> more",
+            "# Head",
+            "",
+            "",
+            "---",
+            "```",
+            "[[Link|a]] and **b**",
+            "see [x](http://u.v) z",
+            "https://a.b/c",
+            "==hi==",
+            "| a | b |",
+            "|---|---|",
+            "~~s~~",
+            "text #tag",
+            "{canvas: d}",
+            "\t- tab",
+        ];
+        let n = 1 + (r.next() % 12) as usize;
+        let mut out = String::new();
+        for _ in 0..n {
+            out.push_str(LINES[(r.next() % LINES.len() as u64) as usize]);
+            out.push_str(if r.next().is_multiple_of(7) {
+                "\r\n"
+            } else {
+                "\n"
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn paragraph_level_analysis_keeps_the_mapping_invariants() {
+        use crate::markdown::{analyze, scan};
+        let mut rng = Rng(0xDEADBEEFCAFEF00D);
+        for _ in 0..1500 {
+            let doc = random_doc(&mut rng);
+            let infos = scan(&doc);
+            let specs = analyze(&doc);
+            assert_eq!(specs.len(), infos.len(), "{doc:?}");
+            for (i, sp) in specs.iter().enumerate() {
+                assert_eq!(sp.range, infos[i].range, "{doc:?}");
+                check_line(&doc, sp, &format!("{doc:?} line {i}"));
+            }
+        }
+    }
+
+    /// Run on a COPY of a real vault:
+    /// `GLYPHDEX_VAULT=/path cargo test -p glyphdex-live -- --ignored every_real_note`
+    #[test]
+    #[ignore]
+    fn every_real_note_analyses_and_maps_cleanly() {
+        use crate::markdown::{analyze, scan};
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("read dir").flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "md") {
+                    out.push(p);
+                }
+            }
+        }
+        let Some(root) = std::env::var_os("GLYPHDEX_VAULT") else {
+            return;
+        };
+        let mut files = Vec::new();
+        walk(std::path::Path::new(&root), &mut files);
+        assert!(!files.is_empty());
+        let mut lines = 0;
+        for f in &files {
+            let Ok(doc) = std::fs::read_to_string(f) else {
+                continue;
+            };
+            let infos = scan(&doc);
+            let specs = analyze(&doc);
+            assert_eq!(specs.len(), infos.len(), "{f:?}");
+            for (i, sp) in specs.iter().enumerate() {
+                check_line(&doc, sp, &format!("{f:?} line {i}"));
+            }
+            lines += specs.len();
+            let mut b = crate::buffer::Buffer::new(&doc);
+            assert_eq!(b.text(), doc);
+            b.set_text("");
+        }
+        eprintln!("{} notes, {lines} lines analysed", files.len());
     }
 
     #[test]
