@@ -135,7 +135,9 @@ impl Vault {
         Ok(())
     }
 
-    /// The folder tree containing only folders that hold at least one note.
+    /// The folder tree: folders that hold at least one note, plus folders that
+    /// are completely empty (just created, so they can be filled). Folders
+    /// holding only other files (attachments) stay out of the tree.
     pub fn file_tree(&self) -> io::Result<TreeNode> {
         let mut root = TreeNode {
             name: self
@@ -146,8 +148,13 @@ impl Vault {
             kind: TreeKind::Dir,
             children: Vec::new(),
         };
-        for n in self.scan()? {
-            let parts: Vec<&str> = n.rel.split('/').collect();
+        let mut paths: Vec<(String, bool)> =
+            self.scan()?.into_iter().map(|n| (n.rel, true)).collect();
+        let mut empty = Vec::new();
+        self.empty_dirs(&self.root, &mut empty)?;
+        paths.extend(empty.into_iter().map(|d| (d, false)));
+        for (path, is_note) in paths {
+            let parts: Vec<&str> = path.split('/').collect();
             let mut cur = &mut root;
             for (i, part) in parts.iter().enumerate() {
                 let last = i + 1 == parts.len();
@@ -157,7 +164,11 @@ impl Vault {
                     cur.children.push(TreeNode {
                         name: (*part).to_string(),
                         rel,
-                        kind: if last { TreeKind::Note } else { TreeKind::Dir },
+                        kind: if last && is_note {
+                            TreeKind::Note
+                        } else {
+                            TreeKind::Dir
+                        },
                         children: Vec::new(),
                     });
                     cur.children.len() - 1
@@ -167,6 +178,26 @@ impl Vault {
         }
         sort_tree(&mut root);
         Ok(root)
+    }
+
+    /// Vault paths of non-hidden folders with no visible entries at all.
+    fn empty_dirs(&self, dir: &Path, out: &mut Vec<String>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if hidden(&entry.file_name()) || !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            let visible = fs::read_dir(&path)?
+                .filter_map(Result::ok)
+                .any(|e| !hidden(&e.file_name()));
+            if visible {
+                self.empty_dirs(&path, out)?;
+            } else {
+                out.push(rel_string(path.strip_prefix(&self.root).unwrap_or(&path)));
+            }
+        }
+        Ok(())
     }
 
     pub fn read(&self, rel: &str) -> io::Result<String> {
@@ -282,9 +313,28 @@ mod tests {
         let (_d, v) = vault();
         let t = v.file_tree().unwrap();
         let names: Vec<_> = t.children.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["b folder", "A.md", "z.md"]);
+        assert_eq!(names, ["b folder", "empty", "A.md", "z.md"]);
         assert_eq!(t.children[0].children[0].name, "sub");
         assert_eq!(t.children[0].children[1].rel, "b folder/n.md");
+        assert_eq!(t.children[1].kind, TreeKind::Dir);
+    }
+
+    #[test]
+    fn tree_shows_empty_folders_but_not_attachment_folders() {
+        let (d, v) = vault();
+        fs::create_dir_all(d.path().join("assets")).unwrap();
+        fs::write(d.path().join("assets/pic.png"), "x").unwrap();
+        fs::create_dir_all(d.path().join("b folder/new one")).unwrap();
+        fs::create_dir_all(d.path().join("only hidden/.git")).unwrap();
+        let t = v.file_tree().unwrap();
+        let names: Vec<_> = t.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["b folder", "empty", "only hidden", "A.md", "z.md"]);
+        let sub: Vec<_> = t.children[0]
+            .children
+            .iter()
+            .map(|c| c.rel.as_str())
+            .collect();
+        assert_eq!(sub, ["b folder/new one", "b folder/sub", "b folder/n.md"]);
     }
 
     #[test]
