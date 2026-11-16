@@ -820,6 +820,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        eprintln!("glyphdex: move {rel:?} -> folder {folder:?}");
         let existing = self.files.iter().map(|f| f.rel.as_str());
         match note_ops::move_rel(existing, rel, folder) {
             Ok(new) if new != rel => self.relocate(rel, &new, window, cx),
@@ -894,6 +895,7 @@ impl Workspace {
             )
         };
         self.notice = Some(moved_message(what, updated, &skipped));
+        eprintln!("glyphdex: {}", self.notice.as_deref().unwrap_or(""));
         cx.notify();
     }
 
@@ -1093,7 +1095,13 @@ impl Workspace {
                     rel: node.rel.clone(),
                     title: note_ops::stem(&node.rel).to_string(),
                 });
-                let drop_folder = is_dir.then(|| node.rel.clone());
+                // Dropping on a folder moves into it; on a note, into that
+                // note's folder (so open folders accept drops on any row).
+                let drop_folder = Some(if is_dir {
+                    node.rel.clone()
+                } else {
+                    note_ops::folder_of(&node.rel).to_string()
+                });
                 let label = if is_dir {
                     let arrow = if self.expanded.contains(&node.rel) {
                         "▾"
@@ -2247,6 +2255,37 @@ mod ui_tests {
         vcx.simulate_mouse_up(dest, MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
         assert!(f.dir.join("Dest/note.md").exists(), "dropped into Dest");
+    }
+
+    #[gpui_kit::test]
+    fn dropping_on_a_note_in_an_open_folder_moves_into_that_folder(cx: &mut TestAppContext) {
+        let f = setup(cx, "dnd2", &[("note.md", "n\n"), ("Dest/keep.md", "k\n")]);
+        with_ws(cx, &f, |ws, _, cx| {
+            ws.expanded.insert("Dest".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        let note = vcx.debug_bounds("tree-note.md").expect("note row").center();
+        let keep = vcx
+            .debug_bounds("tree-Dest/keep.md")
+            .expect("keep row")
+            .center();
+        vcx.simulate_mouse_down(note, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(
+            point(note.x + px(5.0), note.y + px(5.0)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_move(keep, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(keep, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            f.dir.join("Dest/note.md").exists(),
+            "dropped next to keep.md"
+        );
     }
 
     #[gpui_kit::test]

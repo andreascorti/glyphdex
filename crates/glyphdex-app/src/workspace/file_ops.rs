@@ -85,6 +85,7 @@ impl Workspace {
                 )
             }
         };
+        eprintln!("glyphdex: confirm delete {rel:?} ({entry:?})");
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Move \u{201c}{name}\u{201d} to the Trash?"),
@@ -93,7 +94,9 @@ impl Workspace {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(0) {
+            let a = answer.await;
+            eprintln!("glyphdex: delete prompt answered {a:?}");
+            if a == Ok(0) {
                 this.update_in(cx, |ws, window, cx| {
                     ws.delete_entry(&rel, entry, window, cx)
                 })
@@ -128,7 +131,9 @@ impl Workspace {
             Entry::Note => self.session.rel.as_deref() == Some(rel),
             Entry::Folder => self.open_is_under(rel),
         };
+        eprintln!("glyphdex: trashing {}", path.display());
         if let Err(e) = (self.trasher)(&path) {
+            eprintln!("glyphdex: trash failed: {e}");
             self.notice = Some(format!("Could not move {rel} to the Trash: {e}"));
             cx.notify();
             return;
@@ -356,6 +361,7 @@ pub(super) fn row_menu(
             PopupMenuItem::new(label)
                 .icon(Icon::new(icon))
                 .on_click(move |_, window, cx| {
+                    eprintln!("glyphdex: menu {label}");
                     let f = f.clone();
                     ws.update(cx, |w, cx| f(w, window, cx));
                 })
