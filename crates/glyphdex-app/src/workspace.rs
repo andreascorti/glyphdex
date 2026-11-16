@@ -15,9 +15,10 @@ use glyphdex_core::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon,
+    ActiveTheme as _, Icon, Sizable as _,
     button::*,
     input::{Editor, EditorState, Input, InputEvent, InputState},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     text::{MarkdownExtensions, TextView},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,12 +30,16 @@ use crate::{
     canvas_payload,
     canvas_plugin::{CanvasPlugin, Scenes, load_scenes},
     edit_view::{self, Hidden},
+    export::{self, Format},
     home, links, note_ops,
     session::{SaveState, Session},
     task_edit,
 };
 
+mod file_ops;
 mod home_view;
+
+use file_ops::Entry;
 
 gpui_kit::actions!(
     glyphdex,
@@ -44,7 +49,10 @@ gpui_kit::actions!(
         InsertDrawing,
         FocusSearch,
         GoHome,
-        RenameNote
+        RenameNote,
+        NewFolder,
+        ExportMarkdown,
+        ExportConfluence
     ]
 );
 
@@ -58,7 +66,38 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-f", FocusSearch, None),
         KeyBinding::new("cmd-shift-h", GoHome, None),
         KeyBinding::new("f2", RenameNote, None),
+        KeyBinding::new("cmd-shift-n", NewFolder, None),
+        KeyBinding::new("cmd-shift-e", ExportMarkdown, None),
     ]);
+}
+
+/// The status line after a move or rename: what happened, how many other
+/// notes had links rewritten, and which could not be updated.
+fn moved_message(what: String, updated: usize, skipped: &[String]) -> String {
+    let mut msg = what;
+    if updated > 0 {
+        msg.push_str(&format!(
+            ", links updated in {updated} note{}",
+            if updated == 1 { "" } else { "s" }
+        ));
+    }
+    if !skipped.is_empty() {
+        msg.push_str(&format!(". Links NOT updated in: {}", skipped.join(", ")));
+    }
+    msg
+}
+
+/// The sidebar and header background: the theme's sidebar colour, fading
+/// slightly toward the brand primary at the bottom, so the app chrome reads
+/// apart from the white (or ink, in dark mode) working area.
+fn chrome_gradient(theme: &gpui_kit::component::Theme) -> Background {
+    let top = theme.sidebar;
+    let bottom = top.blend(theme.sidebar_primary.opacity(0.07));
+    linear_gradient(
+        180.,
+        linear_color_stop(top, 0.),
+        linear_color_stop(bottom, 1.),
+    )
 }
 
 /// A note being dragged in the sidebar tree.
@@ -192,6 +231,11 @@ pub struct Workspace {
     canvas: Option<(String, Entity<CanvasEditor>, Subscription)>,
     /// Folder paths currently expanded in the sidebar tree.
     expanded: std::collections::HashSet<String>,
+    /// The folder whose name is being edited in the tree, and its field.
+    renaming: Option<String>,
+    folder_input: Entity<InputState>,
+    /// Where deleted notes and folders go (the system Trash; a temp dir in tests).
+    trasher: file_ops::Trasher,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -243,9 +287,20 @@ impl Workspace {
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
+        let folder_input = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
 
         let subscriptions = vec![
+            cx.subscribe_in(
+                &folder_input,
+                window,
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.commit_folder_rename(window, cx)
+                    }
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(
                 &editor,
                 window,
@@ -344,6 +399,9 @@ impl Workspace {
             _watch_task: watch_task,
             canvas: None,
             expanded: Default::default(),
+            renaming: None,
+            folder_input,
+            trasher: file_ops::system_trash(),
             _subscriptions: subscriptions,
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
@@ -676,12 +734,19 @@ impl Workspace {
     /// Create an "Untitled" note next to the open note, open it, and put the
     /// caret in its title so the user names it by typing (Cmd+N).
     pub fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.new_note_folder();
+        self.new_note_in(&folder, window, cx);
+    }
+
+    /// Create an "Untitled" note in `folder` ("" for the root) and name it
+    /// from its title, as [`Self::new_note`].
+    pub fn new_note_in(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(vault) = self.vault.clone() else {
             self.notice = Some("Open a vault to create notes".into());
             cx.notify();
             return;
         };
-        let folder = self.new_note_folder();
+        let folder = folder.to_string();
         let existing = self.files.iter().map(|f| f.rel.as_str());
         let rel = match note_ops::new_note_rel(existing, &folder, note_ops::UNTITLED) {
             Ok(rel) => rel,
@@ -805,38 +870,9 @@ impl Workspace {
             self.session.rel = Some(new.to_string());
         }
 
-        let mut updated = 0;
-        let mut skipped: Vec<String> = Vec::new();
-        for f in &files_before {
-            let path = if f.rel == old {
-                new.to_string()
-            } else {
-                f.rel.clone()
-            };
-            let is_open = self.session.rel.as_deref() == Some(path.as_str());
-            let Ok(text) = vault.read(&path) else {
-                continue;
-            };
-            let Some(out) = note_ops::relink(&text, &files_before, old, new) else {
-                continue;
-            };
-            if is_open && open_has_unsaved {
-                skipped.push(path);
-                continue;
-            }
-            match vault.write_atomic(&path, &out) {
-                Ok(()) => {
-                    if f.rel != old {
-                        updated += 1;
-                    }
-                    if is_open {
-                        self.session = Session::open(Some(path.clone()), out.clone());
-                        self.load_into_editor(out, window, cx);
-                    }
-                }
-                Err(_) => skipped.push(path),
-            }
-        }
+        let moves = [(old.to_string(), new.to_string())];
+        let (updated, skipped) =
+            self.relink_vault(&moves, &files_before, open_has_unsaved, window, cx);
 
         self.rescan_vault(&vault);
         if was_open {
@@ -857,17 +893,58 @@ impl Workspace {
                 }
             )
         };
-        let mut msg = what;
-        if updated > 0 {
-            msg.push_str(&format!(
-                ", links updated in {updated} note{}",
-                if updated == 1 { "" } else { "s" }
-            ));
+        self.notice = Some(moved_message(what, updated, &skipped));
+        cx.notify();
+    }
+
+    /// Export the open note: pick a destination folder, then [`Self::export_to`].
+    pub fn export(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.view, View::Note | View::Canvas) || self.session.rel.is_none() {
+            self.notice = Some("Open a note to export it".into());
+            cx.notify();
+            return;
         }
-        if !skipped.is_empty() {
-            msg.push_str(&format!(". Links NOT updated in: {}", skipped.join(", ")));
-        }
-        self.notice = Some(msg);
+        self.flush_save(cx);
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(format!("Export {}", format.label()).into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(dest) = paths.into_iter().next()
+            {
+                this.update(cx, |ws, cx| ws.export_to(&dest, format, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Write the open note, as saved, into a folder inside `dest` and show
+    /// it in Finder.
+    pub fn export_to(&mut self, dest: &std::path::Path, format: Format, cx: &mut Context<Self>) {
+        let Some(rel) = self.session.rel.clone() else {
+            return;
+        };
+        let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
+        let result = export::export_note(
+            &self.session.text,
+            note_ops::stem(&rel),
+            format,
+            dest,
+            vault_root.as_deref(),
+        );
+        self.notice = Some(match result {
+            Ok(done) => {
+                // The headless test platform has no Finder to reveal in.
+                #[cfg(not(test))]
+                cx.reveal_path(&done.dir);
+                done.summary(format)
+            }
+            Err(e) => e,
+        });
         cx.notify();
     }
 
@@ -1000,6 +1077,7 @@ impl Workspace {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let ws = cx.entity();
         let accent = theme.accent;
         let open_rel = self.session.rel.clone();
         let mut list = div().id("note-list").flex_1().overflow_y_scroll();
@@ -1029,43 +1107,63 @@ impl Workspace {
                         .unwrap_or(&node.name)
                         .to_string()
                 };
-                list = list.child(
-                    div()
-                        .id(("tree", i))
-                        .debug_selector(|| format!("tree-{}", node.rel))
-                        .pl(px(8.0 + 14.0 * depth as f32))
-                        .pr_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .text_sm()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .when(is_dir, |d| d.text_color(theme.muted_foreground))
-                        .when(is_open, |d| {
-                            d.bg(theme.accent).text_color(theme.accent_foreground)
-                        })
-                        .hover(|d| d.bg(theme.accent))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                let renaming_this = is_dir && self.renaming.as_deref() == Some(node.rel.as_str());
+                let entry = if is_dir { Entry::Folder } else { Entry::Note };
+                let row = div()
+                    .id(("tree", i))
+                    .debug_selector(|| format!("tree-{}", node.rel))
+                    .pl(px(8.0 + 14.0 * depth as f32))
+                    .pr_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .text_sm()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .when(is_dir, |d| d.text_color(theme.muted_foreground))
+                    .when(is_open, |d| {
+                        d.bg(theme.sidebar_accent)
+                            .text_color(theme.sidebar_accent_foreground)
+                    })
+                    .hover(|d| d.bg(theme.sidebar_accent))
+                    .cursor_pointer()
+                    .when(!renaming_this, |d| {
+                        d.on_click(cx.listener(move |this, _, window, cx| {
                             if is_dir {
                                 this.toggle_folder(&rel, cx);
                             } else {
                                 this.open_path(&rel, window, cx);
                             }
                         }))
-                        .when_some(drag, |d, payload| {
-                            d.on_drag(payload, |p: &DraggedNote, _, _, cx| {
-                                cx.new(|_| DragChip(p.title.clone()))
-                            })
+                    })
+                    .when_some(drag, |d, payload| {
+                        d.on_drag(payload, |p: &DraggedNote, _, _, cx| {
+                            cx.new(|_| DragChip(p.title.clone()))
                         })
-                        .when_some(drop_folder, |d, folder| {
-                            d.drag_over::<DraggedNote>(move |st, _, _, _| st.bg(accent))
-                                .on_drop(cx.listener(move |this, n: &DraggedNote, window, cx| {
-                                    this.move_note(&n.rel, &folder, window, cx);
-                                }))
-                        })
-                        .child(label),
-                );
+                    })
+                    .when_some(drop_folder, |d, folder| {
+                        d.drag_over::<DraggedNote>(move |st, _, _, _| st.bg(accent))
+                            .on_drop(cx.listener(move |this, n: &DraggedNote, window, cx| {
+                                this.move_note(&n.rel, &folder, window, cx);
+                            }))
+                    })
+                    .map(|d| {
+                        if renaming_this {
+                            d.on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                if ev.keystroke.key == "escape" {
+                                    this.cancel_folder_rename(window, cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(Input::new(&self.folder_input).small())
+                        } else {
+                            d.child(label)
+                        }
+                    });
+                list = list.child(row.context_menu(file_ops::row_menu(
+                    ws.clone(),
+                    node.rel.clone(),
+                    entry,
+                )));
             }
         } else if self.results.is_empty() {
             list = list.child(
@@ -1102,6 +1200,7 @@ impl Workspace {
             }
         }
 
+        let root_menu = file_ops::row_menu(ws.clone(), String::new(), Entry::Folder);
         div()
             .w(px(300.0))
             .h_full()
@@ -1110,7 +1209,9 @@ impl Workspace {
             .flex_col()
             .gap_2()
             .border_r_1()
-            .border_color(theme.border)
+            .border_color(theme.sidebar_border)
+            .bg(chrome_gradient(&theme))
+            .text_color(theme.sidebar_foreground)
             .p_2()
             .child(
                 div()
@@ -1125,9 +1226,8 @@ impl Workspace {
                     .cursor_pointer()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .when(self.view == View::Home, |d| d.bg(theme.accent))
-                    .hover(|d| d.bg(theme.accent))
+                    .when(self.view == View::Home, |d| d.bg(theme.sidebar_accent))
+                    .hover(|d| d.bg(theme.sidebar_accent))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_home();
                         this.view = View::Home;
@@ -1153,6 +1253,16 @@ impl Workspace {
                             .tooltip("New note (Cmd+N)")
                             .ghost()
                             .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
+                    )
+                    .child(
+                        Button::new("new-folder")
+                            .icon(Icon::new(IconName::FolderPlus))
+                            .tooltip("New folder (Cmd+Shift+N)")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let parent = this.new_note_folder();
+                                this.new_folder(&parent, window, cx)
+                            })),
                     ),
             )
             .child(
@@ -1171,7 +1281,8 @@ impl Workspace {
                     .child(match &self.vault {
                         Some(v) => format!("{} notes · {}", self.files.len(), v.root().display()),
                         None => "demo note (no vault)".to_string(),
-                    }),
+                    })
+                    .context_menu(root_menu),
             )
             .child(list)
     }
@@ -1248,7 +1359,9 @@ impl Workspace {
             .px_4()
             .py_2()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme.sidebar_border)
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
             .child(div().text_sm().child(title))
             .child(
                 div()
@@ -1262,7 +1375,26 @@ impl Workspace {
                             .child(status),
                     )
                     .when(self.view == View::Note, |d| {
+                        let ws = cx.entity();
                         d.child(
+                            Button::new("export")
+                                .icon(Icon::new(IconName::FileOutput))
+                                .label("Export")
+                                .tooltip("Export a copy outside the vault (Cmd+Shift+E: markdown)")
+                                .ghost()
+                                .dropdown_menu(move |menu, _, _| {
+                                    let item = |format: Format| {
+                                        let ws = ws.clone();
+                                        PopupMenuItem::new(format!("{}\u{2026}", format.label()))
+                                            .on_click(move |_, window, cx| {
+                                                ws.update(cx, |w, cx| w.export(format, window, cx))
+                                            })
+                                    };
+                                    menu.item(item(Format::Markdown))
+                                        .item(item(Format::Confluence))
+                                }),
+                        )
+                        .child(
                             Button::new("insert-drawing")
                                 .icon(Icon::new(IconName::ImagePlus))
                                 .label("Drawing")
@@ -1447,6 +1579,16 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &RenameNote, window, cx| this.focus_title(window, cx)))
+            .on_action(cx.listener(|this, _: &ExportMarkdown, window, cx| {
+                this.export(Format::Markdown, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExportConfluence, window, cx| {
+                this.export(Format::Confluence, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
+                let parent = this.new_note_folder();
+                this.new_folder(&parent, window, cx)
+            }))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_sidebar(cx))
@@ -2149,6 +2291,209 @@ mod ui_tests {
         with_ws(cx, &f, |ws, _, _| {
             assert_eq!(ws.view, View::Home, "after the canvas")
         });
+    }
+
+    /// Route deletes into `<vault>-trash/` so tests never touch the real Trash.
+    fn fake_trash(cx: &mut TestAppContext, f: &Fixture) -> PathBuf {
+        let bin = f.dir.with_extension("trash");
+        fs::create_dir_all(&bin).expect("trash dir");
+        let to = bin.clone();
+        with_ws(cx, f, move |ws, _, _| {
+            ws.trasher = std::rc::Rc::new(move |p: &std::path::Path| {
+                let name = p.file_name().expect("name");
+                fs::rename(p, to.join(name)).map_err(|e| e.to_string())
+            });
+        });
+        bin
+    }
+
+    #[gpui_kit::test]
+    fn deleting_the_open_note_trashes_it_and_goes_home(cx: &mut TestAppContext) {
+        let f = setup(cx, "delnote", &[("a.md", "a\n"), ("b.md", "see [[a]]\n")]);
+        let bin = fake_trash(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("a.md", window, cx);
+            ws.delete_entry("a.md", Entry::Note, window, cx);
+            assert_eq!(ws.view, View::Home);
+            assert_eq!(ws.session.rel, None, "no note open");
+            assert!(ws.files.iter().all(|n| n.rel != "a.md"));
+            assert!(ws.notice.as_deref().unwrap_or("").contains("Trash"));
+        });
+        assert!(!f.dir.join("a.md").exists());
+        assert!(bin.join("a.md").exists(), "recoverable");
+        // Links to it stay as written (they become unresolved, as in Obsidian).
+        assert_eq!(
+            fs::read_to_string(f.dir.join("b.md")).unwrap(),
+            "see [[a]]\n"
+        );
+        let _ = fs::remove_dir_all(bin);
+    }
+
+    #[gpui_kit::test]
+    fn deleting_a_folder_asks_first_and_takes_its_notes(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "deldir",
+            &[
+                ("Old/a.md", "a\n"),
+                ("Old/s/b.md", "b\n"),
+                ("keep.md", "k\n"),
+            ],
+        );
+        let bin = fake_trash(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("Old/s/b.md", window, cx);
+            ws.confirm_delete("Old".into(), Entry::Folder, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            f.dir.join("Old").exists(),
+            "nothing happens before the answer"
+        );
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        assert!(!f.dir.join("Old").exists());
+        assert!(bin.join("Old/s/b.md").exists());
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.view, View::Home, "the open note was inside");
+            let rels: Vec<&str> = ws.files.iter().map(|n| n.rel.as_str()).collect();
+            assert_eq!(rels, ["keep.md"]);
+        });
+        let _ = fs::remove_dir_all(bin);
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_the_delete_prompt_keeps_the_note(cx: &mut TestAppContext) {
+        let f = setup(cx, "delcancel", &[("a.md", "a\n")]);
+        let bin = fake_trash(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.confirm_delete("a.md".into(), Entry::Note, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(f.dir.join("a.md").exists());
+        let _ = fs::remove_dir_all(bin);
+    }
+
+    #[gpui_kit::test]
+    fn a_new_folder_appears_in_the_tree_and_is_named_by_typing(cx: &mut TestAppContext) {
+        let f = setup(cx, "newdir", &[("Area/a.md", "a\n")]);
+        with_ws(cx, &f, |ws, window, cx| ws.new_folder("Area", window, cx));
+        cx.run_until_parked();
+        assert!(f.dir.join("Area/New folder").is_dir());
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.renaming.as_deref(), Some("Area/New folder"));
+            assert!(
+                ws.tree_rows()
+                    .iter()
+                    .any(|(_, n)| n.rel == "Area/New folder"),
+                "visible while empty"
+            );
+        });
+        // The name field has focus with the name selected: typing replaces it.
+        cx.simulate_input(f.window, "Projects");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        assert!(f.dir.join("Area/Projects").is_dir());
+        assert!(!f.dir.join("Area/New folder").exists());
+        with_ws(cx, &f, |ws, _, _| assert_eq!(ws.renaming, None));
+    }
+
+    #[gpui_kit::test]
+    fn escape_cancels_a_folder_rename(cx: &mut TestAppContext) {
+        let f = setup(cx, "dirEsc", &[("Area/a.md", "a\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.start_folder_rename("Area", window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input(f.window, "Nope");
+        cx.simulate_keystrokes(f.window, "escape");
+        cx.run_until_parked();
+        assert!(f.dir.join("Area/a.md").exists());
+        assert!(!f.dir.join("Nope").exists());
+    }
+
+    #[gpui_kit::test]
+    fn renaming_a_folder_moves_its_notes_and_rewrites_path_links(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "dirmv",
+            &[
+                ("Old/a.md", "[[Old/s/b]]\n"),
+                ("Old/s/b.md", "b\n"),
+                ("top.md", "[[a]] and [[Old/a|the a]] and [[Old/s/b]]\n"),
+            ],
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("Old/a.md", window, cx);
+            ws.expanded.insert("Old/s".into());
+            ws.rename_folder("Old", "New", window, cx);
+            assert_eq!(
+                ws.session.rel.as_deref(),
+                Some("New/a.md"),
+                "open note follows"
+            );
+            assert!(ws.expanded.contains("New/s"), "expansion follows");
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("links updated in 1 note")
+            );
+        });
+        assert_eq!(
+            fs::read_to_string(f.dir.join("top.md")).unwrap(),
+            "[[a]] and [[New/a|the a]] and [[New/s/b]]\n"
+        );
+        assert_eq!(
+            fs::read_to_string(f.dir.join("New/a.md")).unwrap(),
+            "[[New/s/b]]\n"
+        );
+        assert!(!f.dir.join("Old").exists());
+        // A taken name is refused and nothing moves.
+        fs::create_dir_all(f.dir.join("Taken")).unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.rename_folder("New", "Taken", window, cx);
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("already exists")
+            );
+        });
+        assert!(f.dir.join("New/a.md").exists());
+    }
+
+    #[gpui_kit::test]
+    fn exporting_writes_outside_the_vault_only(cx: &mut TestAppContext) {
+        let f = setup(cx, "export", &[("Plan.md", "# Plan\n\nhello\n")]);
+        let out = tempdir("export-out");
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("Plan.md", window, cx);
+            ws.export_to(&out, Format::Markdown, cx);
+            assert!(ws.notice.as_deref().unwrap_or("").starts_with("Exported"));
+            let inside = ws.vault.as_ref().unwrap().root().to_path_buf();
+            ws.export_to(&inside, Format::Markdown, cx);
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("outside the vault")
+            );
+        });
+        assert!(out.join("Plan (markdown)/Plan.md").exists());
+        let in_vault: Vec<_> = fs::read_dir(&f.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(
+            in_vault,
+            [std::ffi::OsString::from("Plan.md")],
+            "vault untouched"
+        );
+        let _ = fs::remove_dir_all(out);
     }
 
     #[gpui_kit::test]

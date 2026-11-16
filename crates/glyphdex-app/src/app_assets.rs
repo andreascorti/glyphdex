@@ -23,7 +23,11 @@ gpui_kit::assets::icon_assets!(
         ClipboardPaste,
         FilePlus,
         ImagePlus,
-        Plus
+        Plus,
+        FolderPlus,
+        FileOutput,
+        Pencil,
+        FileText
     ]
 );
 
@@ -74,6 +78,10 @@ mod tests {
             IconName::FilePlus,
             IconName::ImagePlus,
             IconName::Plus,
+            IconName::FolderPlus,
+            IconName::FileOutput,
+            IconName::Pencil,
+            IconName::FileText,
         ];
         for icon in icons {
             let path = icon.path();

@@ -1,0 +1,415 @@
+//! Vault file management from the sidebar: delete notes and folders (moved
+//! to the macOS Trash, so Finder's Put Back restores them), and create and
+//! rename folders. A folder rename moves every note inside it and rewrites
+//! the links that pointed at them, like a note rename does.
+
+use std::{path::Path, rc::Rc};
+
+use glyphdex_core::vault::NoteFile;
+use gpui_kit::*;
+
+use super::{View, Workspace};
+use crate::{note_ops, session::Session};
+
+/// Moves a path to the Trash. Swappable so tests never touch the real Trash.
+pub(super) type Trasher = Rc<dyn Fn(&Path) -> Result<(), String>>;
+
+pub(super) fn system_trash() -> Trasher {
+    Rc::new(|p: &Path| trash::delete(p).map_err(|e| e.to_string()))
+}
+
+/// A menu item's action on the workspace.
+type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+/// What a sidebar row refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Entry {
+    Note,
+    Folder,
+}
+
+impl Workspace {
+    /// Notes inside folder `dir` (any depth).
+    fn notes_under(&self, dir: &str) -> Vec<String> {
+        self.files
+            .iter()
+            .filter(|f| note_ops::rebase(&f.rel, dir, dir).is_some())
+            .map(|f| f.rel.clone())
+            .collect()
+    }
+
+    fn open_is_under(&self, dir: &str) -> bool {
+        self.session
+            .rel
+            .as_deref()
+            .is_some_and(|r| note_ops::rebase(r, dir, dir).is_some())
+    }
+
+    /// Ask first, then move a note or folder to the Trash.
+    pub(super) fn confirm_delete(
+        &mut self,
+        rel: String,
+        entry: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (name, detail) = match entry {
+            Entry::Note => (
+                note_ops::stem(&rel).to_string(),
+                "You can put it back from the Trash in Finder.".to_string(),
+            ),
+            Entry::Folder => {
+                let n = self.notes_under(&rel).len();
+                (
+                    note_ops::base_name(&rel).to_string(),
+                    format!(
+                        "The folder and everything in it ({n} note{}) go to the Trash. \
+                         You can put it back from the Trash in Finder.",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                )
+            }
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Move \u{201c}{name}\u{201d} to the Trash?"),
+            Some(&detail),
+            &["Move to Trash", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |ws, window, cx| {
+                    ws.delete_entry(&rel, entry, window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Move a note or folder to the Trash, now. The open note is closed first
+    /// when it is (inside) what goes, after saving pending edits.
+    pub(super) fn delete_entry(
+        &mut self,
+        rel: &str,
+        entry: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        self.flush_save(cx);
+        let path = match vault.resolve(rel) {
+            Ok(p) if p.exists() && p != vault.root() => p,
+            _ => {
+                self.notice = Some(format!("{rel} no longer exists"));
+                cx.notify();
+                return;
+            }
+        };
+        let closes_open = match entry {
+            Entry::Note => self.session.rel.as_deref() == Some(rel),
+            Entry::Folder => self.open_is_under(rel),
+        };
+        if let Err(e) = (self.trasher)(&path) {
+            self.notice = Some(format!("Could not move {rel} to the Trash: {e}"));
+            cx.notify();
+            return;
+        }
+        if closes_open {
+            self.canvas = None;
+            self.session = Session::open(None, String::new());
+            self.view = View::Home;
+            window.focus(&self.focus, cx);
+        }
+        if entry == Entry::Folder {
+            self.expanded
+                .retain(|e| e != rel && note_ops::rebase(e, rel, rel).is_none());
+        }
+        self.rescan_vault(&vault);
+        let name = match entry {
+            Entry::Note => note_ops::stem(rel),
+            Entry::Folder => note_ops::base_name(rel),
+        };
+        self.notice = Some(format!("Moved \u{201c}{name}\u{201d} to the Trash"));
+        cx.notify();
+    }
+
+    /// Create "New folder" inside `parent` ("" for the root) and start naming
+    /// it in place.
+    pub(super) fn new_folder(&mut self, parent: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            self.notice = Some("Open a vault to create folders".into());
+            cx.notify();
+            return;
+        };
+        let exists = |p: &str| vault.resolve(p).is_ok_and(|p| p.exists());
+        let rel = match note_ops::new_folder_rel(parent, note_ops::NEW_FOLDER, exists) {
+            Ok(r) => r,
+            Err(e) => {
+                self.notice = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let made = vault.resolve(&rel).and_then(std::fs::create_dir_all);
+        if let Err(e) = made {
+            self.notice = Some(format!("Could not create {rel}: {e}"));
+            cx.notify();
+            return;
+        }
+        self.rescan_vault(&vault);
+        if !parent.is_empty() {
+            self.reveal_in_tree(&format!("{parent}/x"));
+        }
+        self.start_folder_rename(&rel, window, cx);
+    }
+
+    /// Show the name field on folder row `rel`, with the name selected.
+    pub(super) fn start_folder_rename(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.renaming = Some(rel.to_string());
+        let name = note_ops::base_name(rel).to_string();
+        self.folder_input.update(cx, |s, cx| {
+            s.set_value(name, window, cx);
+            s.select_all(window, cx);
+        });
+        let h = self.folder_input.read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_folder_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The folder name was confirmed (Enter or focus left the field).
+    pub(super) fn commit_folder_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old) = self.renaming.take() else {
+            return;
+        };
+        let typed = self.folder_input.read(cx).value().to_string();
+        self.rename_folder(&old, &typed, window, cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Rename folder `old` to `name` and rewrite links to every note inside.
+    pub(super) fn rename_folder(
+        &mut self,
+        old: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let exists = |p: &str| vault.resolve(p).is_ok_and(|p| p.exists());
+        let new = match note_ops::rename_folder_rel(old, name, exists) {
+            Ok(n) if n == old => return,
+            Ok(n) => n,
+            Err(e) => {
+                self.notice = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.flush_save(cx);
+        let open_has_unsaved = self.session.needs_save();
+        let files_before = self.files.clone();
+        let renamed = match (vault.resolve(old), vault.resolve(&new)) {
+            (Ok(a), Ok(b)) => std::fs::rename(a, b),
+            _ => Err(std::io::Error::other("outside the vault")),
+        };
+        if let Err(e) = renamed {
+            self.notice = Some(format!("Could not rename {old}: {e}"));
+            cx.notify();
+            return;
+        }
+        let moves: Vec<(String, String)> = files_before
+            .iter()
+            .filter_map(|f| Some((f.rel.clone(), note_ops::rebase(&f.rel, old, &new)?)))
+            .collect();
+        if let Some(open) = self.session.rel.clone()
+            && let Some(moved) = note_ops::rebase(&open, old, &new)
+        {
+            self.session.rel = Some(moved);
+        }
+        self.expanded = self
+            .expanded
+            .drain()
+            .map(|e| {
+                if e == old {
+                    new.clone()
+                } else {
+                    note_ops::rebase(&e, old, &new).unwrap_or(e)
+                }
+            })
+            .collect();
+        let (updated, skipped) =
+            self.relink_vault(&moves, &files_before, open_has_unsaved, window, cx);
+        self.rescan_vault(&vault);
+        self.refresh_note();
+        self.notice = Some(super::moved_message(
+            format!(
+                "Renamed folder to \u{201c}{}\u{201d}",
+                note_ops::base_name(&new)
+            ),
+            updated,
+            &skipped,
+        ));
+        cx.notify();
+    }
+
+    /// Rewrite links after `moves` (old path, new path; files already moved)
+    /// in every note of the vault. Returns how many notes outside the moved
+    /// set changed, and the notes that could not be updated (the open note
+    /// with unsaved edits, write errors).
+    pub(super) fn relink_vault(
+        &mut self,
+        moves: &[(String, String)],
+        files_before: &[NoteFile],
+        open_has_unsaved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (usize, Vec<String>) {
+        let Some(vault) = self.vault.clone() else {
+            return (0, Vec::new());
+        };
+        let mut updated = 0;
+        let mut skipped = Vec::new();
+        for f in files_before {
+            let moved = moves.iter().find(|(o, _)| *o == f.rel);
+            let path = moved.map_or_else(|| f.rel.clone(), |(_, n)| n.clone());
+            let Ok(text) = vault.read(&path) else {
+                continue;
+            };
+            let Some(out) = note_ops::relink_many(&text, files_before, moves) else {
+                continue;
+            };
+            let is_open = self.session.rel.as_deref() == Some(path.as_str());
+            if is_open && open_has_unsaved {
+                skipped.push(path);
+                continue;
+            }
+            match vault.write_atomic(&path, &out) {
+                Ok(()) => {
+                    if moved.is_none() {
+                        updated += 1;
+                    }
+                    if is_open {
+                        self.session = Session::open(Some(path.clone()), out.clone());
+                        self.load_into_editor(out, window, cx);
+                    }
+                }
+                Err(_) => skipped.push(path),
+            }
+        }
+        (updated, skipped)
+    }
+}
+
+/// The right-click menu of a sidebar row: a note, a folder, or (`rel == ""`
+/// and `Folder`) the vault root line.
+pub(super) fn row_menu(
+    ws: Entity<Workspace>,
+    rel: String,
+    entry: Entry,
+) -> impl Fn(
+    gpui_kit::component::menu::PopupMenu,
+    &mut Window,
+    &mut Context<gpui_kit::component::menu::PopupMenu>,
+) -> gpui_kit::component::menu::PopupMenu
++ 'static {
+    use gpui_kit::assets::IconName;
+    use gpui_kit::component::{Icon, menu::PopupMenuItem};
+
+    move |menu, _, _| {
+        // One click handler per item, each owning its copies.
+        let item = |label: &'static str, icon: IconName, f: MenuAction| {
+            let ws = ws.clone();
+            PopupMenuItem::new(label)
+                .icon(Icon::new(icon))
+                .on_click(move |_, window, cx| {
+                    let f = f.clone();
+                    ws.update(cx, |w, cx| f(w, window, cx));
+                })
+        };
+        let r = rel.clone();
+        match entry {
+            Entry::Note => {
+                let (open, rename, del) = (r.clone(), r.clone(), r);
+                menu.item(item(
+                    "Open",
+                    IconName::FileText,
+                    Rc::new(move |w, window, cx| w.open_path(&open, window, cx)),
+                ))
+                .item(item(
+                    "Rename",
+                    IconName::Pencil,
+                    Rc::new(move |w, window, cx| {
+                        w.open_path(&rename, window, cx);
+                        w.focus_title(window, cx);
+                    }),
+                ))
+                .separator()
+                .item(item(
+                    "Move to Trash\u{2026}",
+                    IconName::Trash,
+                    Rc::new(move |w, window, cx| {
+                        w.confirm_delete(del.clone(), Entry::Note, window, cx)
+                    }),
+                ))
+            }
+            Entry::Folder => {
+                let (note_in, folder_in) = (r.clone(), r.clone());
+                let menu = menu
+                    .item(item(
+                        if r.is_empty() {
+                            "New note"
+                        } else {
+                            "New note here"
+                        },
+                        IconName::FilePlus,
+                        Rc::new(move |w, window, cx| w.new_note_in(&note_in, window, cx)),
+                    ))
+                    .item(item(
+                        if r.is_empty() {
+                            "New folder"
+                        } else {
+                            "New folder here"
+                        },
+                        IconName::FolderPlus,
+                        Rc::new(move |w, window, cx| w.new_folder(&folder_in, window, cx)),
+                    ));
+                if r.is_empty() {
+                    return menu;
+                }
+                let (rename, del) = (r.clone(), r);
+                menu.item(item(
+                    "Rename",
+                    IconName::Pencil,
+                    Rc::new(move |w, window, cx| w.start_folder_rename(&rename, window, cx)),
+                ))
+                .separator()
+                .item(item(
+                    "Move to Trash\u{2026}",
+                    IconName::Trash,
+                    Rc::new(move |w, window, cx| {
+                        w.confirm_delete(del.clone(), Entry::Folder, window, cx)
+                    }),
+                ))
+            }
+        }
+    }
+}

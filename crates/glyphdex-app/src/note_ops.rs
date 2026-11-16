@@ -188,6 +188,89 @@ pub fn relink(text: &str, files: &[NoteFile], old_rel: &str, new_rel: &str) -> O
     Some(out)
 }
 
+// ----- folders ---------------------------------------------------------------
+
+/// Name of a freshly created folder before the user types its name.
+pub const NEW_FOLDER: &str = "New folder";
+
+/// Check a user-typed folder name (same rules as note names, no `.md`).
+fn clean_folder_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the folder a name".into());
+    }
+    if name.starts_with('.') {
+        return Err("A folder name cannot start with a dot".into());
+    }
+    if name.contains(['/', '\\', ':']) || name.chars().any(char::is_control) {
+        return Err("A folder name cannot contain / \\ : or control characters".into());
+    }
+    Ok(name)
+}
+
+/// Last path segment of a vault path.
+pub fn base_name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+/// Vault path for a new folder `name` inside `parent` ("" for the root),
+/// numbered (`New folder 2`, ...) while `exists` says the path is taken.
+pub fn new_folder_rel(
+    parent: &str,
+    name: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Result<String, String> {
+    let name = clean_folder_name(name)?;
+    let mut candidate = join_folder(parent, name);
+    let mut i = 2;
+    while exists(&candidate) {
+        candidate = join_folder(parent, &format!("{name} {i}"));
+        i += 1;
+    }
+    Ok(candidate)
+}
+
+/// New path for renaming folder `old` to `name` in the same parent. `Ok(old)`
+/// when nothing changes; an error when that name is taken (`exists`), except
+/// a case-only rename of the same folder.
+pub fn rename_folder_rel(
+    old: &str,
+    name: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Result<String, String> {
+    let name = clean_folder_name(name)?;
+    let new = join_folder(folder_of(old), name);
+    if new == old {
+        return Ok(new);
+    }
+    if new.to_lowercase() != old.to_lowercase() && exists(&new) {
+        return Err(format!(
+            "A folder named \u{201c}{name}\u{201d} already exists here"
+        ));
+    }
+    Ok(new)
+}
+
+/// `rel` moved along with its folder `old_dir` renamed to `new_dir`; `None`
+/// when `rel` is not inside `old_dir`.
+pub fn rebase(rel: &str, old_dir: &str, new_dir: &str) -> Option<String> {
+    let rest = rel.strip_prefix(old_dir)?.strip_prefix('/')?;
+    Some(join_folder(new_dir, rest))
+}
+
+/// [`relink`] for several moves at once (a renamed folder moves every note
+/// inside it). Each link resolves against `files` as they were before.
+pub fn relink_many(text: &str, files: &[NoteFile], moves: &[(String, String)]) -> Option<String> {
+    let mut out: Option<String> = None;
+    for (old, new) in moves {
+        let cur = out.as_deref().unwrap_or(text);
+        if let Some(t) = relink(cur, files, old, new) {
+            out = Some(t);
+        }
+    }
+    out
+}
+
 /// A canvas id not used in `text` yet: `drawing`, `drawing-2`, ...
 pub fn unique_canvas_id(text: &str) -> String {
     let used: Vec<String> = Note::parse(text)
@@ -420,6 +503,73 @@ mod tests {
             "clash in the target"
         );
         assert_eq!(stem("Area/Plan.md"), "Plan");
+    }
+
+    #[test]
+    fn new_folders_are_numbered_past_existing_paths() {
+        let taken = ["Area/New folder", "Area/New folder 2", "assets"];
+        let exists = |p: &str| taken.contains(&p);
+        assert_eq!(
+            new_folder_rel("Area", NEW_FOLDER, exists).unwrap(),
+            "Area/New folder 3"
+        );
+        assert_eq!(
+            new_folder_rel("", NEW_FOLDER, exists).unwrap(),
+            "New folder"
+        );
+        // A folder holding only attachments is not in the tree but still taken.
+        assert_eq!(new_folder_rel("", "assets", exists).unwrap(), "assets 2");
+        for bad in ["", "  ", ".hidden", "a/b", "a:b"] {
+            assert!(new_folder_rel("", bad, exists).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn folder_rename_keeps_the_parent_and_refuses_taken_names() {
+        let exists = |p: &str| p == "Area/Taken";
+        assert_eq!(
+            rename_folder_rel("Area/Old", " New ", exists).unwrap(),
+            "Area/New"
+        );
+        assert_eq!(
+            rename_folder_rel("Area/Old", "Old", exists).unwrap(),
+            "Area/Old"
+        );
+        assert!(rename_folder_rel("Area/Old", "Taken", exists).is_err());
+        // Case-only rename of the same folder (macOS sees it as existing).
+        let same = |p: &str| p.eq_ignore_ascii_case("Area/Old");
+        assert_eq!(
+            rename_folder_rel("Area/Old", "old", same).unwrap(),
+            "Area/old"
+        );
+    }
+
+    #[test]
+    fn rebase_moves_only_paths_inside_the_folder() {
+        assert_eq!(rebase("A/x.md", "A", "B").as_deref(), Some("B/x.md"));
+        assert_eq!(
+            rebase("A/s/y.md", "A", "Z/B").as_deref(),
+            Some("Z/B/s/y.md")
+        );
+        assert_eq!(
+            rebase("AB/x.md", "A", "B"),
+            None,
+            "sibling with a shared prefix"
+        );
+        assert_eq!(rebase("A", "A", "B"), None);
+    }
+
+    #[test]
+    fn relink_many_rewrites_path_links_for_every_moved_note() {
+        let f = files(&["Old/a.md", "Old/sub/b.md", "Top.md"]);
+        let text = "[[a]] [[Old/a]] [[Old/sub/b|bee]] [[Top]]\n";
+        let moves = vec![
+            ("Old/a.md".to_string(), "New/a.md".to_string()),
+            ("Old/sub/b.md".to_string(), "New/sub/b.md".to_string()),
+        ];
+        let out = relink_many(text, &f, &moves).expect("changed");
+        assert_eq!(out, "[[a]] [[New/a]] [[New/sub/b|bee]] [[Top]]\n");
+        assert_eq!(relink_many("[[Top]]\n", &f, &moves), None);
     }
 
     #[test]

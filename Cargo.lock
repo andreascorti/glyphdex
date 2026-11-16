@@ -2272,10 +2272,13 @@ dependencies = [
  "chrono",
  "glyphdex-core",
  "glyphdex-draw",
+ "glyphdex-export",
  "gpui-kit",
  "gpui-pre",
  "markdown",
  "serde_json",
+ "tempfile",
+ "trash",
 ]
 
 [[package]]
@@ -7238,6 +7241,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "trash"
+version = "5.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e13ed7a76ae8b9053f33493745ebb4cd2e5ee1cccd9823bb96ec97b78ec4844"
+dependencies = [
+ "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "once_cell",
+ "percent-encoding",
+ "scopeguard",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

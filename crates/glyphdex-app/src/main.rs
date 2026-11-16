@@ -21,6 +21,7 @@ mod canvas_perf;
 mod canvas_plugin;
 mod canvas_tool;
 mod edit_view;
+mod export;
 mod home;
 mod links;
 mod note_ops;
