@@ -41,7 +41,7 @@ Before and after are identical: 986/1090 ends at 1 px (90.46%), comparable subse
 
 ## Tests
 
-`tests/inside_binding.rs` (5): rect/ellipse/diamond deep inside, transparent unchanged, topmost wins, `drag_arrow_end` bind and unbind, same-shape guard. `tests/style_clipboard.rs` (15): SetStyle undo/redo, label colour, roundness types, font size growing the container, selection_style mixed/shared, invalid patches, default_style in one undo step, copy format, paste remap/drop/centre/plain drawing/errors, cut, duplicate, JSON round trip.
+`tests/inside_binding.rs` (5) and `tests/style_clipboard.rs` (15) cover every deliverable, including undo/redo.
 
 ## Not done or limits
 
