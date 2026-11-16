@@ -199,7 +199,9 @@ impl Editor {
 
     fn create(&mut self, element: Element) -> Result<String, EditError> {
         let id = element.id.clone();
-        self.execute(Command::Create { element })?;
+        self.execute(Command::Create {
+            element: Box::new(element),
+        })?;
         self.end_gesture();
         self.selection = vec![id.clone()];
         Ok(id)

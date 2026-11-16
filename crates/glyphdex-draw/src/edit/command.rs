@@ -94,7 +94,7 @@ pub enum Command {
     },
     /// Add an element on top. A new arrow binds its ends to shapes under them.
     Create {
-        element: Element,
+        element: Box<Element>,
     },
     /// Replace the text of a text element or label (empty text deletes it).
     SetText {
@@ -171,7 +171,7 @@ impl Command {
                 if scene.get(&element.id).is_some() {
                     return Err(EditError::Invalid(format!("duplicate id {}", element.id)));
                 }
-                create(scene, element.clone());
+                create(scene, (**element).clone());
             }
             Self::SetText { id, text } => {
                 let is_text = scene.get(id).is_some_and(|e| e.kind == "text");
