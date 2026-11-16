@@ -1,4 +1,4 @@
-//! The drawing font: Fondamento (SIL OFL 1.1, licence next to the font file).
+//! The drawing font: Fondamento Italic (SIL OFL 1.1, licence next to the font file).
 //! One copy of the bytes, shared by the app canvas, SVG export and PNG export.
 //!
 //! Which elements use it, by Excalidraw `fontFamily`: 1 (Virgil), 5
@@ -6,10 +6,11 @@
 //! (normal) is the system sans and 3 (code) is monospace.
 
 /// The one place to change to swap the drawing font (also the file below).
+/// Only the italic face is bundled, so every request for the family (normal
+/// style in GPUI, usvg and the SVG `@font-face`) resolves to it.
 pub const DRAWING_FAMILY: &str = "Fondamento";
 
-pub static DRAWING_FONT: &[u8] =
-    include_bytes!("../assets/fonts/fondamento/Fondamento-Regular.ttf");
+pub static DRAWING_FONT: &[u8] = include_bytes!("../assets/fonts/fondamento/Fondamento-Italic.ttf");
 
 /// SIL OFL 1.1 text that ships with [`DRAWING_FONT`].
 pub const DRAWING_FONT_LICENCE: &str = include_str!("../assets/fonts/fondamento/OFL.txt");
