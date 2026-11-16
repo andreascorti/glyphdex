@@ -52,6 +52,8 @@ pub struct CanvasEditor {
     focus: FocusHandle,
     text_input: Entity<InputState>,
     text_target: Option<TextTarget>,
+    /// The next editor opens with a character the user just typed.
+    typed_first: bool,
     fitted: bool,
     /// Last pointer position over the canvas (view space), for paste.
     last_pointer: Option<[f64; 2]>,
@@ -59,6 +61,9 @@ pub struct CanvasEditor {
 }
 
 const ACCENT: u32 = 0x2563eb;
+
+/// Shown at the bottom-left while a single element is selected.
+const HINT: &str = "Double-click a shape or press Enter to write in it";
 
 impl CanvasEditor {
     pub fn new(drawing: Drawing, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -81,6 +86,7 @@ impl CanvasEditor {
             focus: cx.focus_handle(),
             text_input,
             text_target: None,
+            typed_first: false,
             fitted: false,
             last_pointer: None,
             _subscriptions: vec![sub],
@@ -112,11 +118,22 @@ impl CanvasEditor {
             Outcome::Redraw => {}
             Outcome::Changed => self.emit_changed(cx),
             Outcome::EditText { target, current } => {
+                // Existing text is selected so typing replaces it; a first
+                // typed character stays and the caret goes after it.
+                let select = !current.is_empty() && !self.typed_first;
+                self.typed_first = false;
                 self.text_target = Some(target);
-                self.text_input
-                    .update(cx, |s, cx| s.set_value(current, window, cx));
+                self.text_input.update(cx, |s, cx| {
+                    s.set_value(current, window, cx);
+                    if select {
+                        s.select_all(window, cx);
+                    }
+                });
+                // Focus after the press has been dispatched: the canvas area
+                // takes the focus back on mouse-down (its own focus handle),
+                // which would leave the editor deaf to typing.
                 let h = self.text_input.read(cx).focus_handle(cx);
-                window.focus(&h, cx);
+                window.defer(cx, move |window, cx| window.focus(&h, cx));
             }
         }
         cx.notify();
@@ -254,6 +271,24 @@ impl CanvasEditor {
         }
         let m = ev.keystroke.modifiers;
         let cmd = m.platform || m.control;
+        if !cmd && !m.alt {
+            let typed = ev
+                .keystroke
+                .key_char
+                .as_deref()
+                .filter(|c| c.chars().all(|ch| !ch.is_control()));
+            let start = if k == "enter" {
+                self.ctl.edit_selected()
+            } else {
+                typed.and_then(|c| self.ctl.type_into_fresh_shape(c))
+            };
+            if let Some(out) = start {
+                self.typed_first = k != "enter";
+                cx.stop_propagation();
+                self.apply(out, window, cx);
+                return;
+            }
+        }
         let out = match (k, cmd, m.shift) {
             ("z", true, false) => self.ctl.undo(),
             ("z", true, true) | ("y", true, _) => self.ctl.redo(),
@@ -427,6 +462,23 @@ impl CanvasEditor {
                     .small()
                     .on_click(cx.listener(|this, _, window, cx| this.done(window, cx))),
             )
+    }
+
+    /// Discoverability: how to write in the selected shape.
+    fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.text_target.is_some() || self.ctl.single_selected().is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .id("canvas-hint")
+                .absolute()
+                .left(px(12.0))
+                .bottom(px(10.0))
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(HINT),
+        )
     }
 
     /// The input laid over the element being edited, at the camera zoom.
@@ -703,7 +755,8 @@ impl Render for CanvasEditor {
                     }))
                     .child(surface)
                     .children(self.render_inline_editor(cx))
-                    .children(self.render_style_panel(cx)),
+                    .children(self.render_style_panel(cx))
+                    .children(self.render_hint(cx)),
             )
     }
 }
@@ -1159,6 +1212,110 @@ mod tests {
         assert_eq!(label(cx, &f), "API Gateway");
         assert_eq!(editing(cx, &f), None);
         assert_eq!(*f.changed.borrow(), 1);
+    }
+
+    /// A real double-click at a view point, through the window.
+    fn real_double_click(cx: &mut TestAppContext, f: &Fx, x: f32, y: f32) {
+        let b = cx.update(|cx| f.editor.read(cx).canvas_bounds());
+        let at = point(b.origin.x + px(x), b.origin.y + px(y));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        for n in 1..=2 {
+            vcx.simulate_event(MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: n,
+                first_mouse: false,
+            });
+            vcx.simulate_event(MouseUpEvent {
+                position: at,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: n,
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_real_double_click_then_typing_then_enter_writes_inside_the_shape(cx: &mut TestAppContext) {
+        let f = open(cx);
+        real_double_click(cx, &f, 300.0, 50.0);
+        assert_eq!(editing(cx, &f), Some(TextTarget::Element("tg".into())));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        // The input has the focus: typing replaces the selected old label.
+        vcx.simulate_input("API");
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(label(cx, &f), "API");
+        assert_eq!(editing(cx, &f), None);
+        assert_eq!(*f.changed.borrow(), 1);
+    }
+
+    fn focus_canvas(cx: &mut TestAppContext, f: &Fx) {
+        with_editor(cx, f, |e, window, cx| e.focus(window, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_selected_shape_writes_in_it(cx: &mut TestAppContext) {
+        let f = open(cx);
+        focus_canvas(cx, &f);
+        let b = cx.update(|cx| f.editor.read(cx).canvas_bounds());
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_click(
+            point(b.origin.x + px(300.0), b.origin.y + px(50.0)),
+            Modifiers::default(),
+        );
+        assert!(cx.update(|cx| f.editor.update(cx, |e, cx| e.render_hint(cx).is_some())));
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(editing(cx, &f), Some(TextTarget::Element("tg".into())));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_input("Edge");
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(label(cx, &f), "Edge");
+        assert_eq!(editing(cx, &f), None);
+    }
+
+    #[gpui_kit::test]
+    fn typing_right_after_drawing_a_box_writes_its_label(cx: &mut TestAppContext) {
+        let f = open(cx);
+        focus_canvas(cx, &f);
+        let b = cx.update(|cx| f.editor.read(cx).canvas_bounds());
+        let at = |x: f32, y: f32| point(b.origin.x + px(x), b.origin.y + px(y));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_keystrokes("r");
+        // Empty space below the demo drawing.
+        vcx.simulate_mouse_down(at(40.0, 500.0), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(at(200.0, 580.0), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(at(200.0, 580.0), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let id = cx.update(|cx| f.editor.read(cx).ctl.editor.selection.clone());
+        assert_eq!(id.len(), 1, "the new box is selected");
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_input("API");
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let text = cx.update(|cx| {
+            let ed = &f.editor.read(cx).ctl.editor;
+            ed.scene
+                .live()
+                .find(|e| e.container_id.as_deref() == Some(id[0].as_str()))
+                .and_then(|e| e.text.clone())
+        });
+        assert_eq!(text.as_deref(), Some("API"));
+    }
+
+    #[gpui_kit::test]
+    fn the_hint_shows_only_for_a_single_selection_outside_editing(cx: &mut TestAppContext) {
+        let f = open(cx);
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| f.editor.update(cx, |e, cx| e.render_hint(cx).is_some()))
+        };
+        assert!(!shown(cx), "nothing selected");
+        double_click_gateway(cx, &f);
+        assert!(!shown(cx), "hidden while editing");
     }
 
     #[gpui_kit::test]
