@@ -113,12 +113,152 @@ pub fn replace_payload(text: &str, id: &str, json: &str) -> Option<String> {
     ok.then_some(out)
 }
 
+/// Remove drawing `id` from the note: its payload under `canvases:` and its
+/// `{canvas: id}` line in the body (with one blank line around it, so no gap
+/// is left). An emptied `canvases:` key, and then an emptied frontmatter, go
+/// too. Verified: every other drawing and the rest of the text are kept.
+pub fn remove_drawing(text: &str, id: &str) -> Option<String> {
+    let before = Note::parse(text);
+    let fm = before.frontmatter.as_ref()?;
+    if !fm.valid || !fm.canvases.iter().any(|c| c.id == id) {
+        return None;
+    }
+    let yaml = frontmatter_yaml(text)?;
+    let lines: Vec<(usize, &str)> = {
+        let mut out = Vec::new();
+        let mut pos = yaml.start;
+        for l in text[yaml.clone()].split_inclusive('\n') {
+            out.push((pos, l));
+            pos += l.len();
+        }
+        out
+    };
+    let canv = lines
+        .iter()
+        .position(|(_, l)| indent_of(l) == 0 && l.starts_with("canvases:"))?;
+    let mut block_end = canv + 1;
+    while block_end < lines.len() {
+        let l = lines[block_end].1;
+        if !l.trim().is_empty() && indent_of(l) == 0 {
+            break;
+        }
+        block_end += 1;
+    }
+    let key = (canv + 1..block_end).find(|&i| {
+        let l = lines[i].1;
+        let ind = indent_of(l);
+        ind > 0
+            && l[ind..]
+                .strip_prefix(id)
+                .is_some_and(|a| a.starts_with(':'))
+    })?;
+    let key_indent = indent_of(lines[key].1);
+    let mut key_end = key + 1;
+    while key_end < block_end {
+        let l = lines[key_end].1;
+        if l.trim().is_empty() || indent_of(l) <= key_indent {
+            break;
+        }
+        key_end += 1;
+    }
+    let byte = |i: usize| lines.get(i).map_or(yaml.end, |(p, _)| *p);
+    let others = (canv + 1..block_end)
+        .filter(|&i| i < key || i >= key_end)
+        .any(|i| !lines[i].1.trim().is_empty());
+    // Remove the key, or the whole `canvases:` block when it was the last one.
+    let (cut_start, cut_end) = if others {
+        (byte(key), byte(key_end))
+    } else {
+        (byte(canv), byte(block_end))
+    };
+    let mut out = format!("{}{}", &text[..cut_start], &text[cut_end..]);
+
+    // A frontmatter left with nothing in it goes as well.
+    if let Some(y) = frontmatter_yaml(&out)
+        && out[y.clone()].trim().is_empty()
+        && let Some(b) = Note::parse(&out)
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Frontmatter)
+    {
+        out = out[b.span.end..].to_string();
+    }
+
+    // The placeholder line(s) in the body.
+    let body_start = Note::parse(&out)
+        .blocks
+        .iter()
+        .find(|b| b.kind == BlockKind::Frontmatter)
+        .map_or(0, |b| b.span.end);
+    let placeholder = format!("{{canvas: {id}}}");
+    let mut body = String::new();
+    let mut skip_blank = false;
+    for line in out[body_start..].split_inclusive('\n') {
+        if line.trim() == placeholder {
+            // Drop one blank line after it if the line before was blank too.
+            skip_blank = body.is_empty() || body.ends_with("\n\n") || body.ends_with("\r\n\r\n");
+            continue;
+        }
+        if skip_blank && line.trim().is_empty() {
+            skip_blank = false;
+            continue;
+        }
+        skip_blank = false;
+        body.push_str(line);
+    }
+    // Removed at the very end: do not leave a trailing blank line.
+    if body.ends_with("\n\n")
+        && !out[body_start..]
+            .trim_end()
+            .ends_with(&body.trim_end().to_string())
+    {
+        let t = body.trim_end_matches(['\n', '\r']).len();
+        body.truncate(t);
+        body.push('\n');
+    }
+    let out = format!("{}{body}", &out[..body_start]);
+
+    // Verify.
+    let after = Note::parse(&out);
+    let kept = after
+        .frontmatter
+        .as_ref()
+        .map_or_else(Vec::new, |f| f.canvases.clone());
+    let others_ok = fm
+        .canvases
+        .iter()
+        .filter(|c| c.id != id)
+        .all(|b| kept.iter().any(|a| a.id == b.id && a.value == b.value))
+        && kept.len() + 1 == fm.canvases.len();
+    (others_ok && !out.contains(&placeholder)).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::prelude::v1::test;
 
     const DEMO: &str = include_str!("../../glyphdex-app/assets/demo-note.md");
+
+    #[test]
+    fn removing_a_drawing_takes_its_payload_and_placeholder() {
+        let s = "---\ntitle: T\ncanvases:\n  a: {\"elements\":[]}\n  b: {\"elements\":[1]}\n---\n# N\n\n{canvas: a}\n\ntext\n\n{canvas: b}\n";
+        let out = remove_drawing(s, "a").expect("removed");
+        assert_eq!(
+            out,
+            "---\ntitle: T\ncanvases:\n  b: {\"elements\":[1]}\n---\n# N\n\ntext\n\n{canvas: b}\n"
+        );
+        // The last drawing takes `canvases:` with it; other keys stay.
+        let out = remove_drawing(&out, "b").expect("removed");
+        assert_eq!(out, "---\ntitle: T\n---\n# N\n\ntext\n");
+        assert!(remove_drawing(&out, "b").is_none(), "already gone");
+    }
+
+    #[test]
+    fn a_frontmatter_holding_only_the_drawing_goes_too() {
+        let s = "---\ncanvases:\n  d: {\"elements\":[]}\n---\n{canvas: d}\n\nbody\n";
+        assert_eq!(remove_drawing(s, "d").unwrap(), "body\n");
+    }
 
     #[test]
     fn replaces_only_that_canvas_line() {

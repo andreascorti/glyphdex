@@ -1003,6 +1003,53 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Ask, then remove drawing `id` from the open note.
+    pub fn confirm_delete_drawing(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Delete this drawing?",
+            Some("It is removed from the note. Undo is not available yet."),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |ws, window, cx| ws.delete_drawing(&id, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Remove drawing `id` (payload and `{canvas: id}` line) and save.
+    pub fn delete_drawing(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(out) = glyphdex_core::canvas_payload::remove_drawing(&self.session.text, id)
+        else {
+            self.notice = Some(format!("Could not delete drawing `{id}`"));
+            cx.notify();
+            return;
+        };
+        if self.session.set_text(&out) {
+            let (view, hidden) = edit_view::split(&out);
+            self.hidden = hidden;
+            self.editor
+                .update(cx, |e, cx| e.set_value(view, window, cx));
+            self.save_now(cx);
+            self.refresh_note();
+        }
+        if matches!(&self.canvas, Some((open, _, _)) if open == id) {
+            self.canvas = None;
+            self.view = View::Note;
+        }
+        self.notice = Some("Drawing deleted".into());
+        cx.notify();
+    }
+
     /// Add an empty drawing to the open note (after the cursor line in Edit
     /// mode, at the end in Preview) and open it in the canvas editor.
     pub fn insert_drawing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1497,12 +1544,20 @@ impl Workspace {
         let opener = this.clone();
         let extensions = MarkdownExtensions::default()
             .plugin(
-                CanvasPlugin::new(n.scenes.clone()).on_open(std::sync::Arc::new(
-                    move |id: &str, window: &mut Window, cx: &mut App| {
-                        let id = id.to_string();
-                        opener.update(cx, |ws, cx| ws.open_canvas(&id, window, cx));
-                    },
-                )),
+                CanvasPlugin::new(n.scenes.clone())
+                    .on_open(std::sync::Arc::new(
+                        move |id: &str, window: &mut Window, cx: &mut App| {
+                            let id = id.to_string();
+                            opener.update(cx, |ws, cx| ws.open_canvas(&id, window, cx));
+                        },
+                    ))
+                    .on_delete(std::sync::Arc::new({
+                        let ws = this.clone();
+                        move |id: &str, window: &mut Window, cx: &mut App| {
+                            let id = id.to_string();
+                            ws.update(cx, |ws, cx| ws.confirm_delete_drawing(id, window, cx));
+                        }
+                    })),
             )
             .parser_revision(n.generation + 1);
         let view = TextView::markdown(format!("note-{}", n.generation), n.body.clone())
@@ -2709,6 +2764,27 @@ mod ui_tests {
         cx.run_until_parked();
         with_ws(cx, &f, |ws, _, _| {
             assert!(ws.palette.is_none(), "Esc closes it")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_drawing_can_be_deleted_from_the_preview(cx: &mut TestAppContext) {
+        let f = setup(cx, "deldraw", &[("n.md", "# T\n\nfirst\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.insert_drawing(window, cx);
+            ws.close_canvas(window, cx);
+            assert_eq!(ws.mode, Mode::Preview);
+            ws.confirm_delete_drawing("drawing".into(), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert_eq!(saved, "# T\n\nfirst\n", "back to the note as it was");
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(ws.note.scenes.is_empty());
+            assert_eq!(ws.mode, Mode::Preview, "no trip through Edit");
         });
     }
 

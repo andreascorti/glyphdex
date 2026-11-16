@@ -7,11 +7,13 @@ use std::{collections::HashMap, sync::Arc};
 
 use glyphdex_core::Note;
 use glyphdex_draw::{scene::Scene, schema};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _,
-    button::Button,
+    Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
     text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use markdown::mdast;
 
@@ -60,6 +62,7 @@ pub type OpenCanvas = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 pub struct CanvasPlugin {
     scenes: Scenes,
     on_open: Option<OpenCanvas>,
+    on_delete: Option<OpenCanvas>,
 }
 
 impl CanvasPlugin {
@@ -67,7 +70,14 @@ impl CanvasPlugin {
         Self {
             scenes,
             on_open: None,
+            on_delete: None,
         }
+    }
+
+    /// Show a "Delete" button next to "Edit drawing".
+    pub fn on_delete(mut self, f: OpenCanvas) -> Self {
+        self.on_delete = Some(f);
+        self
     }
 
     /// Show an "Edit drawing" button and open on double-click.
@@ -131,10 +141,26 @@ impl MarkdownPlugin for CanvasPlugin {
                             .child(drawing),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("edit-canvas-{id}")))
-                            .label("Edit drawing")
-                            .small()
-                            .on_click(move |_, window, cx| open_btn(&id_btn, window, cx)),
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!("edit-canvas-{id}")))
+                                    .label("Edit drawing")
+                                    .small()
+                                    .on_click(move |_, window, cx| open_btn(&id_btn, window, cx)),
+                            )
+                            .when_some(self.on_delete.clone(), |d, del| {
+                                let id_del = id.clone();
+                                d.child(
+                                    Button::new(SharedString::from(format!("delete-canvas-{id}")))
+                                        .icon(Icon::new(IconName::Trash))
+                                        .label("Delete")
+                                        .small()
+                                        .ghost()
+                                        .on_click(move |_, window, cx| del(&id_del, window, cx)),
+                                )
+                            }),
                     )
                     .into_any_element()
             }
