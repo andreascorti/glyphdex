@@ -10,27 +10,32 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSColor, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuItem, NSStatusBar,
-    NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSColor, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength, NSWorkspace,
 };
 use objc2_foundation::{
     NSAttributedString, NSData, NSMutableAttributedString, NSNotificationCenter, NSObject,
     NSObjectProtocol, NSRange, NSSize, NSString, NSTimer, ns_string,
 };
 
-use crate::counts::{Counts, count_vault};
+use crate::counts::{Agenda, Card, Counts, agenda};
 
 /// Bundle id of the main app, see `scripts/bundle-macos.sh`.
 const APP_BUNDLE_ID: &str = "dev.glyphdex.app";
 const ICON: &[u8] = include_bytes!("../assets/menubarTemplate@2x.png");
+/// Cards shown per group; the rest are summarised in one line.
+const MAX_CARDS: usize = 8;
+/// Longest task text on a card before it is cut with an ellipsis.
+const MAX_TEXT: usize = 64;
 
 struct State {
     vault: PathBuf,
     item: Retained<NSStatusItem>,
     menu: Retained<NSMenu>,
-    today_mi: Retained<NSMenuItem>,
-    overdue_mi: Retained<NSMenuItem>,
+    target: Retained<Target>,
+    /// The cards in the open menu, indexed by their item's tag.
+    cards: Vec<Card>,
 }
 
 thread_local! {
@@ -46,33 +51,28 @@ define_class!(
     unsafe impl NSObjectProtocol for Target {}
 
     impl Target {
-        /// Status button: left click opens the app, right/ctrl click shows the menu.
-        #[unsafe(method(clicked:))]
-        fn clicked(&self, _sender: Option<&AnyObject>) {
-            let mtm = self.mtm();
-            let app = NSApplication::sharedApplication(mtm);
-            let right = app.currentEvent().is_some_and(|e| {
-                e.r#type() == NSEventType::RightMouseUp
-                    || e.modifierFlags().contains(NSEventModifierFlags::Control)
-            });
-            if right {
-                STATE.with(|s| {
-                    if let Some(s) = s.borrow().as_ref() {
-                        s.item.setMenu(Some(&s.menu));
-                        if let Some(b) = s.item.button(mtm) {
-                            unsafe { b.performClick(None) };
-                        }
-                        s.item.setMenu(None);
-                    }
-                });
-            } else {
-                open_app();
-            }
-        }
-
         #[unsafe(method(openApp:))]
         fn open_app_action(&self, _sender: Option<&AnyObject>) {
-            open_app();
+            open_link(None);
+        }
+
+        /// A task card: open its note in Glyphdex.
+        #[unsafe(method(openCard:))]
+        fn open_card(&self, sender: Option<&AnyObject>) {
+            let Some(tag) = sender
+                .and_then(|s| s.downcast_ref::<NSMenuItem>())
+                .map(|mi| mi.tag())
+            else {
+                return;
+            };
+            let note = STATE.with(|s| {
+                s.borrow()
+                    .as_ref()
+                    .and_then(|s| s.cards.get(tag as usize).map(|c| c.note.clone()))
+            });
+            if let Some(note) = note {
+                open_link(Some(&note));
+            }
         }
 
         #[unsafe(method(refresh:))]
@@ -87,16 +87,26 @@ define_class!(
     }
 );
 
-fn open_app() {
+/// Ask Glyphdex to show the vault (Home) or one `note` in it, through a
+/// `glyphdex://open` link: works whether or not the app is running.
+fn open_link(note: Option<&str>) {
     let vault = STATE.with(|s| s.borrow().as_ref().map(|s| s.vault.clone()));
     let Some(vault) = vault else { return };
-    // `--args` only reaches a fresh launch; an already running app is just activated.
-    if let Err(e) = Command::new("/usr/bin/open")
-        .args(["-b", APP_BUNDLE_ID, "--args"])
-        .arg(&vault)
+    let url = glyphdex_core::open_url::link(&vault.to_string_lossy(), note);
+    let ok = Command::new("/usr/bin/open")
+        .arg(&url)
         .status()
-    {
-        eprintln!("glyphdex-menubar: cannot run open: {e}");
+        .is_ok_and(|s| s.success());
+    if !ok {
+        // No `glyphdex:` handler registered yet: launch the app by bundle id.
+        eprintln!("glyphdex-menubar: {url} not handled; launching {APP_BUNDLE_ID}");
+        if let Err(e) = Command::new("/usr/bin/open")
+            .args(["-b", APP_BUNDLE_ID, "--args"])
+            .arg(&vault)
+            .status()
+        {
+            eprintln!("glyphdex-menubar: cannot run open: {e}");
+        }
     }
 }
 
@@ -128,12 +138,12 @@ fn title(c: Counts) -> Option<Retained<NSAttributedString>> {
 
 fn refresh(mtm: MainThreadMarker) {
     STATE.with(|s| {
-        let s = s.borrow();
-        let Some(s) = s.as_ref() else { return };
+        let mut s = s.borrow_mut();
+        let Some(s) = s.as_mut() else { return };
         let started = Instant::now();
         let today = Local::now().date_naive();
-        let c = match count_vault(&s.vault, today) {
-            Ok(c) => c,
+        let a = match agenda(&s.vault, today) {
+            Ok(a) => a,
             Err(e) => {
                 eprintln!("glyphdex-menubar: scan failed: {e}");
                 return;
@@ -141,21 +151,125 @@ fn refresh(mtm: MainThreadMarker) {
         };
         eprintln!(
             "glyphdex-menubar: {today} today={} overdue={} scan={:?}",
-            c.today,
-            c.overdue,
+            a.counts.today,
+            a.counts.overdue,
             started.elapsed()
         );
-        s.today_mi
-            .setTitle(&NSString::from_str(&format!("Today: {}", c.today)));
-        s.overdue_mi
-            .setTitle(&NSString::from_str(&format!("Overdue: {}", c.overdue)));
         if let Some(b) = s.item.button(mtm) {
-            match title(c) {
+            match title(a.counts) {
                 Some(t) => b.setAttributedTitle(&t),
                 None => b.setTitle(ns_string!("")),
             }
         }
+        s.cards = build_menu(mtm, &s.menu, &s.target, &a, today);
     });
+}
+
+fn attributed(parts: &[(&str, &NSFont, &NSColor)]) -> Retained<NSAttributedString> {
+    let text: String = parts.iter().map(|p| p.0).collect();
+    let m = NSMutableAttributedString::from_nsstring(&NSString::from_str(&text));
+    let mut at = 0;
+    for (t, font, color) in parts {
+        let n = t.encode_utf16().count();
+        let range = NSRange::new(at, n);
+        unsafe {
+            m.addAttribute_value_range(NSFontAttributeName, font, range);
+            m.addAttribute_value_range(NSForegroundColorAttributeName, color, range);
+        }
+        at += n;
+    }
+    Retained::into_super(m)
+}
+
+fn clip(s: &str) -> String {
+    if s.chars().count() <= MAX_TEXT {
+        s.to_string()
+    } else {
+        let cut: String = s.chars().take(MAX_TEXT - 1).collect();
+        format!("{}\u{2026}", cut.trim_end())
+    }
+}
+
+/// Rebuild the dropdown: Open Glyphdex, an Overdue and a Today group of task
+/// cards (two lines: the task, then its note and when), Refresh, Quit.
+/// Returns the cards in tag order.
+fn build_menu(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    target: &Target,
+    a: &Agenda,
+    today: chrono::NaiveDate,
+) -> Vec<Card> {
+    menu.removeAllItems();
+    let mut cards = Vec::new();
+    let open = menu_item(mtm, "Open Glyphdex", Some(sel!(openApp:)), target);
+    open.setKeyEquivalent(ns_string!("o"));
+    menu.addItem(&open);
+
+    let header_font = NSFont::boldSystemFontOfSize(11.0);
+    let title_font = NSFont::menuFontOfSize(13.0);
+    let sub_font = NSFont::systemFontOfSize(11.0);
+    let label = NSColor::labelColor();
+    let grey = NSColor::secondaryLabelColor();
+    let red = NSColor::systemRedColor();
+
+    let groups: [(&str, &[Card], bool); 2] =
+        [("OVERDUE", &a.overdue, true), ("TODAY", &a.today, false)];
+    for (name, list, late) in groups {
+        if list.is_empty() {
+            continue;
+        }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let header = menu_item(mtm, "", None, target);
+        let count = format!("{name}  {}", list.len());
+        header.setAttributedTitle(Some(&attributed(&[(
+            &count,
+            &header_font,
+            if late { &red } else { &grey },
+        )])));
+        header.setEnabled(false);
+        menu.addItem(&header);
+        for c in list.iter().take(MAX_CARDS) {
+            let mi = menu_item(mtm, "", Some(sel!(openCard:)), target);
+            let first = format!("{}{}\n", c.priority_mark(), clip(&c.description));
+            let second = c.subtitle(today);
+            mi.setAttributedTitle(Some(&attributed(&[
+                (&first, &title_font, &label),
+                (&second, &sub_font, if late { &red } else { &grey }),
+            ])));
+            mi.setToolTip(Some(&NSString::from_str(&format!(
+                "{}\n{}",
+                c.description, c.note
+            ))));
+            mi.setTag(cards.len() as isize);
+            cards.push(c.clone());
+            menu.addItem(&mi);
+        }
+        if list.len() > MAX_CARDS {
+            let more = menu_item(
+                mtm,
+                &format!("{} more on Home\u{2026}", list.len() - MAX_CARDS),
+                Some(sel!(openApp:)),
+                target,
+            );
+            menu.addItem(&more);
+        }
+    }
+    if a.overdue.is_empty() && a.today.is_empty() {
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let none = menu_item(mtm, "Nothing due today", None, target);
+        none.setEnabled(false);
+        menu.addItem(&none);
+    }
+
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
+    let refresh_mi = menu_item(mtm, "Refresh", Some(sel!(refresh:)), target);
+    refresh_mi.setKeyEquivalent(ns_string!("r"));
+    menu.addItem(&refresh_mi);
+    let quit = menu_item(mtm, "Quit Glyphdex Menu", Some(sel!(quit:)), target);
+    quit.setKeyEquivalent(ns_string!("q"));
+    menu.addItem(&quit);
+    cards
 }
 
 fn menu_item(
@@ -191,37 +305,20 @@ pub fn run(vault: PathBuf) {
             img.setTemplate(true);
             button.setImage(Some(&img));
         }
-        unsafe {
-            button.setTarget(Some(&target));
-            button.setAction(Some(sel!(clicked:)));
-        }
-        button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
     }
-
+    // Clicking the icon shows the menu with the task cards (the standard
+    // menu bar behaviour); "Open Glyphdex" is its first item.
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
-    let open = menu_item(mtm, "Open Glyphdex", Some(sel!(openApp:)), &target);
-    let today_mi = menu_item(mtm, "Today: 0", None, &target);
-    let overdue_mi = menu_item(mtm, "Overdue: 0", None, &target);
-    today_mi.setEnabled(false);
-    overdue_mi.setEnabled(false);
-    let refresh_mi = menu_item(mtm, "Refresh", Some(sel!(refresh:)), &target);
-    let quit = menu_item(mtm, "Quit", Some(sel!(quit:)), &target);
-    menu.addItem(&open);
-    menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&today_mi);
-    menu.addItem(&overdue_mi);
-    menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&refresh_mi);
-    menu.addItem(&quit);
+    item.setMenu(Some(&menu));
 
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             vault,
             item,
             menu,
-            today_mi,
-            overdue_mi,
+            target: target.clone(),
+            cards: Vec::new(),
         })
     });
 

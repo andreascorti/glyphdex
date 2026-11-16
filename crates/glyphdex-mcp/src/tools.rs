@@ -513,7 +513,7 @@ pub fn definitions() -> Value {
             "description": "Create a new markdown note. Fails if the note exists. Folders are created as needed. Use [[Note title]] for links and #tags inline.",
             "inputSchema": {"type": "object", "properties": {
                 "path": path,
-                "content": {"type": "string", "description": "Markdown body (start with a `# Title` heading)"},
+                "content": {"type": "string", "description": "Markdown body. Do not repeat the title as a heading: Glyphdex shows the file name as the title"},
                 "tags": {"type": "array", "items": {"type": "string"}, "description": "Frontmatter tags, without #"}
             }, "required": ["path"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}

@@ -43,12 +43,21 @@ fn main() {
 
     let app = gpui_kit::application().with_assets(app_assets::AppAssets);
     // Closing the window leaves the app running (macOS convention). The Dock
-    // icon, and the menu bar helper's `open`, then send "reopen": bring the
-    // window back when there is none.
-    let reopen_vault = vault_arg.clone();
-    app.on_reopen(move |cx| {
-        if cx.windows().is_empty() {
-            open_main_window(reopen_vault.as_deref(), cx);
+    // icon then sends "reopen": bring the window back when there is none.
+    app.on_reopen(|cx| {
+        if live_window(cx).is_none() {
+            let vault = LAST_VAULT.with(|v| v.borrow().clone());
+            open_main_window(vault.as_deref(), cx);
+        }
+    });
+    // `glyphdex://open?...` links (the menu bar helper's task cards). The
+    // callback has no app context, so links are queued and handled by a
+    // short poll on the main thread.
+    let queue: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let incoming = queue.clone();
+    app.on_open_urls(move |urls| {
+        if let Ok(mut q) = incoming.lock() {
+            q.extend(urls);
         }
     });
     app.run(move |cx| {
@@ -58,8 +67,97 @@ fn main() {
         theme::init(cx);
         // Follow the OS light/dark appearance (requirement R5).
         Theme::sync_system_appearance(None, cx);
-        open_main_window(vault_arg.as_deref(), cx);
+        // A launch from a link opens the link's vault instead of the demo.
+        let first_link = queue.lock().ok().and_then(|q| q.first().cloned());
+        let link_vault = first_link
+            .as_deref()
+            .and_then(glyphdex_core::open_url::parse)
+            .and_then(|r| r.vault)
+            .map(std::path::PathBuf::from);
+        open_main_window(vault_arg.or(link_vault).as_deref(), cx);
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let urls: Vec<String> = queue
+                    .lock()
+                    .map(|mut q| std::mem::take(&mut *q))
+                    .unwrap_or_default();
+                if !urls.is_empty() {
+                    cx.update(|cx| handle_links(&urls, cx));
+                }
+            }
+        })
+        .detach();
     });
+}
+
+thread_local! {
+    /// The main window and its workspace, for links and reopen.
+    static MAIN: std::cell::RefCell<Option<(AnyWindowHandle, WeakEntity<Workspace>)>> =
+        const { std::cell::RefCell::new(None) };
+    /// The vault the last window showed, reopened from the Dock.
+    static LAST_VAULT: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The main window when it is still open.
+fn live_window(cx: &App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    let (handle, ws) = MAIN.with(|m| m.borrow().clone())?;
+    let ws = ws.upgrade()?;
+    cx.windows().contains(&handle).then_some((handle, ws))
+}
+
+/// Show what `glyphdex://open` links ask for: the vault (opening a window,
+/// or replacing one showing another vault), then the note or Home.
+fn handle_links(urls: &[String], cx: &mut App) {
+    for u in urls {
+        eprintln!("glyphdex: link {u}");
+    }
+    for req in urls
+        .iter()
+        .filter_map(|u| glyphdex_core::open_url::parse(u))
+    {
+        let wanted = req.vault.as_deref().map(std::path::Path::new);
+        let same_vault = |ws: &Entity<Workspace>, cx: &App| match (wanted, ws.read(cx).vault_root())
+        {
+            (None, _) => true,
+            (Some(w), Some(r)) => w.canonicalize().ok() == r.canonicalize().ok(),
+            (Some(_), None) => false,
+        };
+        let target = match live_window(cx) {
+            Some((h, ws)) if same_vault(&ws, cx) => Some((h, ws)),
+            Some((h, _)) => {
+                h.update(cx, |_, window, _| window.remove_window()).ok();
+                None
+            }
+            None => None,
+        };
+        let (handle, ws) = match target {
+            Some(t) => t,
+            None => {
+                let vault = wanted
+                    .map(std::path::Path::to_path_buf)
+                    .or_else(|| LAST_VAULT.with(|v| v.borrow().clone()));
+                open_main_window(vault.as_deref(), cx);
+                match live_window(cx) {
+                    Some(t) => t,
+                    None => continue,
+                }
+            }
+        };
+        handle
+            .update(cx, |_, window, cx| {
+                ws.update(cx, |ws, cx| match req.note.as_deref() {
+                    Some(note) => ws.open_note(note, window, cx),
+                    None => ws.go_home(window, cx),
+                });
+                window.activate_window();
+            })
+            .ok();
+        cx.activate(true);
+    }
 }
 
 /// Open the Glyphdex window on `vault_path` (the demo note without one).
@@ -72,6 +170,7 @@ fn open_main_window(vault_path: Option<&std::path::Path>, cx: &mut App) {
         }
         None => None,
     };
+    LAST_VAULT.with(|v| *v.borrow_mut() = vault.as_ref().map(|v| v.root().to_path_buf()));
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Glyphdex".into()),
@@ -79,7 +178,7 @@ fn open_main_window(vault_path: Option<&std::path::Path>, cx: &mut App) {
         }),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, |window, cx| {
         let index_file = vault.as_ref().and_then(workspace::index_path);
         cx.new(|cx| {
             // Switch live when macOS changes between light and dark.
@@ -91,6 +190,7 @@ fn open_main_window(vault_path: Option<&std::path::Path>, cx: &mut App) {
         })
     })
     .expect("failed to open the glyphdex window");
+    MAIN.with(|m| *m.borrow_mut() = Some((opened.0, opened.1.downgrade())));
     cx.activate(true);
 }
 

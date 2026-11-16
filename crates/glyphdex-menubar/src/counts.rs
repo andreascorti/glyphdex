@@ -26,15 +26,94 @@ pub fn add_tasks(c: &mut Counts, tasks: &[Task], today: NaiveDate) {
 }
 
 /// Scans the vault and counts. Unreadable notes are skipped.
+#[cfg(test)]
 pub fn count_vault(root: &Path, today: NaiveDate) -> std::io::Result<Counts> {
-    let vault = Vault::open(root)?;
-    let mut c = Counts::default();
-    for f in vault.scan()? {
-        if let Ok(src) = vault.read(&f.rel) {
-            add_tasks(&mut c, &Note::parse(&src).tasks, today);
+    Ok(agenda(root, today)?.counts)
+}
+
+/// One task as shown in the menu bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub description: String,
+    /// Vault path of the note holding it.
+    pub note: String,
+    /// The due date, else the scheduled date.
+    pub date: NaiveDate,
+    /// 0 highest .. 5 lowest, 3 none (`Priority::rank`).
+    pub priority: i64,
+}
+
+impl Card {
+    /// Note title (file name without `.md`).
+    pub fn note_title(&self) -> &str {
+        let name = self.note.rsplit('/').next().unwrap_or(&self.note);
+        name.strip_suffix(".md").unwrap_or(name)
+    }
+
+    /// Second line: note and when, e.g. `Plan · 3 days late`.
+    pub fn subtitle(&self, today: NaiveDate) -> String {
+        let late = (today - self.date).num_days();
+        let when = match late {
+            0 => "today".to_string(),
+            1 => "yesterday".to_string(),
+            n if n > 1 => format!("{n} days late"),
+            _ => self.date.format("%a %-d %b").to_string(),
+        };
+        format!("{} \u{b7} {when}", self.note_title())
+    }
+
+    /// Priority marker as in the Tasks plugin, or nothing.
+    pub fn priority_mark(&self) -> &'static str {
+        match self.priority {
+            0 => "\u{1f53a} ",
+            1 => "\u{23eb} ",
+            2 => "\u{1f53c} ",
+            _ => "",
         }
     }
-    Ok(c)
+}
+
+/// Counts plus the tasks behind them: overdue oldest first, today by
+/// priority, each group in a stable order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Agenda {
+    pub counts: Counts,
+    pub overdue: Vec<Card>,
+    pub today: Vec<Card>,
+}
+
+/// Scans the vault. Unreadable notes are skipped. Read-only.
+pub fn agenda(root: &Path, today: NaiveDate) -> std::io::Result<Agenda> {
+    let vault = Vault::open(root)?;
+    let mut a = Agenda::default();
+    for f in vault.scan()? {
+        let Ok(src) = vault.read(&f.rel) else {
+            continue;
+        };
+        let tasks = Note::parse(&src).tasks;
+        add_tasks(&mut a.counts, &tasks, today);
+        for t in tasks.iter().filter(|t| t.state.is_open()) {
+            let Some(date) = t.due.or(t.scheduled) else {
+                continue;
+            };
+            let card = Card {
+                description: t.description.trim().to_string(),
+                note: f.rel.clone(),
+                date,
+                priority: glyphdex_core::Priority::rank(t.priority),
+            };
+            if date < today {
+                a.overdue.push(card);
+            } else if date == today {
+                a.today.push(card);
+            }
+        }
+    }
+    a.overdue
+        .sort_by(|x, y| (x.date, x.priority, &x.note).cmp(&(y.date, y.priority, &y.note)));
+    a.today
+        .sort_by(|x, y| (x.priority, &x.note).cmp(&(y.priority, &y.note)));
+    Ok(a)
 }
 
 #[cfg(test)]
@@ -78,6 +157,34 @@ mod tests {
         assert_eq!(count_source(src, d("2026-11-16")).today, 1);
         let c = count_source(src, d("2026-11-17"));
         assert_eq!((c.today, c.overdue), (0, 1));
+    }
+
+    #[test]
+    fn cards_carry_note_date_and_order() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Work")).unwrap();
+        std::fs::write(
+            dir.path().join("Work/Plan.md"),
+            "- [ ] old 📅 2026-11-10\n- [ ] newer 📅 2026-11-15\n- [ ] low today 🔽 📅 2026-11-16\n- [ ] urgent ⏫ 📅 2026-11-16\n- [x] done 📅 2026-11-16\n",
+        )
+        .unwrap();
+        let a = agenda(dir.path(), d("2026-11-16")).unwrap();
+        let names = |v: &[Card]| v.iter().map(|c| c.description.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&a.overdue), ["old", "newer"]);
+        assert_eq!(names(&a.today), ["urgent", "low today"]);
+        assert_eq!(
+            a.counts,
+            Counts {
+                today: 2,
+                overdue: 2
+            }
+        );
+        let today = d("2026-11-16");
+        assert_eq!(a.overdue[0].subtitle(today), "Plan \u{b7} 6 days late");
+        assert_eq!(a.overdue[1].subtitle(today), "Plan \u{b7} yesterday");
+        assert_eq!(a.today[0].subtitle(today), "Plan \u{b7} today");
+        assert_eq!(a.today[0].priority_mark(), "\u{23eb} ");
+        assert_eq!(a.today[0].note, "Work/Plan.md");
     }
 
     #[test]

@@ -486,6 +486,31 @@ impl Workspace {
         }
     }
 
+    /// Root folder of the open vault.
+    pub fn vault_root(&self) -> Option<&std::path::Path> {
+        self.vault.as_ref().map(Vault::root)
+    }
+
+    /// Show Home (as Cmd+Shift+H), saving pending edits first.
+    pub fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_save(cx);
+        self.refresh_home();
+        self.view = View::Home;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Open the note at vault path `rel` (from a `glyphdex://` link); a
+    /// notice when it is not in the vault (any more).
+    pub fn open_note(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.iter().any(|f| f.rel == rel) {
+            self.open_path(rel, window, cx);
+        } else {
+            self.go_home(window, cx);
+            self.notice = Some(format!("No note at {rel}"));
+        }
+    }
+
     fn open_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.files.iter().position(|f| f.rel == path) {
             self.open(i, window, cx);
@@ -1580,11 +1605,7 @@ impl Render for Workspace {
                 this.search.update(cx, |s, cx| s.select_all(window, cx));
             }))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
-                this.flush_save(cx);
-                this.refresh_home();
-                window.focus(&this.focus, cx);
-                this.view = View::Home;
-                cx.notify();
+                this.go_home(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RenameNote, window, cx| this.focus_title(window, cx)))
             .on_action(cx.listener(|this, _: &ExportMarkdown, window, cx| {

@@ -43,6 +43,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSRequiresAquaSystemAppearance</key><false/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>dev.glyphdex.app.open</string>
+      <key>CFBundleURLSchemes</key><array><string>glyphdex</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST
