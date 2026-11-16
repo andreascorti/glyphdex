@@ -1,11 +1,11 @@
 //! Pure helpers for the Home dashboard (H2, H3): the contribution grid of the
 //! user's "My productivity" widget (a 360 day heatmap where activity is file
-//! modification time) and grouping of task rows by file.
+//! modification time).
 
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Weekday};
-use glyphdex_core::{index::TaskRow, vault::NoteFile};
+use glyphdex_core::vault::NoteFile;
 
 /// Number of weeks drawn (53 columns cover 360+ days).
 pub const WEEKS: usize = 53;
@@ -61,18 +61,6 @@ pub fn activity_grid(
             col
         })
         .collect()
-}
-
-/// Group task rows by file, keeping the order of first appearance.
-pub fn group_by_file(rows: &[TaskRow]) -> Vec<(&str, Vec<&TaskRow>)> {
-    let mut out: Vec<(&str, Vec<&TaskRow>)> = Vec::new();
-    for r in rows {
-        match out.iter_mut().find(|(p, _)| *p == r.path) {
-            Some((_, v)) => v.push(r),
-            None => out.push((r.path.as_str(), vec![r])),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -143,24 +131,5 @@ mod tests {
         let a = activity_by_day(&files);
         assert_eq!(a.get(&d(2026, 11, 3)), Some(&2));
         assert_eq!(a.get(&d(2026, 11, 4)), Some(&1));
-    }
-
-    #[test]
-    fn rows_group_by_file_in_first_seen_order() {
-        let row = |p: &str, n: usize| TaskRow {
-            path: p.into(),
-            line: n,
-            symbol: ' ',
-            description: format!("t{n}"),
-            due: None,
-            scheduled: None,
-            done: None,
-            priority: 3,
-        };
-        let rows = vec![row("b.md", 1), row("a.md", 2), row("b.md", 3)];
-        let g = group_by_file(&rows);
-        assert_eq!(g.len(), 2);
-        assert_eq!(g[0].0, "b.md");
-        assert_eq!(g[0].1.len(), 2);
     }
 }

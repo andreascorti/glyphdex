@@ -11,6 +11,7 @@
 //! Editing a note autosaves it into the vault. Point this at a COPY of a vault
 //! until you trust it; saves refuse to overwrite a file that changed on disk.
 
+mod agenda;
 mod canvas;
 mod canvas_plugin;
 mod edit_view;

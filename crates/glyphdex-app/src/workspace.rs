@@ -10,7 +10,7 @@ use std::{path::PathBuf, time::Duration};
 use chrono::{Local, NaiveDate, Weekday};
 use glyphdex_core::{
     BlockKind, Index, Note, Vault,
-    index::{Backlink, SearchHit, TaskBuckets, TaskRow},
+    index::{Backlink, SearchHit, TaskRow},
     vault::{NoteFile, TreeKind, TreeNode},
 };
 use gpui_kit::component::{
@@ -23,13 +23,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
+    agenda::Bucket,
     canvas_plugin::{CanvasPlugin, Scenes, load_scenes},
     edit_view::{self, Hidden},
-    home::{self, WEEKS},
-    links,
+    home, links,
     session::{SaveState, Session},
     task_edit,
 };
+
+mod home_view;
 
 const DEMO_NOTE: &str = include_str!("../assets/demo-note.md");
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
@@ -101,7 +103,10 @@ pub struct Workspace {
     results: Vec<SearchHit>,
     query: String,
     backlinks: Vec<Backlink>,
-    buckets: TaskBuckets,
+    /// Every task in the vault; the built-in Home classifies them (`agenda`).
+    tasks: Vec<TaskRow>,
+    /// The Home task filter.
+    home_filter: Bucket,
     activity: std::collections::BTreeMap<NaiveDate, u32>,
     notice: Option<String>,
     save_task: Option<Task<()>>,
@@ -200,7 +205,8 @@ impl Workspace {
             results: Vec::new(),
             query: String::new(),
             backlinks: Vec::new(),
-            buckets: TaskBuckets::default(),
+            tasks: Vec::new(),
+            home_filter: Bucket::Today,
             activity: Default::default(),
             notice: None,
             save_task: None,
@@ -263,10 +269,13 @@ impl Workspace {
     fn refresh_home(&mut self) {
         self.activity = home::activity_by_day(&self.files);
         if let Some(ix) = &self.index {
-            self.buckets = ix
-                .task_buckets(Local::now().date_naive(), FIRST_DAY)
-                .unwrap_or_default();
+            self.tasks = ix.tasks().unwrap_or_default();
         }
+    }
+
+    fn set_home_filter(&mut self, b: Bucket, cx: &mut Context<Self>) {
+        self.home_filter = b;
+        cx.notify();
     }
 
     fn follow_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,8 +383,8 @@ impl Workspace {
     }
 
     /// A checkbox was clicked in the preview. `body_offset` is in the rendered
-    /// body; map it to the source line, rewrite that line like the Tasks
-    /// plugin (done date), and save at once.
+    /// body; map it to the source line (wikilink rewriting never crosses
+    /// lines) and toggle that line.
     fn toggle_task_at(
         &mut self,
         body_offset: usize,
@@ -384,6 +393,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let line = self.note.body_line + task_edit::line_of(&self.note.body, body_offset);
+        self.toggle_open_note_task(line, checked, window, cx);
+    }
+
+    /// Toggle zero-based `line` of the open note through the editing session,
+    /// so the conflict rule applies and the editor stays in sync. Saves now.
+    fn toggle_open_note_task(
+        &mut self,
+        line: usize,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let today = Local::now().date_naive();
         let Some(new_text) = task_edit::toggle_task(&self.session.text, line, checked, today)
         else {
@@ -403,6 +424,46 @@ impl Workspace {
             };
             self.refresh_note();
         }
+        cx.notify();
+    }
+
+    /// Toggle a task from the Home. `line` is 1-based (index rows). The open
+    /// note goes through its session; any other note is read fresh, changed
+    /// on that one line, and written atomically right away.
+    pub fn toggle_task_in_file(
+        &mut self,
+        path: &str,
+        line: usize,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line0 = line.saturating_sub(1);
+        if self.session.rel.as_deref() == Some(path) {
+            self.toggle_open_note_task(line0, checked, window, cx);
+            self.refresh_home();
+            return;
+        }
+        let Some(vault) = &self.vault else { return };
+        let today = Local::now().date_naive();
+        let result = vault.read(path).and_then(|text| {
+            task_edit::toggle_task(&text, line0, checked, today)
+                .ok_or_else(|| std::io::Error::other("the task line moved; reopen Home"))
+                .and_then(|new| vault.write_atomic(path, &new))
+        });
+        match result {
+            Ok(()) => {
+                self.notice = None;
+                if let Some(ix) = self.index.as_mut()
+                    && let Err(e) = ix.sync(vault)
+                {
+                    eprintln!("glyphdex: index sync failed: {e}");
+                }
+                self.files = sorted_files(vault);
+            }
+            Err(e) => self.notice = Some(format!("Could not update {path}: {e}")),
+        }
+        self.refresh_home();
         cx.notify();
     }
 
@@ -697,104 +758,6 @@ impl Workspace {
             .min_h_0()
             .p_4()
             .child(Editor::new(&self.editor).bordered(false).h(relative(1.0)))
-    }
-
-    fn task_section(
-        &self,
-        id: &'static str,
-        title: &str,
-        rows: &[TaskRow],
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let mut sec = div().mb_4().child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{title} ({})", rows.len())),
-        );
-        if rows.is_empty() {
-            return sec
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Nothing"),
-                )
-                .into_any_element();
-        }
-        for (g, (path, tasks)) in home::group_by_file(rows).into_iter().enumerate() {
-            let open_path = path.to_string();
-            sec = sec.child(
-                div()
-                    .id((id, g))
-                    .mt_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|d| d.text_color(theme.link))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_path(&open_path, window, cx)
-                    }))
-                    .child(path.to_string()),
-            );
-            for t in tasks {
-                let due = t.due.map(|d| format!("  📅 {d}")).unwrap_or_default();
-                sec = sec.child(
-                    div()
-                        .pl_3()
-                        .text_sm()
-                        .child(format!("☐ {}{due}", t.description)),
-                );
-            }
-        }
-        sec.into_any_element()
-    }
-
-    fn render_home(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let grid = home::activity_grid(&self.activity, Local::now().date_naive(), FIRST_DAY);
-        debug_assert_eq!(grid.len(), WEEKS);
-        let mut graph = div().flex().gap(px(2.0));
-        for week in grid {
-            let mut col = div().flex().flex_col().gap(px(2.0));
-            for day in week {
-                let cell = div().size(px(10.0)).rounded(px(2.0));
-                col = col.child(match day {
-                    None => cell,
-                    Some(n) => match home::heat_color(n) {
-                        Some(c) => cell.bg(rgb(c)),
-                        None => cell.bg(theme.muted),
-                    },
-                });
-            }
-            graph = graph.child(col);
-        }
-
-        let b = &self.buckets;
-        div()
-            .id("home")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_8()
-            .child(
-                div()
-                    .max_w(px(920.0))
-                    .child(div().text_xl().mb_4().child("Home"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .mb_2()
-                            .child("My productivity (notes modified per day)"),
-                    )
-                    .child(div().mb_8().child(graph))
-                    .child(self.task_section("overdue", "Overdue", &b.overdue, cx))
-                    .child(self.task_section("today", "Due today", &b.due_today, cx))
-                    .child(self.task_section("week", "This week", &b.this_week, cx))
-                    .child(self.task_section("backlog", "TODO", &b.backlog, cx))
-                    .child(self.task_section("done", "Done last week", &b.done_last_week, cx)),
-            )
     }
 }
 
@@ -1139,6 +1102,78 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn home_checkboxes_update_any_note_and_the_home(cx: &mut TestAppContext) {
+        let today = Local::now().date_naive();
+        let f = setup(
+            cx,
+            "hometick",
+            &[
+                ("open.md", "- [ ] open note task\n"),
+                (
+                    "Area/other.md",
+                    "# Other\n\n> [!todo]\n> - [ ] callout task 📅 2020-01-01\n",
+                ),
+            ],
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("open.md", window, cx);
+            ws.view = View::Home;
+            ws.refresh_home();
+            let c = crate::agenda::counts(&ws.tasks, today, FIRST_DAY);
+            assert_eq!((c[0], c[4]), (1, 1), "one overdue, one without date");
+
+            // A note that is NOT open: read fresh, one line changed, written.
+            ws.toggle_task_in_file("Area/other.md", 4, true, window, cx);
+            assert!(ws.notice.is_none(), "{:?}", ws.notice);
+            // The open note: goes through its session.
+            ws.toggle_task_in_file("open.md", 1, true, window, cx);
+            assert_eq!(ws.session.state, SaveState::Saved);
+
+            let c = crate::agenda::counts(&ws.tasks, today, FIRST_DAY);
+            assert_eq!(
+                (c[0], c[4], c[5]),
+                (0, 0, 2),
+                "both moved to Done, Home refreshed"
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(f.dir.join("Area/other.md")).unwrap(),
+            format!("# Other\n\n> [!todo]\n> - [x] callout task 📅 2020-01-01 ✅ {today}\n")
+        );
+        assert_eq!(
+            fs::read_to_string(f.dir.join("open.md")).unwrap(),
+            format!("- [x] open note task ✅ {today}\n")
+        );
+        // And back.
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.toggle_task_in_file("Area/other.md", 4, false, window, cx);
+        });
+        assert_eq!(
+            fs::read_to_string(f.dir.join("Area/other.md")).unwrap(),
+            "# Other\n\n> [!todo]\n> - [ ] callout task 📅 2020-01-01\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn home_filters_switch_and_render(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "filters",
+            &[("a.md", "- [ ] x\n- [ ] y 📅 2020-01-01\n")],
+        );
+        with_ws(cx, &f, |ws, _, cx| {
+            assert_eq!(ws.view, View::Home);
+            for b in crate::agenda::Bucket::ALL {
+                ws.set_home_filter(b, cx);
+                assert_eq!(ws.home_filter, b);
+            }
+        });
+        // Render the Home once per filter: must not panic.
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
     fn search_and_home_read_the_index(cx: &mut TestAppContext) {
         let today = Local::now().date_naive();
         let past = today - chrono::Days::new(30);
@@ -1155,8 +1190,9 @@ mod ui_tests {
             ws.run_search("   ".into(), cx);
             assert!(ws.results.is_empty());
             ws.refresh_home();
-            assert_eq!(ws.buckets.overdue.len(), 1, "the dated task is overdue");
-            assert_eq!(ws.buckets.backlog.len(), 1, "the undated task is backlog");
+            let c = crate::agenda::counts(&ws.tasks, today, FIRST_DAY);
+            assert_eq!(c[0], 1, "the dated task is overdue");
+            assert_eq!(c[4], 1, "the undated task has no date");
             assert_eq!(ws.view, View::Home, "a vault opens on Home");
         });
     }
