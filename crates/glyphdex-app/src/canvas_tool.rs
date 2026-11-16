@@ -11,6 +11,7 @@ use glyphdex_draw::{
     edit::{Editor, Handle, hit},
     schema::Drawing,
 };
+use gpui_kit::assets::IconName;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -56,6 +57,22 @@ impl Tool {
             Tool::Text => "t",
         }
     }
+    /// Lucide icon shown on the toolbar button.
+    pub fn icon(self) -> IconName {
+        match self {
+            Tool::Select => IconName::MousePointer2,
+            Tool::Rectangle => IconName::Square,
+            Tool::Ellipse => IconName::Circle,
+            Tool::Diamond => IconName::Diamond,
+            Tool::Arrow => IconName::MoveUpRight,
+            Tool::Line => IconName::Minus,
+            Tool::Text => IconName::Type,
+        }
+    }
+    /// Tooltip such as "Rectangle (R)".
+    pub fn tooltip(self) -> String {
+        format!("{} ({})", self.label(), self.key().to_uppercase())
+    }
     pub fn from_key(k: &str) -> Option<Tool> {
         Tool::ALL.into_iter().find(|t| t.key() == k)
     }
@@ -86,7 +103,6 @@ impl Camera {
     pub fn to_scene(self, v: P) -> P {
         [self.x + v[0] / self.zoom, self.y + v[1] / self.zoom]
     }
-    #[cfg(test)]
     pub fn to_view(self, s: P) -> P {
         [(s[0] - self.x) * self.zoom, (s[1] - self.y) * self.zoom]
     }
@@ -147,6 +163,21 @@ pub enum TextTarget {
     NewLabel(String),
 }
 
+/// Where the in-place text editor sits, in scene units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditBox {
+    /// `[x0, y0, x1, y1]`: the area the editor fills.
+    pub rect: [f64; 4],
+    pub font_size: f64,
+    /// Labels are centred in their container; free text starts at its corner.
+    pub centered: bool,
+}
+
+/// Default font size of new text, as in `glyphdex_draw::edit::new`.
+const DEFAULT_FONT: f64 = 20.0;
+/// An empty or tiny text still gets an editor this wide (scene units).
+const MIN_EDIT_W: f64 = 120.0;
+
 /// Handle hit radius in view pixels.
 pub const HANDLE_PX: f64 = 7.0;
 /// Pointer hit tolerance in view pixels.
@@ -160,6 +191,8 @@ pub struct CanvasCtl {
     pub cam: Camera,
     pub drag: Drag,
     down_at: Option<P>,
+    /// A drag changed the scene since the last pointer-down (persist on up).
+    dirty: bool,
 }
 
 fn dist(a: P, b: P) -> f64 {
@@ -179,6 +212,7 @@ impl CanvasCtl {
             cam: Camera::default(),
             drag: Drag::None,
             down_at: None,
+            dirty: false,
         }
     }
 
@@ -248,6 +282,7 @@ impl CanvasCtl {
     pub fn pointer_down(&mut self, view: P, shift: bool, click_count: usize) -> Outcome {
         let s = self.cam.to_scene(view);
         self.down_at = Some(view);
+        self.dirty = false;
         if self.tool != Tool::Select {
             if self.tool == Tool::Text {
                 self.drag = Drag::None;
@@ -359,26 +394,20 @@ impl CanvasCtl {
             Drag::Move { last } => {
                 let (dx, dy) = (s[0] - last[0], s[1] - last[1]);
                 *last = s;
-                match self.editor.move_selection(dx, dy) {
-                    Ok(Some(_)) => Outcome::Changed,
-                    _ => Outcome::Redraw,
-                }
+                self.dirty |= matches!(self.editor.move_selection(dx, dy), Ok(Some(_)));
+                Outcome::Redraw
             }
             Drag::Resize { id, handle, last } => {
                 let (dx, dy) = (s[0] - last[0], s[1] - last[1]);
                 *last = s;
                 let (id, handle) = (id.clone(), *handle);
-                match self.editor.resize(&id, handle, dx, dy, shift) {
-                    Ok(Some(_)) => Outcome::Changed,
-                    _ => Outcome::Redraw,
-                }
+                self.dirty |= matches!(self.editor.resize(&id, handle, dx, dy, shift), Ok(Some(_)));
+                Outcome::Redraw
             }
             Drag::ArrowEnd { id, start } => {
                 let (id, start) = (id.clone(), *start);
-                match self.editor.drag_arrow_end(&id, start, s) {
-                    Ok(Some(_)) => Outcome::Changed,
-                    _ => Outcome::Redraw,
-                }
+                self.dirty |= matches!(self.editor.drag_arrow_end(&id, start, s), Ok(Some(_)));
+                Outcome::Redraw
             }
         }
     }
@@ -432,9 +461,15 @@ impl CanvasCtl {
                     Outcome::Redraw
                 }
             }
-            Drag::Move { .. } | Drag::Resize { .. } | Drag::ArrowEnd { .. } => Outcome::Redraw,
-            Drag::None => Outcome::Redraw,
+            // Moves only redraw while dragging; persist once, on release.
+            Drag::Move { .. } | Drag::Resize { .. } | Drag::ArrowEnd { .. } if self.dirty => {
+                Outcome::Changed
+            }
+            Drag::Move { .. } | Drag::Resize { .. } | Drag::ArrowEnd { .. } | Drag::None => {
+                Outcome::Redraw
+            }
         };
+        self.dirty = false;
         self.editor.end_gesture();
         out
     }
@@ -466,6 +501,79 @@ impl CanvasCtl {
         }
     }
 
+    /// The text element hidden while `target` is edited in place.
+    pub fn hidden_text(target: &TextTarget) -> Option<&str> {
+        match target {
+            TextTarget::Element(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Geometry for the in-place editor of `target`: a shape label is centred
+    /// in the shape, an arrow label at the arrow's middle, free text at its
+    /// own position.
+    pub fn edit_box(&self, target: &TextTarget) -> Option<EditBox> {
+        let around = |c: P, w: f64, h: f64| {
+            [
+                c[0] - w / 2.0,
+                c[1] - h / 2.0,
+                c[0] + w / 2.0,
+                c[1] + h / 2.0,
+            ]
+        };
+        match target {
+            TextTarget::NewText(p) => Some(EditBox {
+                rect: [p[0], p[1], p[0] + MIN_EDIT_W, p[1] + DEFAULT_FONT * 1.25],
+                font_size: DEFAULT_FONT,
+                centered: false,
+            }),
+            TextTarget::NewLabel(id) => {
+                let e = self.editor.scene.get(id)?;
+                let h = DEFAULT_FONT * 1.25;
+                let rect = if matches!(e.kind.as_str(), "arrow" | "line") {
+                    around(linear_middle(e)?, MIN_EDIT_W, h)
+                } else {
+                    let b = hit::element_bounds(e);
+                    let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+                    around(c, (b[2] - b[0]).max(MIN_EDIT_W), h)
+                };
+                Some(EditBox {
+                    rect,
+                    font_size: DEFAULT_FONT,
+                    centered: true,
+                })
+            }
+            TextTarget::Element(id) => {
+                let e = self.editor.scene.get(id)?;
+                let font_size = e.font_size.unwrap_or(DEFAULT_FONT);
+                let h = (font_size * 1.25).max(e.height);
+                let centered =
+                    e.container_id.is_some() || e.text_align.as_deref() == Some("center");
+                let rect = if centered {
+                    let c = [e.x + e.width / 2.0, e.y + e.height / 2.0];
+                    let w = match e
+                        .container_id
+                        .as_deref()
+                        .and_then(|c| self.editor.scene.get(c))
+                    {
+                        Some(k) if !matches!(k.kind.as_str(), "arrow" | "line") => {
+                            k.width.max(MIN_EDIT_W)
+                        }
+                        _ => e.width.max(MIN_EDIT_W),
+                    };
+                    around(c, w, h)
+                } else {
+                    [e.x, e.y, e.x + e.width.max(MIN_EDIT_W), e.y + h]
+                };
+                Some(EditBox {
+                    rect,
+                    font_size,
+                    centered,
+                })
+            }
+        }
+    }
+
     pub fn delete_selection(&mut self) -> Outcome {
         match self.editor.delete_selection() {
             Ok(Some(_)) => Outcome::Changed,
@@ -493,6 +601,17 @@ impl CanvasCtl {
     pub fn to_json(&self) -> Option<String> {
         self.editor.scene.to_json().ok()
     }
+}
+
+/// Middle of an arrow or line, along its points.
+fn linear_middle(e: &glyphdex_draw::schema::Element) -> Option<P> {
+    let pts = e.points.as_ref()?;
+    let n = pts.len();
+    if n == 0 {
+        return None;
+    }
+    let (a, b) = (pts[(n - 1) / 2], pts[n / 2]);
+    Some([e.x + (a[0] + b[0]) / 2.0, e.y + (a[1] + b[1]) / 2.0])
 }
 
 #[cfg(test)]
@@ -536,8 +655,8 @@ mod tests {
         // Gateway box spans x 280..440, y 40..120 at zoom 1.
         assert_eq!(c.pointer_down([300.0, 50.0], false, 1), Outcome::Redraw);
         assert_eq!(c.editor.selection, vec!["g".to_string()]);
-        assert_eq!(c.pointer_move([330.0, 70.0], false), Outcome::Changed);
-        c.pointer_up([330.0, 70.0]);
+        assert_eq!(c.pointer_move([330.0, 70.0], false), Outcome::Redraw);
+        assert_eq!(c.pointer_up([330.0, 70.0]), Outcome::Changed);
         assert_eq!(el(&c, "g").x, x0 + 30.0);
         assert_eq!(el(&c, "tg").x, lx0 + 30.0, "the label moves with its box");
         assert_eq!(c.undo(), Outcome::Changed);

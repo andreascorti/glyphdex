@@ -207,9 +207,21 @@ pub fn paint_scene(
 
 /// Paint `scene` through an explicit mapping.
 pub fn paint_mapped(scene: &Scene, m: &Mapper, window: &mut Window, cx: &mut App) -> PaintStats {
+    paint_mapped_except(scene, m, None, window, cx)
+}
+
+/// Like [`paint_mapped`], skipping the element `hidden` (the one being edited
+/// in place, so its text does not show twice).
+pub fn paint_mapped_except(
+    scene: &Scene,
+    m: &Mapper,
+    hidden: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> PaintStats {
     let mut stats = PaintStats::default();
 
-    for e in scene.live() {
+    for e in scene.live().filter(|e| Some(e.id.as_str()) != hidden) {
         let opacity = (e.opacity.unwrap_or(100.0) / 100.0) as f32;
         let stroke = hsla_of(e.stroke_color.as_deref().unwrap_or("#1e1e1e"), opacity);
         let fill = e

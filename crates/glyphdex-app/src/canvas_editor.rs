@@ -3,7 +3,12 @@
 //! Input (pointer, scroll, keys) goes to the UI-free [`CanvasCtl`]; this view
 //! only paints and translates events. Every change emits
 //! [`CanvasEvent::Changed`] with the drawing JSON; the workspace writes it into
-//! the note (frontmatter payload) and autosaves.
+//! the note (frontmatter payload) and autosaves. A drag emits it once, on
+//! release, never per pointer move.
+//!
+//! Text is edited in place: an input is laid over the element (shape label,
+//! arrow label or free text) at the camera zoom; Enter or a click elsewhere
+//! commits, Escape cancels.
 //!
 //! Mouse: drag to draw with a shape tool, click to select, drag to move,
 //! handles to resize, drag an arrow end onto a shape to bind it, drag on empty
@@ -14,8 +19,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use glyphdex_draw::schema::Drawing;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::*,
     input::{Input, InputEvent, InputState},
 };
@@ -23,7 +29,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
-    canvas::{Mapper, paint_mapped},
+    canvas::{Mapper, paint_mapped_except},
     canvas_tool::{Camera, CanvasCtl, Drag, Outcome, TextTarget, Tool},
 };
 
@@ -51,14 +57,16 @@ const ACCENT: u32 = 0x2563eb;
 
 impl CanvasEditor {
     pub fn new(drawing: Drawing, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let text_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Type, then Enter to apply"));
+        let text_input = cx.new(|cx| InputState::new(window, cx));
         let sub = cx.subscribe_in(
             &text_input,
             window,
             |this: &mut CanvasEditor, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.commit_text(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.commit_text(window, cx),
+                    // The editor box grows with the text.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
                 }
             },
         );
@@ -130,6 +138,13 @@ impl CanvasEditor {
         cx.notify();
     }
 
+    /// Commit a text edit in progress before another action runs.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_target.is_some() {
+            self.commit_text(window, cx);
+        }
+    }
+
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.ctl.tool = tool;
         self.ctl.editor.clear_selection();
@@ -165,6 +180,14 @@ impl CanvasEditor {
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = ev.keystroke.key.as_str();
+        if self.text_target.is_some() {
+            // Typing goes to the in-place input; only Escape is ours.
+            if k == "escape" {
+                self.cancel_text(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let m = ev.keystroke.modifiers;
         let cmd = m.platform || m.control;
         let out = match (k, cmd, m.shift) {
@@ -207,10 +230,13 @@ impl CanvasEditor {
         for t in Tool::ALL {
             bar = bar.child(
                 Button::new(SharedString::from(format!("tool-{}", t.key())))
-                    .label(format!("{} {}", t.label(), t.key().to_uppercase()))
+                    .icon(Icon::new(t.icon()))
+                    .tooltip(t.tooltip())
                     .small()
                     .when(self.ctl.tool == t, |b| b.primary())
+                    .when(self.ctl.tool != t, |b| b.ghost())
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settle(window, cx);
                         this.set_tool(t, cx);
                         this.focus(window, cx);
                     })),
@@ -222,30 +248,39 @@ impl CanvasEditor {
         bar.child(div().w(px(12.0)))
             .child(
                 Button::new("undo")
-                    .label("Undo")
+                    .icon(Icon::new(IconName::Undo2))
+                    .tooltip("Undo (Cmd+Z)")
+                    .ghost()
                     .small()
                     .disabled(!can_undo)
                     .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle(window, cx);
                         let o = this.ctl.undo();
                         this.apply(o, window, cx);
                     })),
             )
             .child(
                 Button::new("redo")
-                    .label("Redo")
+                    .icon(Icon::new(IconName::Redo2))
+                    .tooltip("Redo (Cmd+Shift+Z)")
+                    .ghost()
                     .small()
                     .disabled(!can_redo)
                     .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle(window, cx);
                         let o = this.ctl.redo();
                         this.apply(o, window, cx);
                     })),
             )
             .child(
                 Button::new("delete")
-                    .label("Delete")
+                    .icon(Icon::new(IconName::Trash))
+                    .tooltip("Delete (Backspace)")
+                    .ghost()
                     .small()
                     .disabled(!has_sel)
                     .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle(window, cx);
                         let o = this.ctl.delete_selection();
                         this.apply(o, window, cx);
                     })),
@@ -253,7 +288,9 @@ impl CanvasEditor {
             .child(div().w(px(12.0)))
             .child(
                 Button::new("zoom-out")
-                    .label("−")
+                    .icon(Icon::new(IconName::ZoomOut))
+                    .tooltip("Zoom out")
+                    .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.0 / 1.25, cx))),
             )
@@ -266,13 +303,17 @@ impl CanvasEditor {
             )
             .child(
                 Button::new("zoom-in")
-                    .label("+")
+                    .icon(Icon::new(IconName::ZoomIn))
+                    .tooltip("Zoom in")
+                    .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.25, cx))),
             )
             .child(
                 Button::new("fit")
-                    .label("Fit")
+                    .icon(Icon::new(IconName::Maximize))
+                    .tooltip("Fit to view")
+                    .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
             )
@@ -282,53 +323,59 @@ impl CanvasEditor {
                     .label("Done")
                     .primary()
                     .small()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CanvasEvent::Done))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settle(window, cx);
+                        cx.emit(CanvasEvent::Done);
+                    })),
             )
     }
 
-    fn render_text_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let what = match &self.text_target {
-            Some(TextTarget::NewText(_)) => "New text",
-            Some(TextTarget::NewLabel(_)) => "New label",
-            _ => "Edit text",
+    /// The input laid over the element being edited, at the camera zoom.
+    fn render_inline_editor(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let target = self.text_target.as_ref()?;
+        let eb = self.ctl.edit_box(target)?;
+        let z = self.ctl.cam.zoom;
+        let font = (eb.font_size * z) as f32;
+        let h = ((eb.rect[3] - eb.rect[1]) * z) as f32;
+        // Wide enough for the text so far (plus a caret), centred for labels.
+        let chars = self.text_input.read(cx).value().chars().count().max(2) as f32;
+        let w = (chars * font * 0.62 + font).max(font * 3.0);
+        let [cx0, cy0] = self.ctl.cam.to_view([
+            (eb.rect[0] + eb.rect[2]) / 2.0,
+            (eb.rect[1] + eb.rect[3]) / 2.0,
+        ]);
+        let left = if eb.centered {
+            cx0 as f32 - w / 2.0
+        } else {
+            self.ctl.cam.to_view([eb.rect[0], eb.rect[1]])[0] as f32
         };
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" {
-                    this.cancel_text(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(div().text_sm().child(what))
-            .child(div().flex_1().child(Input::new(&self.text_input)))
-            .child(
-                Button::new("text-apply")
-                    .label("Apply")
-                    .small()
-                    .primary()
-                    .on_click(cx.listener(|this, _, window, cx| this.commit_text(window, cx))),
-            )
-            .child(
-                Button::new("text-cancel")
-                    .label("Cancel")
-                    .small()
-                    .on_click(cx.listener(|this, _, window, cx| this.cancel_text(window, cx))),
-            )
+        Some(
+            div()
+                .id("inline-text-editor")
+                .absolute()
+                .left(px(left))
+                .top(px(cy0 as f32 - h / 2.0))
+                .w(px(w))
+                .h(px(h))
+                .text_size(px(font))
+                // A press inside the editor must not commit it (the canvas
+                // commits on any other press).
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    Input::new(&self.text_input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .px_0()
+                        .py_0()
+                        .h(px(h)),
+                ),
+        )
     }
 }
 
 /// What the paint pass needs, captured at render time.
 struct Frame {
-    scene: glyphdex_draw::scene::Scene,
     cam: Camera,
     selection_bounds: Vec<[f64; 4]>,
     handles: Vec<[f64; 2]>,
@@ -444,7 +491,6 @@ impl Render for CanvasEditor {
 
         let ctl = &self.ctl;
         let frame = Frame {
-            scene: ctl.editor.scene.clone(),
             cam: ctl.cam,
             selection_bounds: ctl
                 .editor
@@ -457,6 +503,11 @@ impl Render for CanvasEditor {
             ends: ctl.arrow_ends(),
             drag: ctl.drag.clone(),
         };
+        let hidden = self
+            .text_target
+            .as_ref()
+            .and_then(CanvasCtl::hidden_text)
+            .map(str::to_owned);
         let bounds_cell = self.bounds.clone();
         let entity = cx.entity();
 
@@ -465,7 +516,16 @@ impl Render for CanvasEditor {
             move |bounds, (), window, cx| {
                 let m = Mapper::camera(bounds, frame.cam.x, frame.cam.y, frame.cam.zoom);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    paint_mapped(&frame.scene, &m, window, cx);
+                    // Read the scene in place: no per-frame clone of it.
+                    entity.update(cx, |this, cx| {
+                        paint_mapped_except(
+                            &this.ctl.editor.scene,
+                            &m,
+                            hidden.as_deref(),
+                            window,
+                            cx,
+                        );
+                    });
                     paint_overlay(&frame, &m, window);
                 });
                 // Moves and releases are tracked window-wide so a drag keeps
@@ -503,9 +563,6 @@ impl Render for CanvasEditor {
             .flex()
             .flex_col()
             .child(self.render_toolbar(cx))
-            .when(self.text_target.is_some(), |d| {
-                d.child(self.render_text_bar(cx))
-            })
             .child(
                 div()
                     .id("canvas-area")
@@ -524,6 +581,8 @@ impl Render for CanvasEditor {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            // A press outside the in-place editor commits it.
+                            this.settle(window, cx);
                             this.focus(window, cx);
                             let v = this.view_pt(ev.position);
                             let o = this.ctl.pointer_down(v, ev.modifiers.shift, ev.click_count);
@@ -541,7 +600,229 @@ impl Render for CanvasEditor {
                         }
                         cx.notify();
                     }))
-                    .child(surface),
+                    .child(surface)
+                    .children(self.render_inline_editor(cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas_tool::EditBox;
+    // gpui_kit's glob re-exports GPUI's own `test` macro; keep Rust's built-in one.
+    use std::prelude::v1::test;
+    use std::{cell::RefCell, rc::Rc};
+
+    const DEMO: &str = include_str!("../assets/demo-note.md");
+
+    struct Fx {
+        window: AnyWindowHandle,
+        editor: Entity<CanvasEditor>,
+        changed: Rc<RefCell<usize>>,
+        _sub: gpui_kit::Subscription,
+    }
+
+    fn open(cx: &mut TestAppContext) -> Fx {
+        let v = crate::canvas_payload::read_payload(DEMO, "arch").expect("demo drawing");
+        let drawing = glyphdex_draw::schema::parse(&v.to_string()).expect("drawing");
+        cx.update(gpui_kit::init);
+        let (window, editor) = cx.update(|cx| {
+            let mut ed = None;
+            let w = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let e = cx.new(|cx| CanvasEditor::new(drawing, window, cx));
+                ed = Some(e.clone());
+                e
+            })
+            .expect("open test window");
+            (w.0, ed.expect("editor"))
+        });
+        let changed = Rc::new(RefCell::new(0));
+        let n = changed.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&editor, move |_, ev: &CanvasEvent, _| {
+                if matches!(ev, CanvasEvent::Changed(_)) {
+                    *n.borrow_mut() += 1;
+                }
+            })
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update_window(window, |_, w, _| w.refresh()).unwrap();
+            cx.run_until_parked();
+        }
+        // Scene coordinates equal view coordinates, as in the controller tests.
+        cx.update(|cx| editor.update(cx, |e, _| e.ctl.cam = Camera::default()));
+        Fx {
+            window,
+            editor,
+            changed,
+            _sub,
+        }
+    }
+
+    /// Double-click the Gateway box ("g", labelled "Gateway") at view (300, 50).
+    fn double_click_gateway(cx: &mut TestAppContext, f: &Fx) {
+        cx.update_window(f.window, |_, window, cx| {
+            f.editor.update(cx, |e, cx| {
+                let o = e.ctl.pointer_down([300.0, 50.0], false, 2);
+                e.apply(o, window, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn set_input(cx: &mut TestAppContext, f: &Fx, text: &str) {
+        cx.update_window(f.window, |_, window, cx| {
+            f.editor.update(cx, |e, cx| {
+                e.text_input
+                    .update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+            })
+        })
+        .unwrap();
+    }
+
+    fn label(cx: &mut TestAppContext, f: &Fx) -> String {
+        cx.update(|cx| {
+            let e = f.editor.read(cx);
+            e.ctl
+                .editor
+                .scene
+                .get("tg")
+                .and_then(|l| l.text.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    fn editing(cx: &mut TestAppContext, f: &Fx) -> Option<TextTarget> {
+        cx.update(|cx| f.editor.read(cx).text_target.clone())
+    }
+
+    #[gpui_kit::test]
+    fn double_click_opens_the_editor_in_place_and_enter_commits(cx: &mut TestAppContext) {
+        let f = open(cx);
+        double_click_gateway(cx, &f);
+        assert_eq!(editing(cx, &f), Some(TextTarget::Element("tg".into())));
+        assert_eq!(
+            cx.update(|cx| f.editor.read(cx).text_input.read(cx).value().to_string()),
+            "Gateway"
+        );
+        assert_eq!(
+            *f.changed.borrow(),
+            0,
+            "opening the editor persists nothing"
+        );
+
+        set_input(cx, &f, "API Gateway");
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(label(cx, &f), "API Gateway");
+        assert_eq!(editing(cx, &f), None);
+        assert_eq!(*f.changed.borrow(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn escape_cancels_and_leaves_the_label_alone(cx: &mut TestAppContext) {
+        let f = open(cx);
+        double_click_gateway(cx, &f);
+        set_input(cx, &f, "Something else");
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(editing(cx, &f), None, "escape closes the editor");
+        assert_eq!(label(cx, &f), "Gateway");
+        assert_eq!(*f.changed.borrow(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn pressing_elsewhere_on_the_canvas_commits(cx: &mut TestAppContext) {
+        let f = open(cx);
+        double_click_gateway(cx, &f);
+        set_input(cx, &f, "Edge");
+        let b = cx.update(|cx| f.editor.read(cx).canvas_bounds());
+        // Far from every element, inside the canvas.
+        let away = point(
+            b.origin.x + px(20.0),
+            b.origin.y + px(f32::from(b.size.height) - 20.0),
+        );
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_mouse_down(away, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(away, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(label(cx, &f), "Edge");
+        assert_eq!(editing(cx, &f), None);
+    }
+
+    #[gpui_kit::test]
+    fn typing_in_the_editor_does_not_switch_tools(cx: &mut TestAppContext) {
+        let f = open(cx);
+        double_click_gateway(cx, &f);
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_keystrokes("r");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| f.editor.read(cx).ctl.tool), Tool::Select);
+    }
+
+    #[gpui_kit::test]
+    fn a_50_move_drag_emits_one_changed_on_release(cx: &mut TestAppContext) {
+        let f = open(cx);
+        let b = cx.update(|cx| f.editor.read(cx).canvas_bounds());
+        let at = |x: f32, y: f32| point(b.origin.x + px(x), b.origin.y + px(y));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_mouse_down(at(300.0, 50.0), MouseButton::Left, Modifiers::default());
+        for i in 0..50 {
+            vcx.simulate_mouse_move(
+                at(300.0 + i as f32, 50.0),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+        }
+        assert_eq!(*f.changed.borrow(), 0, "no persistence while dragging");
+        vcx.simulate_mouse_up(at(350.0, 50.0), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*f.changed.borrow(), 1);
+    }
+
+    #[test]
+    fn the_editor_sits_where_the_text_lives() {
+        let v = crate::canvas_payload::read_payload(DEMO, "arch").expect("demo drawing");
+        let ctl = CanvasCtl::new(glyphdex_draw::schema::parse(&v.to_string()).expect("drawing"));
+        let center = |b: &EditBox| [(b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0];
+        // Shape label: centred in the Gateway box (x 280..440, y 40..120).
+        let b = ctl
+            .edit_box(&TextTarget::Element("tg".into()))
+            .expect("box");
+        assert!(b.centered);
+        let c = center(&b);
+        assert!(
+            (c[0] - 360.0).abs() < 1.0 && (c[1] - 80.0).abs() < 1.0,
+            "{c:?}"
+        );
+        // Free text: starts at its own corner.
+        let b = ctl
+            .edit_box(&TextTarget::NewText([10.0, 20.0]))
+            .expect("box");
+        assert!(!b.centered && b.rect[0] == 10.0 && b.rect[1] == 20.0);
+        // A new label on an arrow sits at its middle.
+        let arrow = ctl
+            .editor
+            .scene
+            .live()
+            .find(|e| e.kind == "arrow")
+            .map(|e| (e.id.clone(), e.x, e.y, e.points.clone().unwrap_or_default()))
+            .expect("an arrow in the demo");
+        let b = ctl.edit_box(&TextTarget::NewLabel(arrow.0)).expect("box");
+        let (a, z) = (arrow.3[0], arrow.3[arrow.3.len() - 1]);
+        let mid = [arrow.1 + (a[0] + z[0]) / 2.0, arrow.2 + (a[1] + z[1]) / 2.0];
+        let c = center(&b);
+        // Two points: the polyline middle is the segment middle.
+        if arrow.3.len() == 2 {
+            assert!(
+                (c[0] - mid[0]).abs() < 1.0 && (c[1] - mid[1]).abs() < 1.0,
+                "{c:?} {mid:?}"
+            );
+        }
     }
 }
