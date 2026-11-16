@@ -3,22 +3,32 @@
 //! ones the caret or selection touch.
 //!
 //! The pure parts (text buffer, undo, line analysis, source/display mapping,
-//! motions) are in `glyphdex-live` and unit tested there. This module is the
-//! GPUI side: it owns the buffer, implements the platform text input
-//! (typing, IME composition), shapes and paints the visible lines
+//! list behaviour, motions) are in `glyphdex-live` and unit tested there. This
+//! module is the GPUI side: it owns the buffer, implements the platform text
+//! input (typing, IME composition), shapes and paints the visible lines
 //! ([`element`], [`layout`]) and turns keys and the mouse into edits.
 //!
 //! Every edit emits [`LiveEvent::Changed`]; the workspace feeds the text into
 //! the `Session` exactly like the Source editor. Loading text never emits.
+//!
+//! Per-line state ([`Slot`]) survives edits: an edit replaces the slots of the
+//! lines it touched (and their paragraph) and keeps the rest, so a keystroke
+//! costs the lines around the caret, not the note.
 
 mod element;
 mod layout;
 
-use std::{collections::HashMap, ops::Range, rc::Rc, time::Instant};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use glyphdex_live::{
-    buffer::{Buffer, EditKind, Selection},
-    markdown::{self, LineInfo},
+    buffer::{Buffer, Change, EditKind, Selection},
+    lists::{self, TextEdit},
+    markdown::{self, LineInfo, LineKind, LinkTarget, State},
     motions,
 };
 use gpui_kit::component::ActiveTheme as _;
@@ -53,8 +63,14 @@ gpui_kit::actions!(
         DocEnd,
         SelectDocStart,
         SelectDocEnd,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
         SelectAll,
         Newline,
+        Indent,
+        Outdent,
         Undo,
         Redo,
         Copy,
@@ -99,8 +115,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-down", DocEnd, c),
         KeyBinding::new("shift-cmd-up", SelectDocStart, c),
         KeyBinding::new("shift-cmd-down", SelectDocEnd, c),
+        KeyBinding::new("pageup", PageUp, c),
+        KeyBinding::new("pagedown", PageDown, c),
+        KeyBinding::new("shift-pageup", SelectPageUp, c),
+        KeyBinding::new("shift-pagedown", SelectPageDown, c),
         KeyBinding::new("cmd-a", SelectAll, c),
         KeyBinding::new("enter", Newline, c),
+        KeyBinding::new("tab", Indent, c),
+        KeyBinding::new("shift-tab", Outdent, c),
         KeyBinding::new("cmd-z", Undo, c),
         KeyBinding::new("shift-cmd-z", Redo, c),
         KeyBinding::new("cmd-c", Copy, c),
@@ -118,36 +140,84 @@ pub enum LiveEvent {
     Changed,
     /// Escape: leave editing.
     Leave,
+    /// Cmd+click on a link.
+    OpenLink(LinkTarget),
 }
 
 impl EventEmitter<LiveEvent> for LiveEditor {}
+
+/// Blink period of the caret; it stays solid for this long after any input.
+const BLINK: Duration = Duration::from_millis(500);
 
 /// Where the last frame put the lines, for hit testing and the IME window.
 struct Snapshot {
     /// Left edge of the text column.
     x0: Pixels,
+    /// The editor's bounds.
+    bounds: Bounds<Pixels>,
     /// Visible lines: index, top in window coordinates, shaped layout.
     lines: Vec<(usize, Pixels, Rc<Cached>)>,
+}
+
+/// What is known about one line of the text.
+#[derive(Clone, Default)]
+struct Slot {
+    /// Measured height; `None` until the line was shaped (or after anything
+    /// that changes how it looks).
+    height: Option<Pixels>,
+    /// The shaped line, kept for the lines on screen only.
+    shaped: Option<Rc<Cached>>,
+}
+
+/// A point of the text under the pointer.
+struct Hit {
+    line: usize,
+    cached: Rc<Cached>,
+    /// Relative to the line's text origin.
+    local: Point<Pixels>,
+    /// Source offset (a caret stop).
+    src: usize,
+    /// Display offset of the nearest character edge.
+    disp: usize,
 }
 
 pub struct LiveEditor {
     focus: FocusHandle,
     buf: Buffer,
     infos: Vec<LineInfo>,
+    slots: Vec<Slot>,
+    /// Lines shown raw in the last frame.
+    active: Range<usize>,
+    /// Lines on screen in the last frame.
+    visible: Range<usize>,
+    /// Some line may not be measured yet.
+    unmeasured: bool,
+    /// Width and look the slots were shaped for.
+    laid: (Pixels, u64),
     /// IME composition, as a source range.
     marked: Option<Range<usize>>,
+    prev_marked_line: Option<usize>,
+    /// Shaped lines by content, so equal lines and undo are free.
     cache: HashMap<u64, Rc<Cached>>,
     scroll: Pixels,
     scroll_to_caret: bool,
     /// Remembered x for Up / Down across lines of different length.
     goal_x: Option<Pixels>,
     snapshot: Option<Snapshot>,
-    /// Text column width of the last frame.
+    /// Text column width and viewport height of the last frame.
     width: Pixels,
+    viewport: Pixels,
     selecting: bool,
     /// The word (or line, `true`) a double (triple) click started from.
     unit: Option<(Range<usize>, bool)>,
     started: Instant,
+    last_mouse: Option<Point<Pixels>>,
+    cmd_down: bool,
+    link_hover: bool,
+    blink_on: bool,
+    blink_task: Option<Task<()>>,
+    /// Blink periods since the last input.
+    idle_ticks: u32,
 }
 
 impl LiveEditor {
@@ -156,16 +226,29 @@ impl LiveEditor {
             focus: cx.focus_handle(),
             buf: Buffer::new(""),
             infos: markdown::scan(""),
+            slots: vec![Slot::default()],
+            active: 0..1,
+            visible: 0..0,
+            unmeasured: true,
+            laid: (px(0.0), 0),
             marked: None,
+            prev_marked_line: None,
             cache: HashMap::new(),
             scroll: px(0.0),
             scroll_to_caret: false,
             goal_x: None,
             snapshot: None,
             width: px(600.0),
+            viewport: px(600.0),
             selecting: false,
             unit: None,
             started: Instant::now(),
+            last_mouse: None,
+            cmd_down: false,
+            link_hover: false,
+            blink_on: true,
+            blink_task: None,
+            idle_ticks: 0,
         }
     }
 
@@ -176,6 +259,18 @@ impl LiveEditor {
     /// The caret (selection head), a byte offset.
     pub fn caret(&self) -> usize {
         self.buf.selection().head
+    }
+
+    /// Every line has been measured (the scroll extent is exact).
+    #[cfg(test)]
+    pub fn measured(&self) -> bool {
+        !self.unmeasured
+    }
+
+    /// The caret is drawn right now (it blinks).
+    #[cfg(test)]
+    pub fn caret_visible(&self) -> bool {
+        self.blink_on
     }
 
     /// Put the caret at `at` as a click would, without drawing (tests).
@@ -191,10 +286,12 @@ impl LiveEditor {
         self.buf.set_text(text);
         self.buf.set_selection(Selection::caret(caret));
         self.infos = markdown::scan(self.buf.text());
+        self.reset_slots();
         self.marked = None;
         self.scroll = px(0.0);
         self.scroll_to_caret = true;
         self.goal_x = None;
+        self.bump();
         cx.notify();
     }
 
@@ -202,11 +299,69 @@ impl LiveEditor {
         self.started.elapsed().as_millis() as u64
     }
 
-    /// After the text changed.
-    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.infos = markdown::scan(self.buf.text());
+    /// Input happened: the caret is solid for a moment.
+    fn bump(&mut self) {
+        self.idle_ticks = 0;
+        self.blink_on = true;
+    }
+
+    fn reset_slots(&mut self) {
+        self.slots = vec![Slot::default(); self.infos.len()];
+        self.unmeasured = true;
+        self.visible = 0..0;
+    }
+
+    /// Keep the slots of the lines an edit did not touch. `old` are the lines
+    /// before the edit, `range` the replaced range of the old text.
+    fn remap_slots(&mut self, old: &[LineInfo], range: &Range<usize>) {
+        let old_n = old.len();
+        let new_n = self.infos.len();
+        if self.slots.len() != old_n {
+            return self.reset_slots();
+        }
+        let first = markdown::line_at(old, range.start).saturating_sub(1);
+        let after = markdown::line_at(old, range.end) + 1;
+        let suffix = old_n.saturating_sub(after);
+        if first + suffix > new_n {
+            return self.reset_slots();
+        }
+        let old_slots = std::mem::take(&mut self.slots);
+        let mut slots = Vec::with_capacity(new_n);
+        slots.extend_from_slice(&old_slots[..first]);
+        slots.extend((first..new_n - suffix).map(|_| Slot::default()));
+        for j in 0..suffix {
+            let (o, n) = (after + j, new_n - suffix + j);
+            let same = old[o].state == self.infos[n].state
+                && old[o].unit.len() == self.infos[n].unit.len()
+                && old[o].unit.start + n == self.infos[n].unit.start + o;
+            slots.push(if same {
+                old_slots[o].clone()
+            } else {
+                Slot::default()
+            });
+        }
+        // The paragraph around the changed lines reads differently too.
+        let last = (new_n - suffix).saturating_sub(1).max(first);
+        let text = self.buf.text();
+        let a = markdown::paragraph(text, &self.infos, first.min(new_n - 1)).start;
+        let b = markdown::paragraph(text, &self.infos, last.min(new_n - 1)).end;
+        for s in &mut slots[a..b.min(new_n)] {
+            *s = Slot::default();
+        }
+        self.slots = slots;
+        self.unmeasured = true;
+    }
+
+    /// After the text changed by `changes` (in the order applied).
+    fn after_change(&mut self, changes: &[Change], window: &mut Window, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.infos, markdown::scan(self.buf.text()));
+        match changes {
+            [c] => self.remap_slots(&old, &c.range),
+            _ => self.reset_slots(),
+        }
         self.scroll_to_caret = true;
         self.goal_x = None;
+        self.bump();
         window.notify_text_input_changed(&self.focus);
         cx.emit(LiveEvent::Changed);
         cx.notify();
@@ -224,6 +379,7 @@ impl LiveEditor {
         if !keep_goal {
             self.goal_x = None;
         }
+        self.bump();
         window.notify_text_selection_changed(&self.focus);
         cx.notify();
     }
@@ -237,8 +393,8 @@ impl LiveEditor {
         cx: &mut Context<Self>,
     ) {
         let now = self.now_ms();
-        self.buf.replace(range, text, kind, now);
-        self.edited(window, cx);
+        let change = self.buf.replace(range, text, kind, now);
+        self.after_change(&[change], window, cx);
     }
 
     /// Replace the selection with `text`.
@@ -246,6 +402,17 @@ impl LiveEditor {
         self.marked = None;
         let r = self.buf.selection().range();
         self.replace(r, text, kind, window, cx);
+    }
+
+    /// One undo step from a pure list edit, then its selection.
+    fn apply_edit(&mut self, e: TextEdit, window: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.replace(e.range, &e.text, EditKind::Other, window, cx);
+        self.buf.set_selection(Selection {
+            anchor: e.anchor,
+            head: e.head,
+        });
+        window.notify_text_selection_changed(&self.focus);
     }
 
     // ----- movement -----------------------------------------------------------
@@ -314,52 +481,61 @@ impl LiveEditor {
         self.move_to(to, select, window, cx);
     }
 
-    /// Up / Down by display row, through wrapped lines and into rendered ones,
-    /// keeping the x the move started at.
-    fn vertical(&mut self, down: bool, select: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let sel = self.buf.selection();
-        let head = sel.head;
-        let li = markdown::line_at(&self.infos, head);
-        let look = Look::from_theme(cx.theme());
+    /// The caret offset one display row above / below `head`, through wrapped
+    /// lines and into rendered ones, keeping the x the move started at.
+    fn vertical_from(
+        &mut self,
+        head: usize,
+        down: bool,
+        look: &Look,
+        window: &mut Window,
+    ) -> usize {
         let width = self.width;
+        let li = markdown::line_at(&self.infos, head);
         // The caret line is active: display == source.
-        let cur = self.line(li, true, &look, width, window);
-        let local = head - self.infos[li].range.start;
+        let cur = self.shaped(li, true, look, width, window);
+        let ls = self.infos[li].range.start;
+        let pos = cur.pos_for(cur.display.src_to_disp(head - ls));
         let lh = cur.line_height;
-        let pos = cur
-            .wrapped
-            .position_for_index(local, lh)
-            .unwrap_or_default();
         let gx = *self.goal_x.get_or_insert(pos.x);
-        let rows = cur.wrapped.wrap_boundaries().len() + 1;
+        let rows = cur.rows();
         let row = (pos.y / lh) as usize;
-        let starts: Vec<usize> = self.infos.iter().map(|l| l.range.start).collect();
-        let start = |i: usize| starts[i];
-        let to = if down {
+        let n = self.infos.len();
+        let enters_raw = |s: &LineInfo| s.state != State::Normal;
+        if down {
             if row + 1 < rows {
-                start(li) + index_at(&cur, point(gx, cur.pad_top + lh * (row + 1) + lh * 0.5))
-            } else if li + 1 < self.infos.len() {
-                let next = self.line(li + 1, false, &look, width, window);
-                start(li + 1) + index_at(&next, point(gx, next.pad_top + next.line_height * 0.5))
+                ls + index_at(&cur, point(gx, cur.pad_top + lh * (row + 1) + lh * 0.5))
+            } else if li + 1 < n {
+                let raw = enters_raw(&self.infos[li + 1]);
+                let next = self.shaped(li + 1, raw, look, width, window);
+                self.infos[li + 1].range.start
+                    + index_at(&next, point(gx, next.pad_top + next.line_height * 0.5))
             } else {
                 self.buf.len()
             }
         } else if row > 0 {
-            start(li) + index_at(&cur, point(gx, cur.pad_top + lh * (row - 1) + lh * 0.5))
+            ls + index_at(&cur, point(gx, cur.pad_top + lh * (row - 1) + lh * 0.5))
         } else if li > 0 {
-            let prev = self.line(li - 1, false, &look, width, window);
-            let prows = prev.wrapped.wrap_boundaries().len() + 1;
-            start(li - 1)
+            let raw = enters_raw(&self.infos[li - 1]);
+            let prev = self.shaped(li - 1, raw, look, width, window);
+            let last_row = prev.rows() - 1;
+            self.infos[li - 1].range.start
                 + index_at(
                     &prev,
                     point(
                         gx,
-                        prev.pad_top + prev.line_height * (prows - 1) + prev.line_height * 0.5,
+                        prev.pad_top + prev.line_height * last_row + prev.line_height * 0.5,
                     ),
                 )
         } else {
             0
-        };
+        }
+    }
+
+    fn vertical(&mut self, down: bool, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let sel = self.buf.selection();
+        let look = Look::from_theme(cx.theme());
+        let to = self.vertical_from(sel.head, down, &look, window);
         let s = if select {
             Selection {
                 anchor: sel.anchor,
@@ -371,10 +547,40 @@ impl LiveEditor {
         self.set_selection(s, true, window, cx);
     }
 
+    /// Page Up / Page Down: a viewport of rows, minus one for context.
+    fn page(&mut self, down: bool, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let sel = self.buf.selection();
+        let look = Look::from_theme(cx.theme());
+        let lh = layout::line_height_for(look.size);
+        let rows = ((self.viewport / lh) as usize).saturating_sub(1).max(1);
+        let mut head = sel.head;
+        for _ in 0..rows {
+            let next = self.vertical_from(head, down, &look, window);
+            if next == head {
+                break;
+            }
+            head = next;
+        }
+        let s = if select {
+            Selection {
+                anchor: sel.anchor,
+                head,
+            }
+        } else {
+            Selection::caret(head)
+        };
+        let page = lh * rows;
+        self.set_selection(s, true, window, cx);
+        self.scroll_to_caret = false;
+        self.scroll += if down { page } else { -page };
+        self.scroll_to_caret = true;
+    }
+
     // ----- shaping ------------------------------------------------------------
 
-    /// The shaped line `i`, from the cache or freshly shaped.
-    fn line(
+    /// The shaped line `i`, as `active` (raw) or rendered. The line's slot
+    /// is used when `active` is what the last frame drew.
+    fn shaped(
         &mut self,
         i: usize,
         active: bool,
@@ -382,41 +588,96 @@ impl LiveEditor {
         width: Pixels,
         window: &mut Window,
     ) -> Rc<Cached> {
-        let text = self.buf.text();
-        let info = &self.infos[i];
-        let k = layout::key(text, info, active, width, look, self.marked.as_ref());
-        if let Some(c) = self.cache.get(&k) {
+        let in_slot = active == self.active.contains(&i);
+        if in_slot && let Some(c) = &self.slots[i].shaped {
             return c.clone();
         }
-        let c = Rc::new(layout::shape(
-            window,
-            look,
-            text,
-            info,
-            active,
-            width,
-            self.marked.as_ref(),
-        ));
-        if self.cache.len() > 4000 {
-            self.cache.clear();
+        let text = self.buf.text();
+        let p = markdown::paragraph(text, &self.infos, i);
+        let (pb, pe) = (
+            self.infos[p.start].range.start,
+            self.infos[p.end - 1].range.end,
+        );
+        let para = &text[pb..pe];
+        let k = i - p.start;
+        let lr = &self.infos[i].range;
+        let marked = self
+            .marked
+            .as_ref()
+            .filter(|m| lr.start <= m.start && m.start <= lr.end)
+            .map(|m| m.start - lr.start..m.end.min(lr.end) - lr.start);
+        let key = layout::key(para, k, active, width, look, marked.as_ref());
+        let c = match self.cache.get(&key) {
+            Some(c) => c.clone(),
+            None => {
+                let c = Rc::new(layout::shape(
+                    window,
+                    look,
+                    para,
+                    k,
+                    active,
+                    width,
+                    marked.as_ref(),
+                ));
+                if self.cache.len() > 4000 {
+                    self.cache.clear();
+                }
+                self.cache.insert(key, c.clone());
+                c
+            }
+        };
+        if in_slot {
+            self.slots[i] = Slot {
+                height: Some(c.height),
+                shaped: Some(c.clone()),
+            };
         }
-        self.cache.insert(k, c.clone());
         c
     }
 
     // ----- hit testing -----------------------------------------------------------
 
-    /// The source offset under window point `p`, using the last frame.
-    fn hit(&self, p: Point<Pixels>) -> Option<usize> {
+    /// The line, layout and source offset under window point `p`, using the
+    /// last frame.
+    fn hit_detail(&self, p: Point<Pixels>) -> Option<Hit> {
         let snap = self.snapshot.as_ref()?;
         let (idx, top, c) = snap
             .lines
             .iter()
             .find(|(_, top, c)| p.y < *top + c.height)
             .or(snap.lines.last())?;
-        let local = point(p.x - snap.x0, (p.y - *top).clamp(px(0.0), c.height));
+        let local = point(
+            p.x - snap.x0,
+            (p.y - *top).clamp(px(0.0), c.height) - c.pad_top,
+        );
         let start = self.infos.get(*idx)?.range.start;
-        Some(start + index_at(c, local))
+        let disp = c.index_for(point(local.x, local.y.max(px(0.0))));
+        Some(Hit {
+            line: *idx,
+            cached: c.clone(),
+            local,
+            src: start + c.display.disp_to_src(disp),
+            disp,
+        })
+    }
+
+    /// The source offset under window point `p`.
+    fn hit(&self, p: Point<Pixels>) -> Option<usize> {
+        self.hit_detail(p).map(|h| h.src)
+    }
+
+    /// The link under a hit, if the pointer is on its text. Compared in
+    /// display offsets: the markers around a rendered link are hidden, so
+    /// the caret stop of a click on its first letter is before them.
+    fn link_in(&self, h: &Hit) -> Option<LinkTarget> {
+        let d = &h.cached.display;
+        h.cached
+            .links
+            .iter()
+            .find(|l| {
+                d.src_to_disp(l.range.start) <= h.disp && h.disp <= d.src_to_disp(l.range.end)
+            })
+            .map(|l| l.target.clone())
     }
 
     fn selected_text(&self) -> Option<String> {
@@ -450,15 +711,99 @@ impl LiveEditor {
     fn range_to_utf16(&self, r: &Range<usize>) -> Range<usize> {
         self.to_utf16(r.start)..self.to_utf16(r.end)
     }
+
+    // ----- test probes -------------------------------------------------------------
+
+    /// Window position of the first row of line `line` at source offset
+    /// `off` (a character of the line is drawn there), from the last frame.
+    #[cfg(test)]
+    pub fn point_for_test(&self, off: usize) -> Option<Point<Pixels>> {
+        let snap = self.snapshot.as_ref()?;
+        let li = markdown::line_at(&self.infos, off);
+        let (_, top, c) = snap.lines.iter().find(|(i, _, _)| *i == li)?;
+        let d = c.display.src_to_disp(off - self.infos[li].range.start);
+        let p = c.pos_for(d);
+        Some(point(
+            snap.x0 + p.x + px(2.0),
+            *top + c.pad_top + p.y + c.line_height * 0.5,
+        ))
+    }
+
+    /// Window position of the middle of the checkbox of line `li`.
+    #[cfg(test)]
+    pub fn checkbox_point_for_test(&self, li: usize) -> Option<Point<Pixels>> {
+        let snap = self.snapshot.as_ref()?;
+        let (_, top, c) = snap.lines.iter().find(|(i, _, _)| *i == li)?;
+        let (_, disp) = c.display.glyph_ranges().into_iter().next()?;
+        let (a, b) = (c.pos_for(disp.start).x, c.pos_for(disp.end).x);
+        Some(point(
+            snap.x0 + (a + b) * 0.5,
+            *top + c.pad_top + c.line_height * 0.5,
+        ))
+    }
+
+    /// For the wrapped list item on line `li`: the hanging indent, the
+    /// display offset where its second row starts, the offset a click just
+    /// inside the indent of that row gives, one just left of the indent, and
+    /// the row count. A hanging item gives equal offsets.
+    #[cfg(test)]
+    pub fn hang_probe_for_test(&self, li: usize) -> Option<(Pixels, usize, usize, usize, usize)> {
+        let snap = self.snapshot.as_ref()?;
+        let (_, _, c) = snap.lines.iter().find(|(i, _, _)| *i == li)?;
+        let lh = c.line_height;
+        let start = (0..=c.display.text.len())
+            .rfind(|d| c.display.text.is_char_boundary(*d) && c.pos_for(*d).y < lh)?;
+        let ind = c.indent();
+        let row2 = lh * 1.5;
+        Some((
+            ind,
+            start,
+            c.index_for(point(ind + px(1.0), row2)),
+            c.index_for(point(ind - px(6.0), row2)),
+            c.rows(),
+        ))
+    }
+
+    /// The pointer is a hand: Cmd is down over a link (tests).
+    #[cfg(test)]
+    pub fn link_hover_for_test(&self) -> bool {
+        self.link_hover
+    }
+
+    /// The selection (tests).
+    #[cfg(test)]
+    pub fn selection_for_test(&self) -> Selection {
+        self.buf.selection()
+    }
+
+    /// The scroll offset (tests).
+    #[cfg(test)]
+    pub fn scroll_for_test(&self) -> Pixels {
+        self.scroll
+    }
+
+    /// The window position of the bottom edge of the editor (tests).
+    #[cfg(test)]
+    pub fn bounds_for_test(&self) -> Option<Bounds<Pixels>> {
+        self.snapshot.as_ref().map(|s| s.bounds)
+    }
+
+    /// Display text of the shaped lines on screen (tests).
+    #[cfg(test)]
+    pub fn shown_lines_for_test(&self) -> Vec<String> {
+        self.snapshot.as_ref().map_or_else(Vec::new, |s| {
+            s.lines
+                .iter()
+                .map(|(_, _, c)| c.display.text.clone())
+                .collect()
+        })
+    }
 }
 
-/// Source offset, relative to the line start, at the line-local point `p` of
-/// the shaped line `c`.
+/// Source offset, relative to the line start, at the line-local point `p`
+/// (origin at the top of the line, padding included) of the shaped line `c`.
 fn index_at(c: &Cached, p: Point<Pixels>) -> usize {
-    let p = point(p.x.max(px(0.0)), (p.y - c.pad_top).max(px(0.0)));
-    let d = match c.wrapped.closest_index_for_position(p, c.line_height) {
-        Ok(i) | Err(i) => i,
-    };
+    let d = c.index_for(point(p.x, (p.y - c.pad_top).max(px(0.0))));
     c.display.disp_to_src(d)
 }
 
@@ -570,10 +915,8 @@ impl EntityInputHandler for LiveEditor {
         let (_, top, c) = snap.lines.iter().find(|(i, _, _)| *i == li)?;
         let ls = self.infos[li].range.start;
         let end = r.end.min(self.infos[li].range.end).max(r.start);
-        let d0 = c.display.src_to_disp(r.start - ls);
-        let d1 = c.display.src_to_disp(end - ls);
-        let p0 = c.wrapped.position_for_index(d0, c.line_height)?;
-        let p1 = c.wrapped.position_for_index(d1, c.line_height)?;
+        let p0 = c.pos_for(c.display.src_to_disp(r.start - ls));
+        let p1 = c.pos_for(c.display.src_to_disp(end - ls));
         let origin = point(snap.x0 + p0.x, *top + c.pad_top + p0.y);
         let w = if p1.y == p0.y {
             (p1.x - p0.x).max(px(1.0))
@@ -600,7 +943,11 @@ impl Render for LiveEditor {
             .id("live-editor")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .cursor(CursorStyle::IBeam)
+            .cursor(if self.link_hover {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .size_full()
             .overflow_hidden()
             .on_action(cx.listener(|this, _: &Backspace, w, cx| this.backspace(w, cx)))
@@ -645,6 +992,10 @@ impl Render for LiveEditor {
             .on_action(
                 cx.listener(|this, _: &SelectDocEnd, w, cx| this.doc_edge(true, true, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &PageUp, w, cx| this.page(false, false, w, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, w, cx| this.page(true, false, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectPageUp, w, cx| this.page(false, true, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectPageDown, w, cx| this.page(true, true, w, cx)))
             .on_action(cx.listener(|this, _: &SelectAll, w, cx| {
                 let len = this.buf.len();
                 this.set_selection(
@@ -657,9 +1008,9 @@ impl Render for LiveEditor {
                     cx,
                 );
             }))
-            .on_action(
-                cx.listener(|this, _: &Newline, w, cx| this.insert("\n", EditKind::Other, w, cx)),
-            )
+            .on_action(cx.listener(|this, _: &Newline, w, cx| this.newline(w, cx)))
+            .on_action(cx.listener(|this, _: &Indent, w, cx| this.tab(false, w, cx)))
+            .on_action(cx.listener(|this, _: &Outdent, w, cx| this.tab(true, w, cx)))
             .on_action(cx.listener(|this, _: &Undo, w, cx| this.undo_redo(true, w, cx)))
             .on_action(cx.listener(|this, _: &Redo, w, cx| this.undo_redo(false, w, cx)))
             .on_action(cx.listener(|this, _: &Copy, _w, cx| {
@@ -681,9 +1032,11 @@ impl Render for LiveEditor {
             .on_action(cx.listener(|_, _: &Leave, _w, cx| cx.emit(LiveEvent::Leave)))
             .on_action(cx.listener(|_, _: &ShowCharacterPalette, w, _| w.show_character_palette()))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _w, cx| {
+                this.cmd_down = e.modifiers.platform;
+                this.update_link_hover(cx);
+            }))
             .on_scroll(cx.listener(Self::on_wheel))
             .child(element::LiveElement {
                 editor: cx.entity(),
@@ -695,12 +1048,33 @@ impl LiveEditor {
     fn undo_redo(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
         let done = if undo {
-            self.buf.undo().is_some()
+            self.buf.undo()
         } else {
-            self.buf.redo().is_some()
+            self.buf.redo()
         };
-        if done {
-            self.edited(window, cx);
+        if let Some(changes) = done {
+            self.after_change(&changes, window, cx);
+        }
+    }
+
+    /// Enter: continue the list, task or quote; end it on an empty item.
+    fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let e = lists::enter(self.buf.text(), &self.infos, self.buf.selection().range());
+        self.apply_edit(e, window, cx);
+    }
+
+    /// Tab / Shift+Tab: indent or outdent the item or the selected lines.
+    fn tab(&mut self, outdent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.buf.text();
+        let unit = lists::indent_unit(text, &self.infos);
+        if let Some(e) = lists::tab(
+            text,
+            &self.infos,
+            self.buf.selection().range(),
+            outdent,
+            &unit,
+        ) {
+            self.apply_edit(e, window, cx);
         }
     }
 
@@ -728,6 +1102,9 @@ impl LiveEditor {
         self.marked = None;
         let sel = self.buf.selection();
         if sel.is_empty() {
+            if let Some(e) = lists::backspace(self.buf.text(), &self.infos, sel.head) {
+                return self.apply_edit(e, window, cx);
+            }
             let from = motions::prev_boundary(self.buf.text(), sel.head);
             if from == sel.head {
                 return;
@@ -752,12 +1129,63 @@ impl LiveEditor {
         }
     }
 
-    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        let Some(at) = self.hit(e.position) else {
+    /// Tick or untick the task on line `li`, as the Preview does (the Tasks
+    /// plugin convention in `task_edit`), as one undo step. The selection
+    /// stays where it is.
+    fn toggle_task(&mut self, li: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.buf.text();
+        let r = self.infos[li].range.clone();
+        let line = &text[r.clone()];
+        let checked = line.contains("[ ]");
+        let today = chrono::Local::now().date_naive();
+        let Some(new) = crate::task_edit::toggle_task(text, li, checked, today) else {
             return;
         };
+        let new_end = r.end + new.len() - text.len();
+        let new_line = new[r.start..new_end].to_string();
+        let sel = self.buf.selection();
+        let delta = new_line.len() as isize - line.len() as isize;
+        let r_end = r.end;
+        let map = |o: usize| -> usize {
+            if o >= r_end {
+                (o as isize + delta) as usize
+            } else {
+                o
+            }
+        };
         self.marked = None;
+        self.replace(r, &new_line, EditKind::Other, window, cx);
+        self.buf.set_selection(Selection {
+            anchor: map(sel.anchor),
+            head: map(sel.head),
+        });
+        window.notify_text_selection_changed(&self.focus);
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(h) = self.hit_detail(e.position) else {
+            return;
+        };
+
+        self.marked = None;
+        // Cmd+click follows a link and leaves the caret alone.
+        if e.modifiers.platform
+            && let Some(t) = self.link_in(&h)
+        {
+            cx.emit(LiveEvent::OpenLink(t));
+            return;
+        }
+        // A click on a rendered checkbox ticks it.
+        let plain = !e.modifiers.platform && !e.modifiers.shift && e.click_count == 1;
+        if plain
+            && matches!(h.cached.kind, LineKind::Task { .. })
+            && !self.active.contains(&h.line)
+            && h.cached.glyph_at(h.local).is_some()
+        {
+            return self.toggle_task(h.line, window, cx);
+        }
+        let at = h.src;
         self.selecting = true;
         self.unit = None;
         let text = self.buf.text();
@@ -793,17 +1221,46 @@ impl LiveEditor {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.selecting = false;
+    fn update_link_hover(&mut self, cx: &mut Context<Self>) {
+        let over = self.cmd_down
+            && self
+                .last_mouse
+                .and_then(|p| self.hit_detail(p))
+                .is_some_and(|h| self.link_in(&h).is_some());
+        if over != self.link_hover {
+            self.link_hover = over;
+            cx.notify();
+        }
     }
 
-    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selecting || !e.dragging() {
+    /// Pointer over the editor: remember where, for the link cursor.
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.last_mouse = Some(e.position);
+        self.cmd_down = e.modifiers.platform;
+        self.update_link_hover(cx);
+    }
+
+    /// Any pointer movement in the window (see the element): extends a drag
+    /// selection, also past the edges of the editor, where the frame loop
+    /// keeps scrolling (`autoscroll`).
+    fn drag_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
             return;
         }
-        let Some(at) = self.hit(e.position) else {
+        if !e.dragging() {
+            self.selecting = false;
             return;
-        };
+        }
+        self.last_mouse = Some(e.position);
+        if let Some(at) = self.hit(e.position) {
+            self.drag_to(at, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Extend the drag selection to `at`, by word or line when it began
+    /// with a double or triple click.
+    fn drag_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let sel = self.buf.selection();
         let s = match &self.unit {
             Some((u, by_line)) => {
@@ -830,7 +1287,11 @@ impl LiveEditor {
                 head: at,
             },
         };
-        self.set_selection(s, false, window, cx);
+        if s != sel {
+            self.set_selection(s, false, window, cx);
+            // Scrolling follows the pointer, not the caret.
+            self.scroll_to_caret = false;
+        }
     }
 
     fn on_wheel(&mut self, e: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {

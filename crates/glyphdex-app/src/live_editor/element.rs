@@ -3,11 +3,13 @@
 //!
 //! Heights of lines never shaped are estimated; lines near the viewport are
 //! always shaped, and the rest are shaped within a small time budget per
-//! frame, so scrolling converges on exact heights without a stall.
+//! frame, so scrolling converges on exact heights without a stall. A line's
+//! measured height lives in its [`Slot`](super::Slot) and survives edits that
+//! do not touch it.
 //!
 //! shortcut: a long note's scroll bar position is approximate until every
 //! line has been measured (a few frames after opening); upgrade by measuring
-//! on a background thread or storing heights per line.
+//! on a background thread.
 
 use std::{ops::Range, rc::Rc, time::Instant};
 
@@ -16,7 +18,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use super::{
-    LiveEditor, Snapshot,
+    BLINK, LiveEditor, Slot, Snapshot,
     layout::{self, Cached, Look},
 };
 
@@ -27,8 +29,8 @@ const MAX_WIDTH: f32 = 920.0;
 const PAD_TOP: f32 = 16.0;
 /// Room below the last line so the end of a note can scroll up and be clicked.
 const PAD_BOTTOM: f32 = 160.0;
-/// Time spent per frame shaping lines that are not on screen.
-const MEASURE_BUDGET_MS: u128 = 2;
+/// Time spent per frame shaping lines that are not on screen (ms).
+const MEASURE_BUDGET_MS: u128 = 1;
 
 pub struct LiveElement {
     pub editor: Entity<LiveEditor>,
@@ -107,11 +109,26 @@ impl Element for LiveElement {
         cx: &mut App,
     ) {
         let focus = self.editor.read(cx).focus.clone();
+        let blink_on = self.editor.read(cx).blink_on;
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
+        // A drag keeps going outside the editor (even outside the window), so
+        // it listens at the window, not on the element.
+        let ed = self.editor.clone();
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                ed.update(cx, |ed, cx| ed.drag_move(e, window, cx));
+            }
+        });
+        let ed = self.editor.clone();
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
+            if phase == DispatchPhase::Capture {
+                ed.update(cx, |ed, _| ed.selecting = false);
+            }
+        });
         let look = &frame.look;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for l in &frame.lines {
@@ -144,15 +161,11 @@ impl Element for LiveElement {
                 for r in &l.selection {
                     window.paint_quad(fill(*r, look.selection));
                 }
-                let origin = point(frame.x0, l.top + c.pad_top);
-                c.wrapped
-                    .paint_background(origin, c.line_height, TextAlign::Left, None, window, cx)
-                    .ok();
-                c.wrapped
-                    .paint(origin, c.line_height, TextAlign::Left, None, window, cx)
-                    .ok();
+                c.paint(point(frame.x0, l.top + c.pad_top), window, cx);
             }
-            if focus.is_focused(window)
+            if blink_on
+                && focus.is_focused(window)
+                && window.is_window_active()
                 && let Some(caret) = frame.caret
             {
                 window.paint_quad(fill(caret, look.caret));
@@ -166,6 +179,7 @@ impl Element for LiveElement {
         self.editor.update(cx, |ed, _| {
             ed.snapshot = Some(Snapshot {
                 x0: frame.x0,
+                bounds,
                 lines,
             });
         });
@@ -173,8 +187,7 @@ impl Element for LiveElement {
 }
 
 /// Selection rectangles inside one shaped line: source range `sel` of the
-/// line starting at `line_start`, `extend` when the selection also covers the
-/// line break.
+/// line, `extend` when the selection also covers the line break.
 fn selection_rects(
     c: &Cached,
     sel: Range<usize>,
@@ -184,16 +197,8 @@ fn selection_rects(
     extend: bool,
 ) -> Vec<Bounds<Pixels>> {
     let lh = c.line_height;
-    let (d0, d1) = (
-        c.display.src_to_disp(sel.start),
-        c.display.src_to_disp(sel.end),
-    );
-    let (Some(p0), Some(p1)) = (
-        c.wrapped.position_for_index(d0, lh),
-        c.wrapped.position_for_index(d1, lh),
-    ) else {
-        return Vec::new();
-    };
+    let p0 = c.pos_for(c.display.src_to_disp(sel.start));
+    let p1 = c.pos_for(c.display.src_to_disp(sel.end));
     let mut out = Vec::new();
     let (r0, r1) = ((p0.y / lh) as usize, (p1.y / lh) as usize);
     for row in r0..=r1 {
@@ -213,77 +218,139 @@ fn selection_rects(
 }
 
 impl LiveEditor {
+    /// The caret blinks while the editor has focus; any input makes it solid.
+    fn start_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blink_task.is_some() {
+            return;
+        }
+        self.blink_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK).await;
+                let alive = this.update_in(cx, |ed, window, cx| {
+                    let focused = ed.focus.is_focused(window) && window.is_window_active();
+                    if focused {
+                        // Solid for a full period after input, then blink.
+                        ed.idle_ticks = ed.idle_ticks.saturating_add(1);
+                        if ed.idle_ticks >= 2 {
+                            ed.blink_on = !ed.blink_on;
+                            cx.notify();
+                        }
+                    } else if !ed.blink_on {
+                        ed.blink_on = true;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// While dragging a selection past the top or bottom edge, scroll and
+    /// extend it, a step per frame.
+    fn autoscroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        let (Some(p), Some(snap)) = (self.last_mouse, self.snapshot.as_ref()) else {
+            return;
+        };
+        let b = snap.bounds;
+        let over = if p.y < b.top() {
+            b.top() - p.y
+        } else if p.y > b.bottom() {
+            p.y - b.bottom()
+        } else {
+            return;
+        };
+        let step = (over * 0.25).clamp(px(2.0), px(40.0));
+        let edge = if p.y < b.top() {
+            self.scroll -= step;
+            b.top() + px(PAD_TOP)
+        } else {
+            self.scroll += step;
+            b.bottom() - px(2.0)
+        };
+        if let Some(at) = self.hit(point(p.x, edge)) {
+            self.drag_to(at, window, cx);
+        }
+        self.scroll_to_caret = false;
+        window.request_animation_frame();
+    }
+
     fn estimate(&self, i: usize, look: &Look, width: Pixels) -> Pixels {
         layout::estimate_height(self.infos[i].range.len(), look, width)
     }
 
+    fn tops(&self, look: &Look, width: Pixels) -> Vec<Pixels> {
+        let mut t = Vec::with_capacity(self.infos.len() + 1);
+        let mut y = px(0.0);
+        for (i, s) in self.slots.iter().enumerate() {
+            t.push(y);
+            y += s.height.unwrap_or_else(|| self.estimate(i, look, width));
+        }
+        t.push(y);
+        t
+    }
+
     /// Lay out the frame: scroll, shape what is visible, place caret and
     /// selection.
-    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Frame {
+    pub(super) fn prepare(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Frame {
         let look = Look::from_theme(cx.theme());
         let width = (bounds.size.width - px(PAD_X * 2.0)).clamp(px(120.0), px(MAX_WIDTH));
         self.width = width;
+        self.viewport = bounds.size.height - px(PAD_TOP);
         let x0 = bounds.left() + px(PAD_X);
         let n = self.infos.len();
-        let sel = self.buf.selection();
-        let active = markdown::active_lines(&self.infos, sel.range());
-        let keys: Vec<u64> = (0..n)
-            .map(|i| {
-                layout::key(
-                    self.buf.text(),
-                    &self.infos[i],
-                    active[i],
-                    width,
-                    &look,
-                    self.marked.as_ref(),
-                )
-            })
-            .collect();
-        let viewport = bounds.size.height - px(PAD_TOP);
+        let viewport = self.viewport;
+        self.start_blink(window, cx);
+        self.autoscroll(window, cx);
 
-        let tops = |ed: &Self| -> Vec<Pixels> {
-            let mut t = Vec::with_capacity(n + 1);
-            let mut y = px(0.0);
-            for (i, key) in keys.iter().enumerate() {
-                t.push(y);
-                y += ed
-                    .cache
-                    .get(key)
-                    .map_or_else(|| ed.estimate(i, &look, width), |c| c.height);
+        // What changed since the last frame.
+        if self.slots.len() != n || self.laid != (width, look.key) {
+            self.reset_slots();
+            self.laid = (width, look.key);
+        }
+        let sel = self.buf.selection();
+        let active = markdown::active_range(&self.infos, sel.range());
+        if active != self.active {
+            let (a, b) = (self.active.clone(), active.clone());
+            for i in a.chain(b) {
+                if !(self.active.contains(&i) && active.contains(&i))
+                    && let Some(s) = self.slots.get_mut(i)
+                {
+                    *s = Slot::default();
+                }
             }
-            t.push(y);
-            t
-        };
-        let shape = |ed: &mut Self, i: usize, window: &mut Window| -> Rc<Cached> {
-            if let Some(c) = ed.cache.get(&keys[i]) {
-                return c.clone();
+            self.active = active;
+            self.unmeasured = true;
+        }
+        let marked_line = self
+            .marked
+            .as_ref()
+            .map(|m| markdown::line_at(&self.infos, m.start));
+        if marked_line != self.prev_marked_line {
+            for i in [marked_line, self.prev_marked_line].into_iter().flatten() {
+                if let Some(s) = self.slots.get_mut(i) {
+                    *s = Slot::default();
+                }
             }
-            let c = Rc::new(layout::shape(
-                window,
-                &look,
-                ed.buf.text(),
-                &ed.infos[i],
-                active[i],
-                width,
-                ed.marked.as_ref(),
-            ));
-            if ed.cache.len() > 4000 {
-                ed.cache.clear();
-            }
-            ed.cache.insert(keys[i], c.clone());
-            c
-        };
+            self.prev_marked_line = marked_line;
+        }
 
         // Keep the caret in view.
         if self.scroll_to_caret {
             let li = markdown::line_at(&self.infos, sel.head);
-            let c = shape(self, li, window);
-            let t = tops(self);
+            let c = self.shaped(li, true, &look, width, window);
+            let t = self.tops(&look, width);
             let local = sel.head - self.infos[li].range.start;
-            let y = c
-                .wrapped
-                .position_for_index(c.display.src_to_disp(local), c.line_height)
-                .map_or(px(0.0), |p| p.y);
+            let y = c.pos_for(c.display.src_to_disp(local)).y;
             let caret_top = t[li] + c.pad_top + y;
             let caret_bottom = caret_top + c.line_height;
             let margin = px(24.0);
@@ -294,8 +361,7 @@ impl LiveEditor {
             }
             // Heights above the caret may still be estimates: keep following
             // until they are measured.
-            let settled = (0..li).all(|i| self.cache.contains_key(&keys[i]));
-            if settled {
+            if self.slots[..li].iter().all(|s| s.height.is_some()) {
                 self.scroll_to_caret = false;
             } else {
                 window.request_animation_frame();
@@ -307,7 +373,7 @@ impl LiveEditor {
         let (mut t, mut first, mut last);
         let mut rounds = 0;
         loop {
-            t = tops(self);
+            t = self.tops(&look, width);
             let max_scroll = (t[n] + px(PAD_BOTTOM) - viewport).max(px(0.0));
             self.scroll = self.scroll.clamp(px(0.0), max_scroll);
             first = t[1..].partition_point(|b| *b <= self.scroll).min(n - 1);
@@ -316,37 +382,52 @@ impl LiveEditor {
                 last += 1;
             }
             let missing: Vec<usize> = (first..=last)
-                .filter(|i| !self.cache.contains_key(&keys[*i]))
+                .filter(|i| self.slots[*i].shaped.is_none())
                 .collect();
             rounds += 1;
             if missing.is_empty() || rounds > 6 {
                 break;
             }
             for i in missing {
-                shape(self, i, window);
+                let a = self.active.contains(&i);
+                self.shaped(i, a, &look, width, window);
             }
         }
+        // Lines that left the screen keep their height, not their layout.
+        for i in self.visible.clone() {
+            if !(first..=last).contains(&i)
+                && let Some(s) = self.slots.get_mut(i)
+            {
+                s.shaped = None;
+            }
+        }
+        self.visible = first..last + 1;
 
         // Measure the rest within a budget so heights become exact.
-        let started = Instant::now();
-        let mut left = false;
-        'measure: for d in 1..n {
-            for i in [first.checked_sub(d), (last + d < n).then_some(last + d)]
-                .into_iter()
-                .flatten()
-            {
-                if self.cache.contains_key(&keys[i]) {
-                    continue;
+        if self.unmeasured {
+            let started = Instant::now();
+            let mut left = false;
+            'measure: for d in 1..n {
+                for i in [first.checked_sub(d), (last + d < n).then_some(last + d)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if self.slots[i].height.is_some() {
+                        continue;
+                    }
+                    if started.elapsed().as_millis() >= MEASURE_BUDGET_MS {
+                        left = true;
+                        break 'measure;
+                    }
+                    let a = self.active.contains(&i);
+                    self.shaped(i, a, &look, width, window);
+                    self.slots[i].shaped = None;
                 }
-                if started.elapsed().as_millis() >= MEASURE_BUDGET_MS {
-                    left = true;
-                    break 'measure;
-                }
-                shape(self, i, window);
             }
-        }
-        if left {
-            window.request_animation_frame();
+            self.unmeasured = left;
+            if left {
+                window.request_animation_frame();
+            }
         }
 
         // Place the visible lines.
@@ -354,7 +435,7 @@ impl LiveEditor {
         let mut lines = Vec::new();
         let mut caret = None;
         for i in first..=last {
-            let Some(c) = self.cache.get(&keys[i]).cloned() else {
+            let Some(c) = self.slots[i].shaped.clone() else {
                 continue;
             };
             let info = &self.infos[i];
@@ -364,19 +445,18 @@ impl LiveEditor {
                 let r = sel.range();
                 let (a, b) = (r.start.max(info.range.start), r.end.min(info.range.end));
                 let covers_break = r.end > info.range.end && r.start <= info.range.end;
-                if a < b || (covers_break && r.start <= info.range.end) {
+                if a < b || covers_break {
                     let ls = info.range.start;
                     let (a, b) = (a.min(b) - ls, b - ls);
                     selection = selection_rects(&c, a..b, x0, top, width, covers_break);
                 }
             } else if (info.range.start..=info.range.end).contains(&sel.head) {
                 let d = c.display.src_to_disp(sel.head - info.range.start);
-                if let Some(p) = c.wrapped.position_for_index(d, c.line_height) {
-                    caret = Some(Bounds::new(
-                        point(x0 + p.x, top + c.pad_top + p.y),
-                        size(px(1.5), c.line_height),
-                    ));
-                }
+                let p = c.pos_for(d);
+                caret = Some(Bounds::new(
+                    point(x0 + p.x, top + c.pad_top + p.y),
+                    size(px(1.5), c.line_height),
+                ));
             }
             lines.push(VisLine {
                 idx: i,

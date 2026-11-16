@@ -307,6 +307,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Cmd+click on a link in the live editor: a wikilink opens that note, a
+    /// web address opens in the browser.
+    pub(super) fn open_live_link(
+        &mut self,
+        target: &glyphdex_live::markdown::LinkTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use glyphdex_live::markdown::LinkTarget;
+        let url = match target {
+            LinkTarget::Wiki(t) => format!("{}{}", links::SCHEME, links::encode(t)),
+            LinkTarget::Url(u) => u.clone(),
+        };
+        self.follow_link(&url, window, cx);
+    }
+
     /// The editor changed the text: into the session, like the Source editor.
     pub(super) fn on_live_editor_changed(&mut self, cx: &mut Context<Self>) {
         let text = self.live_editor.read(cx).text().to_string();
