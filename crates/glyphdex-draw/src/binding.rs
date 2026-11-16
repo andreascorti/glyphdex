@@ -372,6 +372,7 @@ pub fn reroute_arrow(scene: &mut Scene, arrow_id: &str, changed_id: &str) -> boo
     }
     if touched && let Some(a) = scene.get_mut(arrow_id) {
         set_global_points(a, &pts);
+        crate::label::reposition_label(scene, arrow_id);
     }
     touched
 }

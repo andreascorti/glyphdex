@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 pub type Extra = Map<String, Value>;
 
 /// A whole `.excalidraw` document.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Drawing {
     #[serde(default)]
     pub elements: Vec<Element>,
@@ -19,7 +19,7 @@ pub struct Drawing {
 }
 
 /// Arrow-to-shape binding (`startBinding` / `endBinding`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
     pub element_id: String,
@@ -32,7 +32,7 @@ pub struct Binding {
 }
 
 /// Entry of `boundElements` (arrows and text attached to a shape).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BoundElement {
     pub id: String,
     #[serde(rename = "type")]
@@ -40,7 +40,7 @@ pub struct BoundElement {
 }
 
 /// One drawing element. `kind` stays a string so unknown types round trip.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Element {
     pub id: String,
