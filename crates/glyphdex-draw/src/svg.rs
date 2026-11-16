@@ -21,10 +21,12 @@ fn esc(s: &str) -> String {
 fn bounds(scene: &Scene) -> [f64; 4] {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for e in scene.live() {
-        let mut pts = vec![[e.x, e.y], [e.x + e.width, e.y + e.height]];
-        if let Some(p) = &e.points {
-            pts.extend(p.iter().map(|p| [e.x + p[0], e.y + p[1]]));
-        }
+        // A line or arrow is exactly its points (relative to x, y, possibly
+        // negative); its width/height box is not anchored at x, y.
+        let pts: Vec<[f64; 2]> = match &e.points {
+            Some(p) if !p.is_empty() => p.iter().map(|p| [e.x + p[0], e.y + p[1]]).collect(),
+            _ => vec![[e.x, e.y], [e.x + e.width, e.y + e.height]],
+        };
         for p in pts {
             x0 = x0.min(p[0]);
             y0 = y0.min(p[1]);
@@ -326,6 +328,18 @@ mod tests {
 
     fn text(ff: &str) -> String {
         format!(r#"{{"id":"t","type":"text","x":0,"y":0,"width":5,"height":5,"text":"hi"{ff}}}"#)
+    }
+
+    #[test]
+    fn upward_arrows_do_not_inflate_the_bounds() {
+        // An arrow at (100,100) going up to (100,0), with a box-style
+        // width/height that would wrongly reach y=200.
+        let d = schema::parse(
+            r#"{"elements":[{"id":"a","type":"arrow","x":100,"y":100,"width":0,"height":100,"points":[[0,0],[0,-100]]}]}"#,
+        )
+        .unwrap();
+        let b = bounds(&Scene::new(d));
+        assert_eq!(b, [100.0 - PAD, 0.0 - PAD, 100.0 + PAD, 100.0 + PAD]);
     }
 
     #[test]
