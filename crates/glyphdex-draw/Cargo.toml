@@ -1,0 +1,12 @@
+[package]
+name = "glyphdex-draw"
+description = "glyphdex diagram engine: scene model, Excalidraw schema IO, connector binding geometry, SVG export (no UI dependency)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.154"
+lz-str = "=0.2.1"
