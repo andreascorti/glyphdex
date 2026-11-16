@@ -12,3 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit.workspace = true
+glyphdex-core = { path = "../glyphdex-core" }
+glyphdex-draw = { path = "../glyphdex-draw" }
+serde_json = "1"
+markdown = "1"

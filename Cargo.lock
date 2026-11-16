@@ -1993,7 +1993,11 @@ dependencies = [
 name = "glyphdex-app"
 version = "0.0.1"
 dependencies = [
+ "glyphdex-core",
+ "glyphdex-draw",
  "gpui-kit",
+ "markdown",
+ "serde_json",
 ]
 
 [[package]]
