@@ -1,0 +1,24 @@
+[package]
+name = "glyphdex-menubar"
+description = "glyphdex menu bar helper: today / overdue task counts (macOS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "glyphdex-menubar"
+path = "src/main.rs"
+
+[dependencies]
+glyphdex-core = { path = "../glyphdex-core" }
+chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+block2 = "=0.6.2"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSData", "NSDictionary", "NSNotification", "NSOperation", "NSRunLoop", "NSTimer", "NSGeometry", "NSAttributedString", "NSRange", "NSObject", "NSThread", "block2"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSAttributedString", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSImage", "NSEvent", "NSWorkspace", "NSRunningApplication", "NSResponder", "NSColor", "NSFont", "NSText", "NSCell", "NSView", "NSImageCell", "NSApplication", "NSGraphics", "NSMenu", "block2", "objc2-core-foundation"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
