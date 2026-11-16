@@ -1,0 +1,474 @@
+//! What one line shows, and the mapping between source offsets and display
+//! offsets. Caret, selection, hit testing and vertical moves all go through
+//! here; this is the code that must never make the caret jump.
+//!
+//! An active line (the caret or selection touches it) is shown raw: display
+//! equals source. An inactive line skips its hidden ranges and shows glyphs
+//! in place of replaced ranges.
+//!
+//! Caret stops: every char boundary of the source line EXCEPT the inside of a
+//! hidden or replaced range, so the caret is only ever at the edges of
+//! hidden syntax. Several stops can share one display offset (before and
+//! after a hidden marker); [`DisplayLine::disp_to_src`] picks one:
+//! - at the start or the end of the line: the innermost-outward stop (after
+//!   leading markers such as `# `, after trailing ones such as `**`), so
+//!   typing there extends the line, not its decoration;
+//! - elsewhere: the first stop, before the marker.
+
+use std::ops::Range;
+
+use crate::markdown::{LineKind, LineSpec, Style, style_at};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PieceKind {
+    Copy,
+    Hidden,
+    Glyph,
+}
+
+#[derive(Debug, Clone)]
+struct Piece {
+    src: Range<usize>,
+    disp: Range<usize>,
+    kind: PieceKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct DisplayLine {
+    /// What is shaped and painted.
+    pub text: String,
+    /// Styles over `text`, covering all of it, in order.
+    pub segments: Vec<(Range<usize>, Style)>,
+    pieces: Vec<Piece>,
+    src: Range<usize>,
+}
+
+fn push_segment(out: &mut Vec<(Range<usize>, Style)>, r: Range<usize>, s: Style) {
+    if r.is_empty() {
+        return;
+    }
+    match out.last_mut() {
+        Some((lr, ls)) if *ls == s && lr.end == r.start => lr.end = r.end,
+        _ => out.push((r, s)),
+    }
+}
+
+/// Build the display of the line `spec` of `text`.
+pub fn build(text: &str, spec: &LineSpec, active: bool) -> DisplayLine {
+    let src = spec.range.clone();
+    // Replaced ranges, in source order.
+    #[derive(Clone)]
+    enum Ev<'a> {
+        Hide,
+        Glyph(&'a str),
+    }
+    let mut events: Vec<(Range<usize>, Ev)> = Vec::new();
+    if !active {
+        events.extend(spec.hidden.iter().map(|h| (h.clone(), Ev::Hide)));
+        events.extend(
+            spec.glyphs
+                .iter()
+                .map(|g| (g.range.clone(), Ev::Glyph(g.text.as_str()))),
+        );
+        if let LineKind::Canvas { .. } = spec.kind {
+            events.clear();
+        }
+    }
+    events.sort_by_key(|(r, _)| r.start);
+    let canvas_label = match &spec.kind {
+        LineKind::Canvas { id } if !active => Some(format!("▣ Drawing: {id}")),
+        _ => None,
+    };
+
+    let mut d = DisplayLine {
+        text: String::new(),
+        segments: Vec::new(),
+        pieces: Vec::new(),
+        src: src.clone(),
+    };
+    let marker = |at: usize| {
+        active
+            && (spec.hidden.iter().any(|h| h.contains(&at))
+                || spec.glyphs.iter().any(|g| g.range.contains(&at)))
+    };
+    let copy = |d: &mut DisplayLine, r: Range<usize>| {
+        if r.is_empty() {
+            return;
+        }
+        let start = d.text.len();
+        d.text.push_str(&text[r.clone()]);
+        d.pieces.push(Piece {
+            src: r.clone(),
+            disp: start..d.text.len(),
+            kind: PieceKind::Copy,
+        });
+        // Split at every span edge inside the piece.
+        let mut cuts: Vec<usize> = vec![r.start, r.end];
+        for s in &spec.spans {
+            cuts.extend([s.range.start, s.range.end]);
+        }
+        if active {
+            for h in spec
+                .hidden
+                .iter()
+                .chain(spec.glyphs.iter().map(|g| &g.range))
+            {
+                cuts.extend([h.start, h.end]);
+            }
+        }
+        cuts.retain(|c| r.start <= *c && *c <= r.end);
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let mut st = style_at(spec, w[0]);
+            st.marker = marker(w[0]);
+            push_segment(
+                &mut d.segments,
+                start + w[0] - r.start..start + w[1] - r.start,
+                st,
+            );
+        }
+    };
+    if let Some(label) = canvas_label {
+        d.text = label;
+        d.pieces.push(Piece {
+            src: src.clone(),
+            disp: 0..d.text.len(),
+            kind: PieceKind::Glyph,
+        });
+        push_segment(&mut d.segments, 0..d.text.len(), Style::default());
+        return d;
+    }
+    let mut at = src.start;
+    for (r, ev) in events {
+        copy(&mut d, at..r.start);
+        let pos = d.text.len();
+        match ev {
+            Ev::Hide => d.pieces.push(Piece {
+                src: r.clone(),
+                disp: pos..pos,
+                kind: PieceKind::Hidden,
+            }),
+            Ev::Glyph(g) => {
+                d.text.push_str(g);
+                d.pieces.push(Piece {
+                    src: r.clone(),
+                    disp: pos..d.text.len(),
+                    kind: PieceKind::Glyph,
+                });
+                push_segment(&mut d.segments, pos..d.text.len(), style_at(spec, r.start));
+            }
+        }
+        at = r.end;
+    }
+    copy(&mut d, at..src.end);
+    d
+}
+
+impl DisplayLine {
+    /// The source range this line covers.
+    pub fn source(&self) -> Range<usize> {
+        self.src.clone()
+    }
+
+    /// Display offset of source offset `off` (clamped to the line). Inside a
+    /// hidden or replaced range it collapses to the range's display start.
+    pub fn src_to_disp(&self, off: usize) -> usize {
+        let off = off.clamp(self.src.start, self.src.end);
+        for p in &self.pieces {
+            if p.src.start <= off && off <= p.src.end {
+                return match p.kind {
+                    PieceKind::Copy => p.disp.start + off - p.src.start,
+                    PieceKind::Hidden => p.disp.start,
+                    PieceKind::Glyph if off == p.src.end => p.disp.end,
+                    PieceKind::Glyph => p.disp.start,
+                };
+            }
+        }
+        0
+    }
+
+    /// The display range of the glyph strictly containing `d`.
+    fn glyph_containing(&self, d: usize) -> Option<Range<usize>> {
+        self.pieces
+            .iter()
+            .find(|p| p.kind == PieceKind::Glyph && p.disp.start < d && d < p.disp.end)
+            .map(|p| p.disp.clone())
+    }
+
+    /// Valid caret stops, as source offsets (see the module docs).
+    pub fn stops(&self, text: &str) -> Vec<usize> {
+        let line = &text[self.src.clone()];
+        let inside = |at: usize| {
+            self.pieces
+                .iter()
+                .any(|p| p.kind != PieceKind::Copy && p.src.start < at && at < p.src.end)
+        };
+        line.char_indices()
+            .map(|(i, _)| self.src.start + i)
+            .chain([self.src.end])
+            .filter(|at| !inside(*at))
+            .collect()
+    }
+
+    /// The source offset for display offset `d` (a click, or a vertical move
+    /// landing on this line); always a caret stop.
+    pub fn disp_to_src(&self, text: &str, d: usize) -> usize {
+        let mut d = d.min(self.text.len());
+        while !self.text.is_char_boundary(d) {
+            d -= 1;
+        }
+        // A glyph is atomic: inside it, snap to the nearer edge.
+        if let Some(g) = self.glyph_containing(d) {
+            d = if d - g.start < g.end - d {
+                g.start
+            } else {
+                g.end
+            };
+        }
+        let mut hits = self
+            .stops(text)
+            .into_iter()
+            .filter(|s| self.src_to_disp(*s) == d);
+        let first = hits.next();
+        let last = hits.next_back().or(first);
+        let outward = d == 0 || d == self.text.len();
+        match (first, last) {
+            (Some(f), Some(l)) => {
+                if outward {
+                    l
+                } else {
+                    f
+                }
+            }
+            _ => self.src.end,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::{analyze, scan, spec};
+
+    fn line(text: &str, i: usize, active: bool) -> (DisplayLine, LineSpec) {
+        let specs = analyze(text);
+        (build(text, &specs[i], active), specs[i].clone())
+    }
+
+    #[test]
+    fn inactive_line_skips_hidden_and_replaces_glyphs() {
+        let (d, _) = line("# Title", 0, false);
+        assert_eq!(d.text, "Title");
+        let (d, _) = line("- [x] **done** now", 0, false);
+        assert_eq!(d.text, "☑ done now");
+        let (d, _) = line("- item", 0, false);
+        assert_eq!(d.text, "• item");
+        let (d, _) = line("{canvas: arch}", 0, false);
+        assert_eq!(d.text, "▣ Drawing: arch");
+        let (d, _) = line("---x\n***", 1, false);
+        assert_eq!(d.text, "");
+    }
+
+    #[test]
+    fn active_line_is_the_raw_source() {
+        let t = "## **a** [[b|c]]";
+        let (d, s) = line(t, 0, true);
+        assert_eq!(d.text, t);
+        for i in 0..=t.len() {
+            assert_eq!(d.src_to_disp(i), i);
+        }
+        assert!(d.segments.iter().any(|(_, st)| st.marker));
+        assert!(d.segments.iter().any(|(_, st)| st.bold && !st.marker));
+        assert_eq!(d.segments.last().unwrap().0.end, t.len());
+        assert!(!s.hidden.is_empty());
+    }
+
+    #[test]
+    fn segments_cover_the_display_text() {
+        for t in [
+            "a **b _c_** d",
+            "- [ ] x ==y== #t",
+            "[l](http://u) z",
+            "plain",
+        ] {
+            for active in [false, true] {
+                let (d, _) = line(t, 0, active);
+                let mut at = 0;
+                for (r, _) in &d.segments {
+                    assert_eq!(r.start, at, "{t}");
+                    at = r.end;
+                }
+                assert_eq!(at, d.text.len(), "{t}");
+            }
+        }
+    }
+
+    #[test]
+    fn leading_markers_are_skipped_trailing_are_not() {
+        // `# T`: a click before T lands after `# `.
+        let t = "# T";
+        let (d, _) = line(t, 0, false);
+        assert_eq!(d.disp_to_src(t, 0), 2);
+        assert_eq!(d.disp_to_src(t, 1), 3);
+        // `a **b** c`
+        let t = "a **b** c";
+        let (d, _) = line(t, 0, false);
+        assert_eq!(d.text, "a b c");
+        assert_eq!(d.disp_to_src(t, 0), 0);
+        assert_eq!(d.disp_to_src(t, 2), 2, "before the opening marker");
+        assert_eq!(d.disp_to_src(t, 3), 5, "before the closing marker");
+        assert_eq!(d.disp_to_src(t, 5), 9);
+        // `**b**` alone: start is inside the bold, end is after it.
+        let t = "**b**";
+        let (d, _) = line(t, 0, false);
+        assert_eq!(d.disp_to_src(t, 0), 2);
+        assert_eq!(d.disp_to_src(t, 1), 5);
+    }
+
+    #[test]
+    fn caret_is_never_inside_hidden_syntax() {
+        let t = "x **bold** [a](http://u.v) [[W|al]] - [ ] t";
+        let (d, s) = line(t, 0, false);
+        for st in d.stops(t) {
+            assert!(
+                !s.hidden.iter().any(|h| h.start < st && st < h.end),
+                "{st} inside hidden"
+            );
+        }
+        for disp in 0..=d.text.len() {
+            if d.text.is_char_boundary(disp) {
+                let src = d.disp_to_src(t, disp);
+                assert!(d.stops(t).contains(&src));
+            }
+        }
+    }
+
+    /// Tiny deterministic generator: no dependency, reproducible.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    fn random_line(r: &mut Rng) -> String {
+        const ATOMS: &[&str] = &[
+            "a",
+            "b",
+            " ",
+            " ",
+            "é",
+            "👍",
+            "**",
+            "*",
+            "_",
+            "`",
+            "~~",
+            "[",
+            "]",
+            "(",
+            ")",
+            "[[",
+            "]]",
+            "|",
+            "#",
+            "# ",
+            "- ",
+            "- [ ] ",
+            "- [x] ",
+            "> ",
+            "1. ",
+            "==",
+            "http://x.y",
+            "<",
+            ">",
+            "{canvas: id}",
+            "---",
+            "\t",
+        ];
+        let n = 1 + (r.next() % 10) as usize;
+        (0..n)
+            .map(|_| ATOMS[(r.next() % ATOMS.len() as u64) as usize])
+            .collect()
+    }
+
+    #[test]
+    fn mapping_properties_hold_on_random_lines() {
+        let mut rng = Rng(0x9E3779B97F4A7C15);
+        for _ in 0..4000 {
+            let t = random_line(&mut rng);
+            let infos = scan(&t);
+            let sp = spec(&t, &infos[0]);
+            for active in [false, true] {
+                let d = build(&t, &sp, active);
+                let stops = d.stops(&t);
+                assert!(!stops.is_empty(), "{t:?}");
+                // display -> source -> display is the identity.
+                for disp in 0..=d.text.len() {
+                    if !d.text.is_char_boundary(disp) || d.glyph_containing(disp).is_some() {
+                        continue;
+                    }
+                    let s = d.disp_to_src(&t, disp);
+                    assert!(
+                        t.is_char_boundary(s) && d.source().contains(&s) || s == d.source().end
+                    );
+                    assert!(
+                        stops.contains(&s),
+                        "{t:?} active={active} disp={disp} -> {s}"
+                    );
+                    assert_eq!(d.src_to_disp(s), disp, "{t:?} active={active}");
+                }
+                // source stops map monotonically and stably.
+                let mut last = 0;
+                for &s in &stops {
+                    let disp = d.src_to_disp(s);
+                    assert!(disp >= last, "{t:?} not monotonic");
+                    last = disp;
+                    assert!(d.text.is_char_boundary(disp), "{t:?}");
+                    let s2 = d.disp_to_src(&t, disp);
+                    assert_eq!(d.src_to_disp(s2), disp, "{t:?}");
+                }
+                if active {
+                    assert_eq!(d.text, t, "active is raw");
+                    assert_eq!(stops.len(), t.chars().count() + 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn caret_does_not_jump_when_a_line_turns_raw() {
+        // Gate 3: a caret placed by a click on the rendered line sits before
+        // the same character once the line shows its source.
+        let doc =
+            "# Head **b**\n\n- [ ] task *it* and [[W|x]] end\n> quote ==hi==\nplain `c` text\n";
+        let infos = scan(doc);
+        for (i, info) in infos.iter().enumerate() {
+            let sp = spec(doc, info);
+            let inactive = build(doc, &sp, false);
+            let active = build(doc, &sp, true);
+            for disp in 0..=inactive.text.len() {
+                if !inactive.text.is_char_boundary(disp) {
+                    continue;
+                }
+                let src = inactive.disp_to_src(doc, disp);
+                // Activating the line: display == source, so the caret is at
+                // `src - line start`, before the source char `src`.
+                assert_eq!(active.src_to_disp(src), src - info.range.start);
+                // And the character after the caret is unchanged when the
+                // source char there is not itself syntax.
+                let shown_next = inactive.text[disp..].chars().next();
+                let src_next = doc[src..info.range.end].chars().next();
+                let hidden_here = sp.hidden.iter().any(|h| h.start == src)
+                    || sp.glyphs.iter().any(|g| g.range.start == src);
+                if !hidden_here {
+                    assert_eq!(shown_next, src_next, "line {i} disp {disp}");
+                }
+            }
+        }
+    }
+}

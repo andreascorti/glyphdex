@@ -2318,6 +2318,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "glyphdex-live"
+version = "0.0.1"
+dependencies = [
+ "pulldown-cmark",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "glyphdex-mcp"
 version = "0.0.1"
 dependencies = [

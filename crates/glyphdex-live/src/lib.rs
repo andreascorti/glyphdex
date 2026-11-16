@@ -1,0 +1,13 @@
+//! The pure core of the live preview editor (ADR 0009): no UI types, so the
+//! caret-jumping class of bugs is caught by unit tests, not by eye.
+//!
+//! - [`buffer`]: the text, the selection and undo/redo with grouping.
+//! - [`markdown`]: per line, what the line is and which source ranges are
+//!   styled, hidden or replaced when the caret is elsewhere.
+//! - [`display_map`]: the mapping between source offsets and what is shown.
+//! - [`motions`]: character, word and line movement over the source.
+
+pub mod buffer;
+pub mod display_map;
+pub mod markdown;
+pub mod motions;
