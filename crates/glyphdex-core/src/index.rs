@@ -145,6 +145,8 @@ pub struct TaskRow {
     pub done: Option<NaiveDate>,
     /// 0 highest .. 5 lowest, 3 = none (see [`Priority::rank`]).
     pub priority: i64,
+    /// Not done and not cancelled.
+    pub open: bool,
 }
 
 /// The five Home dashboard buckets. Buckets are independent queries and can
@@ -385,7 +387,8 @@ impl Index {
 
     fn task_rows(&self, cond: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<TaskRow>> {
         let sql = format!(
-            "SELECT n.path, t.line, t.symbol, t.description, t.due, t.scheduled, t.done, t.priority
+            "SELECT n.path, t.line, t.symbol, t.description, t.due, t.scheduled, t.done, t.priority,
+                    t.is_open
              FROM tasks t JOIN notes n ON n.id = t.note_id WHERE {cond}
              ORDER BY t.priority, n.path, t.line"
         );
@@ -401,9 +404,16 @@ impl Index {
                 scheduled: date(r.get(5)?),
                 done: date(r.get(6)?),
                 priority: r.get(7)?,
+                open: r.get::<_, i64>(8)? != 0,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Every task in the vault (open, done and cancelled), sorted by priority,
+    /// file and line. The app classifies them itself for its Home view.
+    pub fn tasks(&self) -> Result<Vec<TaskRow>> {
+        self.task_rows("1 = 1", &[])
     }
 
     /// The Home dashboard buckets relative to an injected `now`. "This week"
