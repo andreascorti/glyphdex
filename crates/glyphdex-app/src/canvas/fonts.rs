@@ -1,4 +1,4 @@
-//! The drawing font: Kalam (SIL OFL 1.1, licence next to the font file),
+//! The drawing font: Fondamento (SIL OFL 1.1, licence next to the font file),
 //! bundled so drawings look the same on every machine.
 //!
 //! Call [`init`] once at app start, before the first canvas paints.
@@ -16,9 +16,9 @@ use std::{
 use gpui_kit::{App, SharedString};
 
 /// The one place to change to swap the drawing font (also the file below).
-pub const DRAWING_FAMILY: &str = "Kalam";
+pub const DRAWING_FAMILY: &str = "Fondamento";
 
-static DRAWING_FONT: &[u8] = include_bytes!("../../assets/fonts/kalam/Kalam-Regular.ttf");
+static DRAWING_FONT: &[u8] = include_bytes!("../../assets/fonts/fondamento/Fondamento-Regular.ttf");
 
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 
@@ -46,14 +46,14 @@ pub fn family_for(font_family: Option<i64>) -> SharedString {
     }
 }
 
-/// shortcut: average advance of Kalam is about 0.46 em (measured over
+/// shortcut: average advance of Fondamento is about 0.47 em (measured over
 /// mixed-case words from its hmtx table), not shaped text. Upgrade by
 /// measuring with the text system when `TextMeasure` can carry state.
 pub fn measure(text: &str, font_size: f64) -> (f64, f64) {
     let lines: Vec<&str> = text.split('\n').collect();
     let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
     (
-        cols as f64 * font_size * 0.46,
+        cols as f64 * font_size * 0.47,
         lines.len() as f64 * font_size * glyphdex_draw::edit::new::LINE_HEIGHT,
     )
 }
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn the_bundled_font_is_a_truetype_file_with_its_licence() {
         assert_eq!(&DRAWING_FONT[..4], &[0, 1, 0, 0]);
-        let lic = include_str!("../../assets/fonts/kalam/OFL.txt");
+        let lic = include_str!("../../assets/fonts/fondamento/OFL.txt");
         assert!(lic.contains("SIL OPEN FONT LICENSE"));
     }
 
