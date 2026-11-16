@@ -16,3 +16,11 @@ glyphdex-core = { path = "../glyphdex-core" }
 glyphdex-draw = { path = "../glyphdex-draw" }
 serde_json = "1"
 markdown = "1"
+chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
+
+[dev-dependencies]
+# gpui-kit's own `test-support` feature fails to resolve (its weak `gpui-fast?/`
+# features pull gpui-fast-web, whose exact pins conflict with gpui-pre-web).
+# The test harness (TestAppContext, `#[gpui_kit::test]`) lives in gpui itself,
+# so enable it there; feature unification exposes it through gpui_kit.
+gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
