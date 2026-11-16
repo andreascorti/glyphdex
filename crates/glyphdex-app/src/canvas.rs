@@ -138,7 +138,8 @@ pub struct PaintStats {
     pub texts: usize,
 }
 
-struct Mapper {
+/// Scene to window mapping: `window = origin + (scene - (x0, y0)) * scale`.
+pub struct Mapper {
     ox: f32,
     oy: f32,
     scale: f32,
@@ -147,13 +148,40 @@ struct Mapper {
 }
 
 impl Mapper {
-    fn pt(&self, p: [f64; 2]) -> Point<Pixels> {
+    /// Fit `ext` into `bounds`, centered (inline read-only drawings).
+    pub fn fit(ext: Extent, bounds: Bounds<Pixels>) -> Mapper {
+        let bw = f32::from(bounds.size.width);
+        let bh = f32::from(bounds.size.height);
+        let (sw, sh) = (ext.width().max(1.0) as f32, ext.height().max(1.0) as f32);
+        let scale = (bw / sw).min(bh / sh);
+        Mapper {
+            ox: f32::from(bounds.origin.x) + (bw - sw * scale) / 2.0,
+            oy: f32::from(bounds.origin.y) + (bh - sh * scale) / 2.0,
+            scale,
+            x0: ext.x0,
+            y0: ext.y0,
+        }
+    }
+
+    /// A camera: scene point `(x, y)` at the top-left of `bounds`, `zoom`
+    /// window pixels per scene unit (the canvas editor).
+    pub fn camera(bounds: Bounds<Pixels>, x: f64, y: f64, zoom: f64) -> Mapper {
+        Mapper {
+            ox: f32::from(bounds.origin.x),
+            oy: f32::from(bounds.origin.y),
+            scale: zoom as f32,
+            x0: x,
+            y0: y,
+        }
+    }
+
+    pub fn pt(&self, p: [f64; 2]) -> Point<Pixels> {
         point(
             px(self.ox + (p[0] - self.x0) as f32 * self.scale),
             px(self.oy + (p[1] - self.y0) as f32 * self.scale),
         )
     }
-    fn len(&self, v: f64) -> Pixels {
+    pub fn len(&self, v: f64) -> Pixels {
         px(v as f32 * self.scale)
     }
 }
@@ -174,18 +202,12 @@ pub fn paint_scene(
     window: &mut Window,
     cx: &mut App,
 ) -> PaintStats {
+    paint_mapped(scene, &Mapper::fit(ext, bounds), window, cx)
+}
+
+/// Paint `scene` through an explicit mapping.
+pub fn paint_mapped(scene: &Scene, m: &Mapper, window: &mut Window, cx: &mut App) -> PaintStats {
     let mut stats = PaintStats::default();
-    let bw = f32::from(bounds.size.width);
-    let bh = f32::from(bounds.size.height);
-    let (sw, sh) = (ext.width().max(1.0) as f32, ext.height().max(1.0) as f32);
-    let scale = (bw / sw).min(bh / sh);
-    let m = Mapper {
-        ox: f32::from(bounds.origin.x) + (bw - sw * scale) / 2.0,
-        oy: f32::from(bounds.origin.y) + (bh - sh * scale) / 2.0,
-        scale,
-        x0: ext.x0,
-        y0: ext.y0,
-    };
 
     for e in scene.live() {
         let opacity = (e.opacity.unwrap_or(100.0) / 100.0) as f32;
@@ -324,7 +346,7 @@ pub fn paint_scene(
                 }
             }
             "text" => {
-                paint_text(e, stroke, &m, window, cx, &mut stats);
+                paint_text(e, stroke, m, window, cx, &mut stats);
             }
             "image" => {
                 let b = Bounds::new(m.pt([e.x, e.y]), size(m.len(e.width), m.len(e.height)));
