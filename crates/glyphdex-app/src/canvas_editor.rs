@@ -73,7 +73,7 @@ pub struct CanvasEditor {
     _subscriptions: Vec<Subscription>,
 }
 
-const ACCENT: u32 = 0x2563eb;
+const ACCENT: u32 = 0x1677c9;
 
 /// Shown at the bottom-left while a single element is selected.
 const HINT: &str = "Double-click a shape or press Enter to write in it";

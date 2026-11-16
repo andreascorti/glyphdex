@@ -45,7 +45,7 @@ impl Bucket {
             Bucket::Overdue => 0xd1242f,
             Bucket::Today => 0xd97706,
             Bucket::ThisWeek => 0x2563eb,
-            Bucket::Later => 0x7c3aed,
+            Bucket::Later => 0x0e9fb3,
             Bucket::NoDate => 0x6b7280,
             Bucket::Done => 0x16a34a,
         }

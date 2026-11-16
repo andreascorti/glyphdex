@@ -1,6 +1,7 @@
 //! The Glyphdex theme: light and dark variants of gpui-component's theme,
-//! tinted with the brand palette (`assets/brand/Brand-Guidelines.md`: ink
-//! `#17152B`, violet `#8B5CF6`). Colours the file leaves out keep
+//! built on the sky blue of the logo gradient's right side (`#52B1F7`,
+//! between the brand's electric blue `#4F7CFF` and cyan `#38BDF8`), with a
+//! deeper `#1677C9` where white text sits on it (light-mode buttons, links). Colours the file leaves out keep
 //! gpui-component's defaults. The app follows the macOS appearance, live.
 
 use std::rc::Rc;
@@ -79,13 +80,14 @@ mod tests {
             assert_ne!(light, cx.theme().background, "sidebar is tinted");
             apply(ThemeMode::Dark, cx);
             assert!(cx.theme().is_dark());
-            // Brand ink #17152b as the dark sidebar.
-            let ink: gpui_kit::Hsla = gpui_kit::rgb(0x17152b).into();
-            let s = cx.theme().sidebar;
+            // Sky blue #52b1f7 as the accent, a deep blue-ink sidebar.
+            let sky: gpui_kit::Hsla = gpui_kit::rgb(0x52b1f7).into();
+            let ring = cx.theme().ring;
             assert!(
-                (s.l - ink.l).abs() < 0.01 && (s.h - ink.h).abs() < 0.01,
-                "{s:?}"
+                (ring.h - sky.h).abs() < 0.01 && (ring.l - sky.l).abs() < 0.01,
+                "{ring:?}"
             );
+            assert!(cx.theme().sidebar.l < 0.15, "dark sidebar");
             assert!(cx.theme().foreground.l > 0.8, "light text on dark");
         });
     }
