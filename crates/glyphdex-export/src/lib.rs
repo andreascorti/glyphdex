@@ -8,6 +8,7 @@
 //!
 //! No UI dependency.
 
+pub mod adf;
 pub mod diagram;
 pub mod svgmd;
 

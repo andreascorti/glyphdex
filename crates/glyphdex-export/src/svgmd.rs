@@ -48,7 +48,10 @@ impl Backend for SvgMarkdown {
                 out.warnings.push(Warning {
                     line: 1,
                     code: "canvas-unreferenced",
-                    message: format!("canvas {} has a payload but no placeholder; not exported", c.id),
+                    message: format!(
+                        "canvas {} has a payload but no placeholder; not exported",
+                        c.id
+                    ),
                 });
             }
         }
@@ -101,12 +104,19 @@ fn strip_canvases(fm: &str) -> Result<String, ExportError> {
     };
     let last = lines.len() - 1; // closing delimiter
     let is_key = |l: &str| {
-        l.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && l.contains(':')
+        l.chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && l.contains(':')
     };
     let end = (start + 1..last)
         .find(|&i| is_key(lines[i]))
         .unwrap_or(last);
-    let kept: Vec<&str> = lines[..start].iter().chain(&lines[end..]).copied().collect();
+    let kept: Vec<&str> = lines[..start]
+        .iter()
+        .chain(&lines[end..])
+        .copied()
+        .collect();
     let empty = kept.len() == 2 || kept[1..kept.len() - 1].iter().all(|l| l.trim().is_empty());
     let out = if empty { String::new() } else { kept.concat() };
     let check = Note::parse(&out);
@@ -130,7 +140,9 @@ mod tests {
 
     #[test]
     fn placeholder_becomes_image_and_prose_is_identical() {
-        let src = note("# H\r\n\r\ntext [[w]] #t\r\n\r\n{canvas: diag1}\r\nafter\r\n\r\n```mermaid\ngraph TD\n```\n");
+        let src = note(
+            "# H\r\n\r\ntext [[w]] #t\r\n\r\n{canvas: diag1}\r\nafter\r\n\r\n```mermaid\ngraph TD\n```\n",
+        );
         let out = SvgMarkdown.export(&Note::parse(&src), "My note").unwrap();
         let md = String::from_utf8(out.file("My note.md").unwrap().bytes.clone()).unwrap();
         assert_eq!(
