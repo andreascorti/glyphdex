@@ -1208,10 +1208,16 @@ impl Workspace {
             }
         }))
         .child(
+            // Input's default single-line box is 20px of line height inside a
+            // fixed field height: right for 14px text, clips a 30px title.
             Input::new(&self.title_input)
                 .appearance(false)
                 .text_3xl()
-                .font_weight(FontWeight::BOLD),
+                .font_weight(FontWeight::BOLD)
+                .line_height(relative(1.3))
+                .h(px(44.0))
+                .px_0()
+                .py_0(),
         )
         .into_any_element()
     }
