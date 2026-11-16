@@ -6,8 +6,6 @@
 //! the task list for the selected bucket grouped by note with real
 //! checkboxes, the activity heatmap, and recently edited notes.
 
-use std::sync::{Arc, LazyLock};
-
 use chrono::Local;
 use gpui_kit::component::{ActiveTheme as _, checkbox::Checkbox};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,39 +16,6 @@ use crate::{
     agenda::{self, Bucket},
     home,
 };
-
-/// Wordmark rasters (1024x280), embedded because the app has no asset loader.
-/// Decoded once, not per frame. `LIGHT` has dark lettering for light themes.
-const WORDMARK_W: f32 = 1024.0;
-const WORDMARK_H: f32 = 280.0;
-const WORDMARK_LIGHT_PNG: &[u8] = include_bytes!("../../assets/brand/glyphdex-wordmark.png");
-const WORDMARK_DARK_PNG: &[u8] = include_bytes!("../../assets/brand/glyphdex-wordmark-dark.png");
-static WORDMARK_LIGHT: LazyLock<Arc<Image>> = LazyLock::new(|| {
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        WORDMARK_LIGHT_PNG.to_vec(),
-    ))
-});
-static WORDMARK_DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        WORDMARK_DARK_PNG.to_vec(),
-    ))
-});
-
-/// The brand wordmark for the current theme, 40 px tall, aspect ratio kept.
-fn wordmark(dark: bool) -> impl IntoElement {
-    const H: f32 = 40.0;
-    let image = if dark {
-        &WORDMARK_DARK
-    } else {
-        &WORDMARK_LIGHT
-    };
-    img(Arc::clone(image))
-        .h(px(H))
-        .w(px(H * WORDMARK_W / WORDMARK_H))
-        .max_w_full()
-}
 
 /// A theme colour from a `0xRRGGBB` value with an alpha.
 fn tint(hex: u32, alpha: f32) -> Hsla {
@@ -377,7 +342,6 @@ impl Workspace {
                     .gap_6()
                     .child(
                         div()
-                            .child(div().mb_3().child(wordmark(theme.is_dark())))
                             .child(
                                 div()
                                     .text_3xl()
@@ -412,24 +376,5 @@ impl Workspace {
                             ),
                     ),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{WORDMARK_DARK_PNG, WORDMARK_H, WORDMARK_LIGHT_PNG, WORDMARK_W};
-
-    fn dims(png: &[u8]) -> (u32, u32) {
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        assert_eq!(&png[12..16], b"IHDR");
-        let be = |i: usize| u32::from_be_bytes(png[i..i + 4].try_into().unwrap());
-        (be(16), be(20))
-    }
-
-    #[test]
-    fn wordmarks_are_pngs_with_expected_size() {
-        for png in [WORDMARK_LIGHT_PNG, WORDMARK_DARK_PNG] {
-            assert_eq!(dims(png), (WORDMARK_W as u32, WORDMARK_H as u32));
-        }
     }
 }
