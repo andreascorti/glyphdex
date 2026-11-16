@@ -25,8 +25,11 @@ use crate::schema::{Drawing, Element};
 
 pub use command::{Command, EditError, Handle, ZOrder};
 pub use history::{ChangeDescription, ChangeKind, History};
-pub use new::{IdGen, TextMeasure, estimate_text_size};
+pub use new::{IdGen, MeasureFn, TextMeasure, estimate_text_size};
 pub use style::{FillStyle, Roundness, StrokeStyle, StylePatch, TextAlign};
+
+/// Id of the element a live preview adds (never saved).
+pub const PREVIEW_ID: &str = "__preview__";
 
 pub struct Editor {
     pub scene: Scene,
@@ -38,6 +41,8 @@ pub struct Editor {
     /// the same create command (one undo step).
     pub default_style: StylePatch,
     ids: IdGen,
+    /// Elements as they were before a live text preview began.
+    preview_base: Option<Vec<Element>>,
 }
 
 impl Editor {
@@ -46,9 +51,10 @@ impl Editor {
             scene: Scene::new(drawing),
             history: History::default(),
             selection: Vec::new(),
-            measure: estimate_text_size,
+            measure: std::sync::Arc::new(estimate_text_size),
             default_style: StylePatch::default(),
             ids: IdGen::new(0x9E37_79B9_7F4A_7C15),
+            preview_base: None,
         }
     }
 
@@ -122,15 +128,68 @@ impl Editor {
 
     /// Run a command through the history. Errors leave the scene untouched.
     pub fn execute(&mut self, cmd: Command) -> Result<Option<ChangeDescription>, EditError> {
-        let measure = self.measure;
+        let measure = self.measure.clone();
         let (r, d) = self
             .history
             .execute(&mut self.scene, cmd.label(), cmd.merge_key(), |s| {
-                cmd.apply(s, measure)
+                cmd.apply(s, &*measure)
             });
         r?;
         self.prune_selection();
         Ok(d)
+    }
+
+    // ---- live text preview -----------------------------------------------
+
+    /// Show what `cmd` would do, without touching history, selection or the
+    /// saved state: each call replaces the previous preview, so the result
+    /// depends only on the scene before the first call (a container never
+    /// shrinks while typing). Typing one label is then a single undo step:
+    /// [`Self::end_preview`], then run the real command.
+    pub fn preview(&mut self, cmd: &Command) -> Result<(), EditError> {
+        self.restore_preview_base();
+        let base = self.scene.drawing.elements.clone();
+        let r = cmd.apply(&mut self.scene, &*self.measure);
+        self.preview_base.get_or_insert(base);
+        self.scene.reindex();
+        r
+    }
+
+    /// Preview a label on `container_id` with the text typed so far.
+    pub fn preview_label(&mut self, container_id: &str, text: &str) -> Result<(), EditError> {
+        self.preview(&Command::AddLabel {
+            container_id: container_id.into(),
+            label_id: PREVIEW_ID.into(),
+            seed: 1,
+            text: text.into(),
+        })
+    }
+
+    /// Preview new free text at `(x, y)`, styled like [`Self::create_text`].
+    pub fn preview_new_text(&mut self, x: f64, y: f64, text: &str) -> Result<(), EditError> {
+        let mut e = new::new_text(PREVIEW_ID.into(), 1, x, y, text, None, &*self.measure);
+        style::patch_new_element(&mut e, &self.default_style, &*self.measure);
+        self.preview(&Command::Create {
+            element: Box::new(e),
+        })
+    }
+
+    /// Whether a preview is showing.
+    pub fn is_previewing(&self) -> bool {
+        self.preview_base.is_some()
+    }
+
+    /// Drop the preview and bring back the scene it replaced.
+    pub fn end_preview(&mut self) {
+        self.restore_preview_base();
+        self.preview_base = None;
+    }
+
+    fn restore_preview_base(&mut self) {
+        if let Some(base) = &self.preview_base {
+            self.scene.drawing.elements = base.clone();
+            self.scene.reindex();
+        }
     }
 
     /// Pointer up: the next command starts a new history entry.
@@ -187,7 +246,7 @@ impl Editor {
     ) -> Result<String, EditError> {
         let (id, seed) = (self.ids.next_id(), self.ids.next_seed());
         let mut e = new::new_shape(id.clone(), seed, kind, x, y, w, h);
-        style::patch_new_element(&mut e, &self.default_style, self.measure);
+        style::patch_new_element(&mut e, &self.default_style, &*self.measure);
         self.create(e)
     }
 
@@ -195,15 +254,15 @@ impl Editor {
     pub fn create_linear(&mut self, kind: &str, from: P, to: P) -> Result<String, EditError> {
         let (id, seed) = (self.ids.next_id(), self.ids.next_seed());
         let mut e = new::new_linear(id.clone(), seed, kind, from, to);
-        style::patch_new_element(&mut e, &self.default_style, self.measure);
+        style::patch_new_element(&mut e, &self.default_style, &*self.measure);
         self.create(e)
     }
 
     /// Create free text at `(x, y)`.
     pub fn create_text(&mut self, x: f64, y: f64, text: &str) -> Result<String, EditError> {
         let (id, seed) = (self.ids.next_id(), self.ids.next_seed());
-        let mut e = new::new_text(id.clone(), seed, x, y, text, None, self.measure);
-        style::patch_new_element(&mut e, &self.default_style, self.measure);
+        let mut e = new::new_text(id.clone(), seed, x, y, text, None, &*self.measure);
+        style::patch_new_element(&mut e, &self.default_style, &*self.measure);
         self.create(e)
     }
 

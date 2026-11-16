@@ -13,7 +13,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use gpui_kit::{App, SharedString};
+use glyphdex_draw::{edit::TextMeasure, schema::Element};
+use gpui_kit::{App, Font, SharedString, TextAlign, px};
 
 pub use glyphdex_draw::font::DRAWING_FAMILY;
 use glyphdex_draw::font::DRAWING_FONT;
@@ -44,9 +45,64 @@ pub fn family_for(font_family: Option<i64>) -> SharedString {
     }
 }
 
+/// How the text of one element is drawn. The painter and the live caret both
+/// read it, so text being typed is laid out exactly like the committed text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextStyle {
+    pub family: SharedString,
+    /// Scene units (multiply by the zoom for pixels).
+    pub font_size: f64,
+    pub line_h: f64,
+    pub align: TextAlign,
+}
+
+pub fn text_style(e: &Element) -> TextStyle {
+    let font_size = e.font_size.unwrap_or(16.0);
+    TextStyle {
+        family: family_for(e.extra.get("fontFamily").and_then(|v| v.as_i64())),
+        font_size,
+        line_h: font_size * glyphdex_draw::edit::new::LINE_HEIGHT,
+        align: match e.text_align.as_deref() {
+            Some("center") => TextAlign::Center,
+            Some("right") => TextAlign::Right,
+            _ => TextAlign::Left,
+        },
+    }
+}
+
+/// A measurer backed by the text system and the drawing font: the sum of the
+/// glyph advances, which is what the painter lays out.
+///
+/// shortcut: no kerning, and every family is measured in the drawing font
+/// (fontFamily 2 and 3 are painted in other fonts). Upgrade by shaping the
+/// line with the element's own font.
+pub fn measurer(cx: &mut App) -> TextMeasure {
+    init(cx);
+    let sys = cx.text_system().clone();
+    let font_id = sys.resolve_font(&Font {
+        family: DRAWING_FAMILY.into(),
+        ..Default::default()
+    });
+    std::sync::Arc::new(move |text, font_size| {
+        let advance = |l: &str| -> f64 {
+            l.chars()
+                .map(|ch| {
+                    sys.advance(font_id, px(font_size as f32), ch)
+                        .map_or(font_size * 0.47, |s| f64::from(f32::from(s.width)))
+                })
+                .sum()
+        };
+        let lines: Vec<&str> = text.split('\n').collect();
+        (
+            lines.iter().map(|l| advance(l)).fold(0.0, f64::max),
+            lines.len() as f64 * font_size * glyphdex_draw::edit::new::LINE_HEIGHT,
+        )
+    })
+}
+
 /// shortcut: average advance of Fondamento is about 0.47 em (measured over
-/// mixed-case words from its hmtx table), not shaped text. Upgrade by
-/// measuring with the text system when `TextMeasure` can carry state.
+/// mixed-case words from its hmtx table), not shaped text. Only the fallback
+/// for a controller without a window (tests); see [`measurer`].
 pub fn measure(text: &str, font_size: f64) -> (f64, f64) {
     let lines: Vec<&str> = text.split('\n').collect();
     let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
@@ -71,9 +127,45 @@ mod tests {
     }
 
     #[test]
+    fn text_style_is_one_source_for_family_size_line_height_and_alignment() {
+        let mut e = Element {
+            font_size: Some(20.0),
+            text_align: Some("center".into()),
+            ..Default::default()
+        };
+        let s = text_style(&e);
+        assert_eq!(
+            (s.family.as_ref(), s.font_size, s.line_h),
+            (DRAWING_FAMILY, 20.0, 25.0)
+        );
+        assert_eq!(s.align, TextAlign::Center);
+        e.extra.insert("fontFamily".into(), 3.into());
+        e.text_align = Some("right".into());
+        e.font_size = None;
+        let s = text_style(&e);
+        assert_eq!((s.family.as_ref(), s.font_size), ("Menlo", 16.0));
+        assert_eq!(s.align, TextAlign::Right);
+    }
+
+    #[test]
     fn labels_are_measured_narrower_than_the_default_estimate() {
         let (w, h) = measure("Gateway", 20.0);
         assert!(w < glyphdex_draw::edit::estimate_text_size("Gateway", 20.0).0);
         assert_eq!(h, 25.0);
+    }
+
+    #[gpui_kit::test]
+    fn the_text_system_measurer_scales_with_size_and_lines(cx: &mut gpui_kit::TestAppContext) {
+        let m = cx.update(measurer);
+        let (w10, _) = m("Gateway", 10.0);
+        let (w20, h20) = m("Gateway", 20.0);
+        assert!(w10 > 0.0 && (w20 / w10 - 2.0).abs() < 0.05, "{w10} {w20}");
+        assert_eq!(h20, 25.0);
+        let (wm, hm) = m("Gateway\nab", 20.0);
+        assert_eq!(
+            (wm, hm),
+            (w20, 50.0),
+            "the widest line, one height per line"
+        );
     }
 }

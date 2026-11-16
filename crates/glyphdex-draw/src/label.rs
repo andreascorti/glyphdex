@@ -16,11 +16,49 @@
 //! differ by a few px. Rotated arrows ignore `angle` (see `binding`).
 
 use crate::binding::{P, global_points};
+use crate::edit::MeasureFn;
 use crate::scene::Scene;
 use crate::schema::Element;
 
 /// `BOUND_TEXT_PADDING` in Excalidraw: space between a label and its container.
 pub const BOUND_TEXT_PADDING: f64 = 5.0;
+
+/// The text as typed: `originalText`, else the (possibly wrapped) `text`.
+pub fn raw_text(e: &Element) -> &str {
+    e.extra
+        .get("originalText")
+        .and_then(|v| v.as_str())
+        .or(e.text.as_deref())
+        .unwrap_or("")
+}
+
+/// Width of the widest unbreakable word of `text`.
+pub fn longest_word(text: &str, font_size: f64, measure: &MeasureFn) -> f64 {
+    text.split_whitespace()
+        .map(|w| measure(w, font_size).0)
+        .fold(0.0, f64::max)
+}
+
+/// Greedy word wrap at `max_w`; explicit newlines are kept. A word wider than
+/// `max_w` stays on its own line (callers widen the container to it).
+pub fn wrap_text(text: &str, font_size: f64, max_w: f64, measure: &MeasureFn) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        let mut words = para.split(' ');
+        let mut line = words.next().unwrap_or("").to_string();
+        for word in words {
+            let cand = format!("{line} {word}");
+            // An empty word is a typed space: it never starts a new line.
+            if word.is_empty() || measure(&cand, font_size).0 <= max_w {
+                line = cand;
+            } else {
+                lines.push(std::mem::replace(&mut line, word.to_string()));
+            }
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
 
 /// Cubic Bezier segments of the smoothed arrow curve, in element-local
 /// coordinates, one per consecutive point pair.
@@ -312,5 +350,20 @@ mod tests {
             (sc.get("t").unwrap().x, sc.get("t").unwrap().y),
             (70.0, 10.0)
         );
+    }
+
+    #[test]
+    fn wrapping_is_greedy_keeps_newlines_and_never_cuts_a_word() {
+        // 10 units per character.
+        let m = |t: &str, _: f64| (t.chars().count() as f64 * 10.0, 25.0);
+        assert_eq!(wrap_text("aa bb cc", 20.0, 50.0, &m), "aa bb\ncc");
+        assert_eq!(wrap_text("aa\nbb", 20.0, 500.0, &m), "aa\nbb");
+        assert_eq!(wrap_text("abcdefgh x", 20.0, 30.0, &m), "abcdefgh\nx");
+        assert_eq!(
+            wrap_text("aa ", 20.0, 20.0, &m),
+            "aa ",
+            "a typed space stays"
+        );
+        assert_eq!(longest_word("a bbb cc", 20.0, &m), 30.0);
     }
 }

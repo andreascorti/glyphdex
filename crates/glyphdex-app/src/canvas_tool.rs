@@ -8,8 +8,9 @@
 
 use glyphdex_draw::{
     binding::P,
-    edit::{Editor, Handle, StylePatch, hit},
-    schema::Drawing,
+    edit::{Command, Editor, Handle, PREVIEW_ID, StylePatch, hit},
+    label::raw_text,
+    schema::{Drawing, Element},
 };
 use gpui_kit::assets::IconName;
 
@@ -173,6 +174,44 @@ pub struct EditBox {
     pub centered: bool,
 }
 
+/// The caret of the text being typed, in scene units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Caret {
+    pub x: f64,
+    /// Top of the caret.
+    pub y: f64,
+    pub h: f64,
+    /// `[x0, y0, x1, y1]` boxes of the selected text.
+    pub selection: Vec<[f64; 4]>,
+}
+
+/// `(line, column)` in the wrapped text `shown` of the byte offset `cursor` in
+/// the typed text `raw`. Wrapping only turns a space into a line break (or
+/// keeps a newline), so the two are walked together.
+fn locate(raw: &str, shown: &str, cursor: usize) -> (usize, usize) {
+    let target = raw
+        .get(..cursor)
+        .map_or(raw.chars().count(), |p| p.chars().count());
+    let mut raw = raw.chars().peekable();
+    let (mut seen, mut line, mut col) = (0, 0, 0);
+    for ch in shown.chars() {
+        if seen >= target {
+            break;
+        }
+        if ch == '\n' {
+            if raw.next_if(|c| c.is_whitespace()).is_some() {
+                seen += 1;
+            }
+            (line, col) = (line + 1, 0);
+        } else {
+            raw.next();
+            seen += 1;
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
 /// Default font size of new text, as in `glyphdex_draw::edit::new`.
 const DEFAULT_FONT: f64 = 20.0;
 /// An empty or tiny text still gets an editor this wide (scene units).
@@ -208,7 +247,7 @@ impl CanvasCtl {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64);
         editor.seed_ids(seed | 1);
-        editor.measure = crate::canvas::fonts::measure;
+        editor.measure = std::sync::Arc::new(crate::canvas::fonts::measure);
         Self {
             editor,
             tool: Tool::Select,
@@ -380,7 +419,7 @@ impl CanvasCtl {
         if e.kind == "text" {
             return Outcome::EditText {
                 target: TextTarget::Element(e.id.clone()),
-                current: e.text.clone().unwrap_or_default(),
+                current: raw_text(&e).to_string(),
             };
         }
         // The container lists its label in `boundElements`; fall back to the
@@ -401,7 +440,7 @@ impl CanvasCtl {
         match label {
             Some(l) => Outcome::EditText {
                 target: TextTarget::Element(l.id.clone()),
-                current: l.text.clone().unwrap_or_default(),
+                current: raw_text(l).to_string(),
             },
             None => Outcome::EditText {
                 target: TextTarget::NewLabel(e.id.clone()),
@@ -504,6 +543,8 @@ impl CanvasCtl {
 
     /// Apply text from the text prompt. Empty text on a new element is a no-op.
     pub fn commit_text(&mut self, target: &TextTarget, text: &str) -> Outcome {
+        // Typing was only a preview: the real edit is the one undo step.
+        self.editor.end_preview();
         let text = text.trim_end_matches('\n');
         let r = match target {
             TextTarget::NewText(p) => {
@@ -529,11 +570,100 @@ impl CanvasCtl {
         }
     }
 
-    /// The text element hidden while `target` is edited in place.
-    pub fn hidden_text(target: &TextTarget) -> Option<&str> {
-        match target {
-            TextTarget::Element(id) => Some(id),
-            _ => None,
+    /// Show `text` as typed so far in the drawing itself: a label grows its
+    /// shape (and arrows bound to it follow), free text resizes. Nothing is
+    /// recorded in history or saved until [`Self::commit_text`].
+    pub fn preview_text(&mut self, target: &TextTarget, text: &str) {
+        let text = text.trim_end_matches('\n');
+        let blank = text.trim().is_empty();
+        let r = match target {
+            TextTarget::Element(id) => self.editor.preview(&Command::SetText {
+                id: id.clone(),
+                text: text.into(),
+            }),
+            TextTarget::NewLabel(c) if !blank => self.editor.preview_label(c, text),
+            TextTarget::NewText(p) if !blank => self.editor.preview_new_text(p[0], p[1], text),
+            _ => {
+                self.editor.end_preview();
+                Ok(())
+            }
+        };
+        if r.is_err() {
+            self.editor.end_preview();
+        }
+    }
+
+    /// Drop the preview (Escape): the drawing is as before the edit.
+    pub fn cancel_text(&mut self) {
+        self.editor.end_preview();
+    }
+
+    /// The text element being typed into, as the painter draws it.
+    fn typed_text(&self, target: &TextTarget) -> Option<&Element> {
+        let id = match target {
+            TextTarget::Element(id) => id,
+            _ => PREVIEW_ID,
+        };
+        self.editor.scene.get(id).filter(|e| !e.is_deleted)
+    }
+
+    /// Caret (and selection) of the text being typed, in scene units, laid out
+    /// with the same [`TextStyle`](crate::canvas::fonts::TextStyle) as the
+    /// painter. `raw` is the typed text, `cursor` and `selected` byte offsets
+    /// into it; `anchor` places the caret while there is no text yet.
+    pub fn caret(
+        &self,
+        target: &TextTarget,
+        anchor: &EditBox,
+        raw: &str,
+        cursor: usize,
+        selected: std::ops::Range<usize>,
+    ) -> Caret {
+        let Some(e) = self.typed_text(target) else {
+            let h = anchor.font_size * glyphdex_draw::edit::new::LINE_HEIGHT;
+            let [x0, y0, x1, y1] = anchor.rect;
+            return Caret {
+                x: if anchor.centered { (x0 + x1) / 2.0 } else { x0 },
+                y: if anchor.centered {
+                    (y0 + y1 - h) / 2.0
+                } else {
+                    y0
+                },
+                h,
+                selection: Vec::new(),
+            };
+        };
+        let style = crate::canvas::fonts::text_style(e);
+        let shown = e.text.as_deref().unwrap_or("");
+        let lines: Vec<&str> = shown.split('\n').collect();
+        let width_of = |l: &str| (self.editor.measure)(l, style.font_size).0;
+        let left_of = |lw: f64| match style.align {
+            gpui_kit::TextAlign::Center => e.x + (e.width - lw) / 2.0,
+            gpui_kit::TextAlign::Right => e.x + e.width - lw,
+            _ => e.x,
+        };
+        let (line, col) = locate(raw, shown, cursor);
+        let text = lines.get(line).copied().unwrap_or("");
+        let prefix: String = text.chars().take(col).collect();
+        // shortcut: only a selection of the whole text is highlighted.
+        let all = !selected.is_empty() && selected.start == 0 && selected.end >= raw.len();
+        let selection = if all {
+            lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let (lw, y) = (width_of(l), e.y + style.line_h * i as f64);
+                    [left_of(lw), y, left_of(lw) + lw, y + style.line_h]
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Caret {
+            x: left_of(width_of(text)) + width_of(&prefix),
+            y: e.y + style.line_h * line as f64,
+            h: style.line_h,
+            selection,
         }
     }
 
@@ -1030,5 +1160,163 @@ mod tests {
             a[0] >= 39.0 && b[0] <= 961.0 && a[1] >= 0.0 && b[1] <= 600.0,
             "{a:?} {b:?}"
         );
+    }
+
+    // ---- live text -------------------------------------------------------
+
+    const LONG: &str = "a long label that has to wrap over several lines";
+
+    /// A 100 x 40 box with an arrow bound to its bottom edge, from below.
+    fn box_with_arrow() -> (CanvasCtl, String, String) {
+        let mut c = CanvasCtl::new(Drawing::default());
+        let r = c
+            .editor
+            .create_shape("rectangle", 100.0, 100.0, 100.0, 40.0);
+        let r = r.unwrap();
+        let a = c
+            .editor
+            .create_linear("arrow", [150.0, 300.0], [150.0, 137.0]);
+        let a = a.unwrap();
+        assert!(el(&c, &a).end_binding.is_some(), "arrow bound to the box");
+        (c, r, a)
+    }
+
+    fn end_y(c: &CanvasCtl, arrow: &str) -> f64 {
+        let a = el(c, arrow);
+        a.y + a.points.as_ref().unwrap().last().unwrap()[1]
+    }
+
+    #[test]
+    fn typing_wraps_the_label_grows_the_box_and_arrows_follow() {
+        let (mut c, r, a) = box_with_arrow();
+        let (h0, y0) = (el(&c, &r).height, end_y(&c, &a));
+        let target = TextTarget::NewLabel(r.clone());
+        c.preview_text(&target, "hi");
+        assert_eq!(el(&c, &r).height, h0, "a short label fits: no growth");
+        c.preview_text(&target, LONG);
+        let (b, l) = (el(&c, &r), el(&c, PREVIEW_ID));
+        assert!(b.height > h0 && b.width == 100.0, "grows in height only");
+        assert!(l.text.as_deref().unwrap().contains('\n'), "wrapped");
+        assert!(l.width <= 100.0 - 10.0 && l.height + 10.0 <= b.height);
+        assert!(end_y(&c, &a) > y0, "the bound arrow follows the box");
+        // Typing less again never shrinks below the original size.
+        c.preview_text(&target, "x");
+        assert_eq!(el(&c, &r).height, h0);
+    }
+
+    #[test]
+    fn typing_then_committing_is_one_undo_step() {
+        let (mut c, r, a) = box_with_arrow();
+        let before = (el(&c, &r).clone(), el(&c, &a).clone());
+        let target = TextTarget::NewLabel(r.clone());
+        for n in 1..=LONG.len() {
+            c.preview_text(&target, &LONG[..n]);
+        }
+        let shown = (el(&c, &r).clone(), el(&c, PREVIEW_ID).clone());
+        assert_eq!(c.commit_text(&target, LONG), Outcome::Changed);
+        // Nothing jumps on commit: the label is the one that was previewed.
+        let label = c.editor.scene.live().find(|e| e.kind == "text").unwrap();
+        assert_eq!(
+            (label.x, label.y, label.width, label.height),
+            (shown.1.x, shown.1.y, shown.1.width, shown.1.height)
+        );
+        assert_eq!(label.text, shown.1.text);
+        assert_eq!(el(&c, &r).height, shown.0.height);
+        assert!(c.editor.scene.get(PREVIEW_ID).is_none());
+        assert_eq!(c.undo(), Outcome::Changed);
+        assert_eq!(*el(&c, &r), before.0, "one undo removes label and growth");
+        assert_eq!(*el(&c, &a), before.1);
+        assert!(c.editor.scene.live().all(|e| e.kind != "text"));
+    }
+
+    #[test]
+    fn editing_an_existing_label_keeps_the_text_as_typed_and_escape_restores() {
+        let mut c = demo_ctl();
+        let (g, tg) = (el(&c, "g").clone(), el(&c, "tg").clone());
+        let target = TextTarget::Element("tg".into());
+        c.preview_text(&target, LONG);
+        assert!(el(&c, "g").height > g.height);
+        c.cancel_text();
+        assert_eq!((el(&c, "g"), el(&c, "tg")), (&g, &tg));
+        // Reopening a wrapped label edits what was typed, not the line breaks.
+        c.preview_text(&target, LONG);
+        c.commit_text(&target, LONG);
+        let Outcome::EditText { current, .. } = c.text_target_for("g") else {
+            panic!("text prompt expected");
+        };
+        assert_eq!(current, LONG);
+    }
+
+    #[test]
+    fn free_text_resizes_while_typing_and_a_new_one_is_a_preview() {
+        let mut c = CanvasCtl::new(Drawing::default());
+        let t = c.editor.create_text(10.0, 10.0, "hi").unwrap();
+        let w0 = el(&c, &t).width;
+        let target = TextTarget::Element(t.clone());
+        c.preview_text(&target, "hello world");
+        assert!(el(&c, &t).width > w0);
+        assert_eq!(el(&c, &t).x, 10.0);
+        c.cancel_text();
+        assert_eq!(el(&c, &t).width, w0);
+
+        let n = c.editor.scene.live().count();
+        let new = TextTarget::NewText([50.0, 60.0]);
+        c.preview_text(&new, "abc");
+        assert_eq!(c.editor.scene.live().count(), n + 1);
+        c.preview_text(&new, "  ");
+        assert_eq!(c.editor.scene.live().count(), n, "blank shows nothing");
+        c.preview_text(&new, "abc");
+        c.commit_text(&new, "abc");
+        assert_eq!(c.editor.scene.live().count(), n + 1);
+        assert!(c.editor.scene.get(PREVIEW_ID).is_none());
+    }
+
+    #[test]
+    fn the_caret_follows_the_painters_layout() {
+        let mut c = CanvasCtl::new(Drawing::default());
+        let anchor = EditBox {
+            rect: [50.0, 60.0, 170.0, 85.0],
+            font_size: 20.0,
+            centered: false,
+        };
+        let new = TextTarget::NewText([50.0, 60.0]);
+        let empty = c.caret(&new, &anchor, "", 0, 0..0);
+        assert_eq!((empty.x, empty.y, empty.h), (50.0, 60.0, 25.0));
+        c.preview_text(&new, "abc");
+        let e = el(&c, PREVIEW_ID).clone();
+        let style = crate::canvas::fonts::text_style(&e);
+        let end = c.caret(&new, &anchor, "abc", 3, 3..3);
+        assert_eq!((end.x, end.y, end.h), (e.x + e.width, e.y, style.line_h));
+        assert!(end.selection.is_empty());
+        let all = c.caret(&new, &anchor, "abc", 3, 0..3);
+        assert_eq!(
+            all.selection,
+            vec![[e.x, e.y, e.x + e.width, e.y + style.line_h]]
+        );
+        // At zoom 2 the caret is twice as tall on screen: same style source.
+        let cam = Camera {
+            zoom: 2.0,
+            ..Camera::default()
+        };
+        let h_px = cam.to_view([0.0, end.h])[1] - cam.to_view([0.0, 0.0])[1];
+        assert_eq!(
+            h_px,
+            2.0 * style.font_size * glyphdex_draw::edit::new::LINE_HEIGHT
+        );
+    }
+
+    #[test]
+    fn the_cursor_is_found_in_wrapped_text() {
+        // "aa bb cc" wrapped as "aa\nbb cc": the break replaced a space.
+        assert_eq!(locate("aa bb cc", "aa\nbb cc", 1), (0, 1));
+        assert_eq!(
+            locate("aa bb cc", "aa\nbb cc", 2),
+            (0, 2),
+            "before the break"
+        );
+        assert_eq!(locate("aa bb cc", "aa\nbb cc", 3), (1, 0), "after it");
+        assert_eq!(locate("aa bb cc", "aa\nbb cc", 8), (1, 5));
+        assert_eq!(locate("a\nb", "a\nb", 3), (1, 1), "an explicit newline");
+        assert_eq!(locate("", "", 0), (0, 0));
     }
 }

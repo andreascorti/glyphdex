@@ -416,14 +416,8 @@ fn paint_text(
     };
     fonts::init(cx);
     let color = color.unwrap_or_else(black);
-    let font_size = e.font_size.unwrap_or(16.0);
-    let family = fonts::family_for(e.extra.get("fontFamily").and_then(|v| v.as_i64()));
-    let line_h = font_size * 1.25;
-    let align = match e.text_align.as_deref() {
-        Some("center") => TextAlign::Center,
-        Some("right") => TextAlign::Right,
-        _ => TextAlign::Left,
-    };
+    let style = fonts::text_style(e);
+    let (font_size, line_h, align) = (style.font_size, style.line_h, style.align);
     for (i, line) in text.split('\n').enumerate() {
         if line.is_empty() {
             continue;
@@ -431,7 +425,7 @@ fn paint_text(
         let run = TextRun {
             len: line.len(),
             font: Font {
-                family: family.clone(),
+                family: style.family.clone(),
                 ..Default::default()
             },
             color,

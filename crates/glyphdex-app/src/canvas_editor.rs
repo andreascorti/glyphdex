@@ -7,8 +7,15 @@
 //! release, never per pointer move.
 //!
 //! Text is edited in place: an input is laid over the element (shape label,
-//! arrow label or free text) at the camera zoom; Enter or a click elsewhere
-//! commits, Escape cancels.
+//! arrow label or free text); Enter or a click elsewhere commits, Escape
+//! cancels. What is typed is drawn by the painter itself, in the drawing: the
+//! same font, size, colour, alignment and wrapping as the committed text, with
+//! a caret on top. A label grows its shape on every keystroke (arrows bound to
+//! it follow) and free text resizes, all as a preview that is not saved and
+//! not in the undo history; commit records the edit as one undo step. The
+//! input that receives the keys is invisible. Enter always commits (there is no
+//! newline key; long labels wrap at the shape width), and the caret moves with
+//! the keyboard, not by clicking in the text.
 //!
 //! Mouse: drag to draw with a shape tool, click to select, drag to move,
 //! handles to resize, drag an arrow end onto a shape to bind it, drag on empty
@@ -34,7 +41,7 @@ use gpui_kit::*;
 
 use crate::{
     canvas::{Mapper, paint_mapped_except},
-    canvas_tool::{Camera, CanvasCtl, Drag, Outcome, TextTarget, Tool},
+    canvas_tool::{Camera, CanvasCtl, Caret, Drag, EditBox, Outcome, TextTarget, Tool},
 };
 
 /// Which colour a custom pick changes.
@@ -60,6 +67,8 @@ pub struct CanvasEditor {
     focus: FocusHandle,
     text_input: Entity<InputState>,
     text_target: Option<TextTarget>,
+    /// Where the edit started, for the caret while there is no text yet.
+    text_anchor: Option<EditBox>,
     /// The next editor opens with a character the user just typed.
     typed_first: bool,
     stroke_picker: Entity<ColorPickerState>,
@@ -87,12 +96,14 @@ impl CanvasEditor {
             |this: &mut CanvasEditor, _, event: &InputEvent, window, cx| {
                 match event {
                     InputEvent::PressEnter { .. } => this.commit_text(window, cx),
-                    // The editor box grows with the text.
-                    InputEvent::Change => cx.notify(),
+                    // Typing updates the drawing live.
+                    InputEvent::Change => this.preview_text(cx),
                     _ => {}
                 }
             },
         );
+        let mut ctl = CanvasCtl::new(drawing);
+        ctl.editor.measure = crate::canvas::fonts::measurer(cx);
         let stroke_picker = cx.new(|cx| ColorPickerState::new(window, cx));
         let fill_picker = cx.new(|cx| ColorPickerState::new(window, cx));
         let mut subs = vec![sub];
@@ -121,11 +132,12 @@ impl CanvasEditor {
             stroke_picker,
             fill_picker,
             pending_color: None,
-            ctl: CanvasCtl::new(drawing),
+            ctl,
             bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
             text_input,
             text_target: None,
+            text_anchor: None,
             typed_first: false,
             fitted: false,
             last_pointer: None,
@@ -162,6 +174,7 @@ impl CanvasEditor {
                 // typed character stays and the caret goes after it.
                 let select = !current.is_empty() && !self.typed_first;
                 self.typed_first = false;
+                self.text_anchor = self.ctl.edit_box(&target);
                 self.text_target = Some(target);
                 self.text_input.update(cx, |s, cx| {
                     s.set_value(current, window, cx);
@@ -169,6 +182,7 @@ impl CanvasEditor {
                         s.select_all(window, cx);
                     }
                 });
+                self.preview_text(cx);
                 // Focus after the press has been dispatched: the canvas area
                 // takes the focus back on mouse-down (its own focus handle),
                 // which would leave the editor deaf to typing.
@@ -185,10 +199,20 @@ impl CanvasEditor {
         }
     }
 
+    /// Show the text typed so far in the drawing.
+    fn preview_text(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = &self.text_target {
+            let text = self.text_input.read(cx).value();
+            self.ctl.preview_text(target, &text);
+        }
+        cx.notify();
+    }
+
     fn commit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.text_target.take() else {
             return;
         };
+        self.text_anchor = None;
         let text = self.text_input.read(cx).value().to_string();
         let out = self.ctl.commit_text(&target, &text);
         self.focus(window, cx);
@@ -233,6 +257,7 @@ impl CanvasEditor {
 
     fn cancel_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text_target = None;
+        self.ctl.cancel_text();
         self.focus(window, cx);
         cx.notify();
     }
@@ -558,37 +583,26 @@ impl CanvasEditor {
         )
     }
 
-    /// The input laid over the element being edited, at the camera zoom.
-    fn render_inline_editor(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let target = self.text_target.as_ref()?;
-        let eb = self.ctl.edit_box(target)?;
+    /// The input that receives the keys while text is edited. It is invisible:
+    /// the text, its wrapping and the caret are drawn by the canvas (see the
+    /// module docs). It sits where the text starts so the input method's
+    /// candidate window opens next to it.
+    fn render_inline_editor(&self) -> Option<impl IntoElement> {
+        let anchor = self.text_anchor.as_ref()?;
         let z = self.ctl.cam.zoom;
-        let font = (eb.font_size * z) as f32;
-        let h = ((eb.rect[3] - eb.rect[1]) * z) as f32;
-        // Wide enough for the text so far (plus a caret), centred for labels.
-        let chars = self.text_input.read(cx).value().chars().count().max(2) as f32;
-        let w = (chars * font * 0.62 + font).max(font * 3.0);
-        let [cx0, cy0] = self.ctl.cam.to_view([
-            (eb.rect[0] + eb.rect[2]) / 2.0,
-            (eb.rect[1] + eb.rect[3]) / 2.0,
-        ]);
-        let left = if eb.centered {
-            cx0 as f32 - w / 2.0
-        } else {
-            self.ctl.cam.to_view([eb.rect[0], eb.rect[1]])[0] as f32
-        };
+        let [x, y] = self.ctl.cam.to_view([anchor.rect[0], anchor.rect[1]]);
+        let font = (anchor.font_size * z) as f32;
         Some(
             div()
                 .id("inline-text-editor")
                 .absolute()
-                .left(px(left))
-                .top(px(cy0 as f32 - h / 2.0))
-                .w(px(w))
-                .h(px(h))
-                .text_size(px(font))
-                .font_family(crate::canvas::fonts::DRAWING_FAMILY)
-                // A press inside the editor must not commit it (the canvas
-                // commits on any other press).
+                .left(px(x as f32))
+                .top(px(y as f32))
+                .w(px(font * 8.0))
+                .h(px(font * 1.25))
+                .opacity(0.0)
+                // A press on the text must not commit it (the canvas commits
+                // on any other press).
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Input::new(&self.text_input)
@@ -596,10 +610,22 @@ impl CanvasEditor {
                         .bordered(false)
                         .focus_bordered(false)
                         .px_0()
-                        .py_0()
-                        .h(px(h)),
+                        .py_0(),
                 ),
         )
+    }
+
+    /// Caret and selection of the text being typed.
+    fn caret(&self, cx: &App) -> Option<Caret> {
+        let (target, anchor) = (self.text_target.as_ref()?, self.text_anchor.as_ref()?);
+        let input = self.text_input.read(cx);
+        Some(self.ctl.caret(
+            target,
+            anchor,
+            &input.value(),
+            input.cursor(),
+            input.selected_range(),
+        ))
     }
 }
 
@@ -610,6 +636,7 @@ struct Frame {
     handles: Vec<[f64; 2]>,
     ends: Option<([f64; 2], [f64; 2])>,
     drag: Drag,
+    caret: Option<Caret>,
 }
 
 fn stroke_rect(m: &Mapper, b: [f64; 4], color: Hsla, window: &mut Window) {
@@ -667,6 +694,21 @@ fn paint_overlay(f: &Frame, m: &Mapper, window: &mut Window) {
                 BorderStyle::Solid,
             ));
         }
+    }
+    if let Some(c) = &f.caret {
+        let mut sel = accent;
+        sel.a = 0.25;
+        for b in &c.selection {
+            let bounds = Bounds::from_corners(m.pt([b[0], b[1]]), m.pt([b[2], b[3]]));
+            window.paint_quad(gpui_kit::fill(bounds, sel));
+        }
+        let bounds = Bounds::from_corners(m.pt([c.x, c.y]), m.pt([c.x, c.y + c.h]));
+        let w = px(1.5);
+        let bounds = Bounds::new(
+            point(bounds.origin.x - w / 2.0, bounds.origin.y),
+            size(w, bounds.size.height),
+        );
+        window.paint_quad(gpui_kit::fill(bounds, accent));
     }
     match &f.drag {
         Drag::Marquee { from, to, .. } => {
@@ -732,12 +774,8 @@ impl Render for CanvasEditor {
             handles: ctl.handles().into_iter().map(|(_, p)| p).collect(),
             ends: ctl.arrow_ends(),
             drag: ctl.drag.clone(),
+            caret: self.caret(cx),
         };
-        let hidden = self
-            .text_target
-            .as_ref()
-            .and_then(CanvasCtl::hidden_text)
-            .map(str::to_owned);
         let bounds_cell = self.bounds.clone();
         let entity = cx.entity();
 
@@ -748,13 +786,7 @@ impl Render for CanvasEditor {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     // Read the scene in place: no per-frame clone of it.
                     entity.update(cx, |this, cx| {
-                        paint_mapped_except(
-                            &this.ctl.editor.scene,
-                            &m,
-                            hidden.as_deref(),
-                            window,
-                            cx,
-                        );
+                        paint_mapped_except(&this.ctl.editor.scene, &m, None, window, cx);
                     });
                     paint_overlay(&frame, &m, window);
                 });
@@ -833,7 +865,7 @@ impl Render for CanvasEditor {
                         cx.notify();
                     }))
                     .child(surface)
-                    .children(self.render_inline_editor(cx))
+                    .children(self.render_inline_editor())
                     .children(self.render_style_panel(cx))
                     .children(self.render_hint(cx)),
             )
@@ -1387,6 +1419,45 @@ mod tests {
         assert_eq!(label(cx, &f), "API Gateway");
         assert_eq!(editing(cx, &f), None);
         assert_eq!(*f.changed.borrow(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn typing_updates_the_drawing_live_and_enter_commits_one_undo_step(cx: &mut TestAppContext) {
+        let f = open(cx);
+        let g_height = |cx: &mut TestAppContext| {
+            cx.update(|cx| f.editor.read(cx).ctl.editor.scene.get("g").unwrap().height)
+        };
+        let h0 = g_height(cx);
+        double_click_gateway(cx, &f);
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_input("a long label that has to wrap over several lines of text");
+        cx.run_until_parked();
+        assert!(g_height(cx) > h0, "the box grows while typing");
+        assert_eq!(*f.changed.borrow(), 0, "a preview is not saved");
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(*f.changed.borrow(), 1);
+        assert!(g_height(cx) > h0);
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.undo();
+            e.apply(o, window, cx);
+        });
+        assert_eq!(g_height(cx), h0, "typing was a single undo step");
+        assert_eq!(label(cx, &f), "Gateway");
+    }
+
+    #[gpui_kit::test]
+    fn escape_discards_what_was_typed(cx: &mut TestAppContext) {
+        let f = open(cx);
+        double_click_gateway(cx, &f);
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_input("something else entirely, long enough to wrap and grow");
+        vcx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(label(cx, &f), "Gateway");
+        assert_eq!(editing(cx, &f), None);
+        assert_eq!(*f.changed.borrow(), 0);
     }
 
     /// A real double-click at a view point, through the window.
