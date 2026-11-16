@@ -25,7 +25,7 @@ A custom G rune that combines a glyph or inscription mark, a personal knowledge 
   ```
   rsvg-convert -w 48 -h 48 assets/logo/glyphdex-symbol.svg -o crates/glyphdex-app/assets/brand/glyphdex-symbol-48.png
   ```
-  It is exported at the display size on purpose. GPUI rasterizes an SVG image at about 1024 px and then scales it down, and a large image shrunk this far looked poor in an earlier attempt. A render of the master at 256 px was checked against the supplied `logo/glyphdex-symbol-256.png` and matches.
+  It is exported at the display size on purpose. GPUI rasterizes an SVG image at about 1024 px and then scales it down, and a large image shrunk this far looked poor in an earlier attempt. Note: the current `logo/glyphdex-symbol.svg` wraps an embedded 1024 px PNG rather than vector paths, so this export is a high-quality downscale of that raster; a direct `sips` downscale of `logo/glyphdex-symbol-256.png` was compared at 4x zoom and looked the same. Re-run the command above whenever the symbol is regenerated.
 
 ## Rules (from the guidelines)
 
