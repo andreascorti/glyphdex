@@ -9,6 +9,7 @@ use crate::binding::{
 };
 use crate::edit::hit::hovered_for_binding;
 use crate::edit::new::{TextMeasure, new_text};
+use crate::edit::style::{self, StylePatch};
 use crate::label::{BOUND_TEXT_PADDING, label_id, reposition_label};
 use crate::scene::Scene;
 use crate::schema::{BoundElement, Element};
@@ -114,6 +115,16 @@ pub enum Command {
         start: bool,
         to: P,
     },
+    /// Apply a [`StylePatch`] to elements (and the labels of containers).
+    SetStyle {
+        ids: Vec<String>,
+        patch: StylePatch,
+    },
+    /// Add several elements on top as one step, keeping their bindings as
+    /// given (paste: references are already remapped by the caller).
+    Paste {
+        elements: Vec<Element>,
+    },
 }
 
 impl Command {
@@ -128,6 +139,8 @@ impl Command {
             Self::SetText { .. } => "set-text",
             Self::AddLabel { .. } => "add-label",
             Self::MoveArrowEnd { .. } => "move-arrow-end",
+            Self::SetStyle { .. } => "set-style",
+            Self::Paste { .. } => "paste",
         }
     }
 
@@ -191,6 +204,15 @@ impl Command {
                     return Err(EditError::NotFound(id.clone()));
                 }
                 move_arrow_end(scene, id, *start, *to);
+            }
+            Self::SetStyle { ids, patch } => style::set_style(scene, ids, patch, measure)?,
+            Self::Paste { elements } => {
+                if let Some(e) = elements.iter().find(|e| scene.get(&e.id).is_some()) {
+                    return Err(EditError::Invalid(format!("duplicate id {}", e.id)));
+                }
+                for e in elements {
+                    scene.push(e.clone());
+                }
             }
         }
         Ok(())
@@ -519,9 +541,19 @@ fn bind_if_hovered(scene: &mut Scene, arrow: &str, start: bool) {
     let Some(p) = (if start { pts.first() } else { pts.last() }).copied() else {
         return;
     };
+    // `isLinearElementSimpleAndAlreadyBoundOnOppositeEdge`: a two-point arrow
+    // never binds both ends to the same shape.
+    let other = if start {
+        &a.end_binding
+    } else {
+        &a.start_binding
+    };
+    let simple = pts.len() < 3;
     match hovered_for_binding(scene, p, &[arrow]) {
-        Some(s) => bind_end(scene, arrow, start, &s),
-        None => unbind_end(scene, arrow, start),
+        Some(s) if !(simple && other.as_ref().is_some_and(|b| b.element_id == s)) => {
+            bind_end(scene, arrow, start, &s)
+        }
+        _ => unbind_end(scene, arrow, start),
     }
 }
 
@@ -540,7 +572,7 @@ fn move_arrow_end(scene: &mut Scene, id: &str, start: bool, to: P) {
     reposition_label(scene, id);
 }
 
-fn set_text(scene: &mut Scene, id: &str, text: &str, measure: TextMeasure) {
+pub(super) fn set_text(scene: &mut Scene, id: &str, text: &str, measure: TextMeasure) {
     if text.is_empty() {
         delete_set(scene, &[id.to_string()]);
         return;

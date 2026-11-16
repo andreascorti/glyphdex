@@ -12,10 +12,12 @@
 //! Every `execute`, `undo` and `redo` returns a [`ChangeDescription`] the host
 //! can push on a note-wide undo stack.
 
+pub mod clipboard;
 pub mod command;
 pub mod history;
 pub mod hit;
 pub mod new;
+pub mod style;
 
 use crate::binding::P;
 use crate::scene::Scene;
@@ -24,6 +26,7 @@ use crate::schema::{Drawing, Element};
 pub use command::{Command, EditError, Handle, ZOrder};
 pub use history::{ChangeDescription, ChangeKind, History};
 pub use new::{IdGen, TextMeasure, estimate_text_size};
+pub use style::{FillStyle, Roundness, StrokeStyle, StylePatch, TextAlign};
 
 pub struct Editor {
     pub scene: Scene,
@@ -31,6 +34,9 @@ pub struct Editor {
     /// Selected element ids, in selection order. Not part of undo history.
     pub selection: Vec<String>,
     pub measure: TextMeasure,
+    /// Style applied to newly created shapes, lines, arrows and text, inside
+    /// the same create command (one undo step).
+    pub default_style: StylePatch,
     ids: IdGen,
 }
 
@@ -41,6 +47,7 @@ impl Editor {
             history: History::default(),
             selection: Vec::new(),
             measure: estimate_text_size,
+            default_style: StylePatch::default(),
             ids: IdGen::new(0x9E37_79B9_7F4A_7C15),
         }
     }
@@ -179,21 +186,24 @@ impl Editor {
         h: f64,
     ) -> Result<String, EditError> {
         let (id, seed) = (self.ids.next_id(), self.ids.next_seed());
-        let e = new::new_shape(id.clone(), seed, kind, x, y, w, h);
+        let mut e = new::new_shape(id.clone(), seed, kind, x, y, w, h);
+        style::patch_new_element(&mut e, &self.default_style, self.measure);
         self.create(e)
     }
 
     /// Create a `line` or `arrow`; an arrow binds to shapes under its ends.
     pub fn create_linear(&mut self, kind: &str, from: P, to: P) -> Result<String, EditError> {
         let (id, seed) = (self.ids.next_id(), self.ids.next_seed());
-        let e = new::new_linear(id.clone(), seed, kind, from, to);
+        let mut e = new::new_linear(id.clone(), seed, kind, from, to);
+        style::patch_new_element(&mut e, &self.default_style, self.measure);
         self.create(e)
     }
 
     /// Create free text at `(x, y)`.
     pub fn create_text(&mut self, x: f64, y: f64, text: &str) -> Result<String, EditError> {
         let (id, seed) = (self.ids.next_id(), self.ids.next_seed());
-        let e = new::new_text(id.clone(), seed, x, y, text, None, self.measure);
+        let mut e = new::new_text(id.clone(), seed, x, y, text, None, self.measure);
+        style::patch_new_element(&mut e, &self.default_style, self.measure);
         self.create(e)
     }
 
@@ -243,6 +253,26 @@ impl Editor {
             start,
             to,
         })
+    }
+
+    /// Apply a style to the selection (one undo step).
+    pub fn set_style(
+        &mut self,
+        patch: &StylePatch,
+    ) -> Result<Option<ChangeDescription>, EditError> {
+        let ids = self.selection.clone();
+        let r = self.execute(Command::SetStyle {
+            ids,
+            patch: patch.clone(),
+        });
+        self.end_gesture();
+        r
+    }
+
+    /// The style value shared by every selected element a property applies
+    /// to; `None` for a field when they differ or it does not apply.
+    pub fn selection_style(&self) -> StylePatch {
+        style::selection_style(&self.scene, &self.selection)
     }
 
     pub fn resize(
