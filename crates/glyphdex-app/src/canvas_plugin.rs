@@ -7,7 +7,11 @@ use std::{collections::HashMap, sync::Arc};
 
 use glyphdex_core::Note;
 use glyphdex_draw::{scene::Scene, schema};
-use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin};
+use gpui_kit::component::{
+    Sizable as _,
+    button::Button,
+    text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin},
+};
 use gpui_kit::*;
 use markdown::mdast;
 
@@ -50,13 +54,26 @@ struct CanvasRef {
     id: String,
 }
 
+/// Called with a canvas id when the user asks to edit that drawing.
+pub type OpenCanvas = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
+
 pub struct CanvasPlugin {
     scenes: Scenes,
+    on_open: Option<OpenCanvas>,
 }
 
 impl CanvasPlugin {
     pub fn new(scenes: Scenes) -> Self {
-        Self { scenes }
+        Self {
+            scenes,
+            on_open: None,
+        }
+    }
+
+    /// Show an "Edit drawing" button and open on double-click.
+    pub fn on_open(mut self, f: OpenCanvas) -> Self {
+        self.on_open = Some(f);
+        self
     }
 }
 
@@ -89,10 +106,38 @@ impl MarkdownPlugin for CanvasPlugin {
             return div().into_any_element();
         };
         match self.scenes.get(id) {
-            Some(scene) => div()
-                .my_3()
-                .child(scene_element(scene.clone(), MAX_CANVAS_WIDTH))
-                .into_any_element(),
+            Some(scene) => {
+                let drawing = scene_element(scene.clone(), MAX_CANVAS_WIDTH);
+                let Some(open) = self.on_open.clone() else {
+                    return div().my_3().child(drawing).into_any_element();
+                };
+                let (id_dbl, id_btn) = (id.clone(), id.clone());
+                let open_btn = open.clone();
+                div()
+                    .my_3()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("canvas-{id}")))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                                if ev.click_count >= 2 {
+                                    open(&id_dbl, window, cx);
+                                }
+                            })
+                            .child(drawing),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("edit-canvas-{id}")))
+                            .label("Edit drawing")
+                            .small()
+                            .on_click(move |_, window, cx| open_btn(&id_btn, window, cx)),
+                    )
+                    .into_any_element()
+            }
             None => div()
                 .my_3()
                 .text_color(rgb(0xd1242f))

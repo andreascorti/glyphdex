@@ -13,7 +13,10 @@
 
 mod agenda;
 mod canvas;
+mod canvas_editor;
+mod canvas_payload;
 mod canvas_plugin;
+mod canvas_tool;
 mod edit_view;
 mod home;
 mod links;

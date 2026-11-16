@@ -24,6 +24,8 @@ use gpui_kit::*;
 
 use crate::{
     agenda::Bucket,
+    canvas_editor::{CanvasEditor, CanvasEvent},
+    canvas_payload,
     canvas_plugin::{CanvasPlugin, Scenes, load_scenes},
     edit_view::{self, Hidden},
     home, links,
@@ -81,6 +83,8 @@ pub fn load_note(rel: &str, source: &str, generation: u64) -> LoadedNote {
 enum View {
     Note,
     Home,
+    /// Full-pane editor for one drawing of the open note.
+    Canvas,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,9 +117,23 @@ pub struct Workspace {
     /// The drawing payload removed from the editor view (see `edit_view`).
     hidden: Option<Hidden>,
     tree: Option<TreeNode>,
+    /// The drawing being edited (canvas id, editor) and its event subscription.
+    canvas: Option<(String, Entity<CanvasEditor>, Subscription)>,
     /// Folder paths currently expanded in the sidebar tree.
     expanded: std::collections::HashSet<String>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[cfg(test)]
+trait CloneParts {
+    fn clone_parts(&self) -> (String, Entity<CanvasEditor>);
+}
+
+#[cfg(test)]
+impl CloneParts for (String, Entity<CanvasEditor>, Subscription) {
+    fn clone_parts(&self) -> (String, Entity<CanvasEditor>) {
+        (self.0.clone(), self.1.clone())
+    }
 }
 
 /// Where the search index lives: a per-vault file in the user cache dir, never
@@ -212,6 +230,7 @@ impl Workspace {
             save_task: None,
             hidden: None,
             tree: None,
+            canvas: None,
             expanded: Default::default(),
             _subscriptions: subscriptions,
         };
@@ -467,6 +486,63 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open the drawing `id` of the open note in the canvas editor.
+    pub fn open_canvas(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let drawing = canvas_payload::read_payload(&self.session.text, id)
+            .and_then(|v| glyphdex_draw::schema::parse(&v.to_string()).ok());
+        let Some(drawing) = drawing else {
+            self.notice = Some(format!("Drawing `{id}` could not be loaded"));
+            cx.notify();
+            return;
+        };
+        self.flush_save(cx);
+        let editor = cx.new(|cx| CanvasEditor::new(drawing, window, cx));
+        let canvas_id = id.to_string();
+        let sub = cx.subscribe_in(
+            &editor,
+            window,
+            move |this: &mut Workspace, _, event: &CanvasEvent, window, cx| match event {
+                CanvasEvent::Changed(json) => this.on_canvas_changed(&canvas_id, json, cx),
+                CanvasEvent::Done => this.close_canvas(window, cx),
+            },
+        );
+        editor.update(cx, |e, cx| e.focus(window, cx));
+        self.canvas = Some((id.to_string(), editor, sub));
+        self.view = View::Canvas;
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Write the edited drawing into the note's frontmatter and autosave.
+    fn on_canvas_changed(&mut self, id: &str, json: &str, cx: &mut Context<Self>) {
+        match canvas_payload::replace_payload(&self.session.text, id, json) {
+            Some(full) => {
+                if self.session.set_text(&full) {
+                    // The source editor shows the note without the payload;
+                    // its hidden copy must follow, or the next keystroke in
+                    // Edit mode would write the old drawing back.
+                    let (_, hidden) = edit_view::split(&full);
+                    self.hidden = hidden;
+                    self.schedule_save(cx);
+                }
+            }
+            None => {
+                self.notice =
+                    Some("The drawing could not be written back safely; it was not saved".into());
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn close_canvas(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_save(cx);
+        self.canvas = None;
+        self.view = View::Note;
+        self.mode = Mode::Preview;
+        self.refresh_note();
+        cx.notify();
+    }
+
     fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.results = match (&self.index, query.trim().is_empty()) {
             (Some(ix), false) => ix.search(&query, 40).unwrap_or_default(),
@@ -625,8 +701,12 @@ impl Workspace {
         let title = match self.view {
             View::Home => "Home".to_string(),
             View::Note => self.note.title.clone(),
+            View::Canvas => match &self.canvas {
+                Some((id, _, _)) => format!("{} · drawing {id}", self.note.title),
+                None => self.note.title.clone(),
+            },
         };
-        let status = if self.view == View::Note {
+        let status = if matches!(self.view, View::Note | View::Canvas) {
             self.session.state.label()
         } else {
             String::new()
@@ -671,8 +751,16 @@ impl Workspace {
         let theme = cx.theme().clone();
         let n = &self.note;
         let this = cx.entity();
+        let opener = this.clone();
         let extensions = MarkdownExtensions::default()
-            .plugin(CanvasPlugin::new(n.scenes.clone()))
+            .plugin(
+                CanvasPlugin::new(n.scenes.clone()).on_open(std::sync::Arc::new(
+                    move |id: &str, window: &mut Window, cx: &mut App| {
+                        let id = id.to_string();
+                        opener.update(cx, |ws, cx| ws.open_canvas(&id, window, cx));
+                    },
+                )),
+            )
             .parser_revision(n.generation + 1);
         let view = TextView::markdown(format!("note-{}", n.generation), n.body.clone())
             .markdown_extensions(extensions)
@@ -768,6 +856,14 @@ impl Render for Workspace {
             (View::Home, _) => self.render_home(cx).into_any_element(),
             (View::Note, Mode::Preview) => self.render_preview(cx).into_any_element(),
             (View::Note, Mode::Edit) => self.render_editor().into_any_element(),
+            (View::Canvas, _) => match &self.canvas {
+                Some((_, editor, _)) => div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(editor.clone())
+                    .into_any_element(),
+                None => self.render_preview(cx).into_any_element(),
+            },
         };
         div()
             .size_full()
@@ -1171,6 +1267,102 @@ mod ui_tests {
         });
         // Render the Home once per filter: must not panic.
         cx.run_until_parked();
+    }
+
+    const DRAWING_NOTE: &str = "---\ntitle: D\ncanvases:\n  d: {\"type\":\"excalidraw\",\"elements\":[{\"id\":\"b\",\"type\":\"rectangle\",\"x\":0,\"y\":0,\"width\":100,\"height\":50,\"angle\":0,\"isDeleted\":false,\"backgroundColor\":\"#a5d8ff\",\"strokeColor\":\"#1e1e1e\"}],\"appState\":{}}\n---\n{canvas: d}\n\nprose\n";
+
+    fn box_x(text: &str) -> f64 {
+        let v = crate::canvas_payload::read_payload(text, "d").expect("payload");
+        v["elements"][0]["x"].as_f64().expect("x")
+    }
+
+    #[gpui_kit::test]
+    fn canvas_edits_are_written_into_the_note(cx: &mut TestAppContext) {
+        let f = setup(cx, "canvas", &[("n.md", DRAWING_NOTE)]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.open_canvas("d", window, cx);
+            assert_eq!(ws.view, View::Canvas);
+            let (_, editor) = ws.canvas.as_ref().expect("canvas open").clone_parts();
+            editor.update(cx, |e, cx| {
+                e.ctl.cam = crate::canvas_tool::Camera::default();
+                let o = e.ctl.pointer_down([10.0, 10.0], false, 1);
+                e.apply(o, window, cx);
+                let o = e.ctl.pointer_move([50.0, 30.0], false);
+                e.apply(o, window, cx);
+                let o = e.ctl.pointer_up([50.0, 30.0]);
+                e.apply(o, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert_eq!(box_x(&saved), 40.0, "the moved box is saved in the payload");
+        assert!(
+            saved.ends_with("---\n{canvas: d}\n\nprose\n"),
+            "prose untouched: {saved}"
+        );
+        assert!(
+            saved.starts_with("---\ntitle: D\ncanvases:\n  d: {"),
+            "{saved}"
+        );
+
+        // Editing the note text afterwards must keep the NEW drawing.
+        with_ws(cx, &f, |ws, window, cx| ws.close_canvas(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "");
+        type_text(cx, &f, "");
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "more");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert!(saved.ends_with("prose\nmore"), "{saved}");
+        assert_eq!(box_x(&saved), 40.0, "the text edit kept the edited drawing");
+        with_ws(cx, &f, |ws, _, _| assert_eq!(ws.view, View::Note));
+    }
+
+    #[gpui_kit::test]
+    fn the_canvas_answers_real_mouse_events(cx: &mut TestAppContext) {
+        let f = setup(cx, "mouse", &[("n.md", DRAWING_NOTE)]);
+        let editor = with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.open_canvas("d", window, cx);
+            ws.canvas.as_ref().expect("open").clone_parts().1
+        });
+        cx.run_until_parked();
+        // Let the first paint record the canvas bounds, then fit.
+        cx.update_window(f.window, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+        let (b, cam) = cx.update(|cx| {
+            let e = editor.read(cx);
+            (e.canvas_bounds(), e.ctl.cam)
+        });
+        assert!(
+            f32::from(b.size.width) > 0.0,
+            "the canvas was painted and measured"
+        );
+        // Window position of scene point (s) through the editor camera.
+        let at = |s: [f64; 2]| {
+            point(
+                b.origin.x + px(((s[0] - cam.x) * cam.zoom) as f32),
+                b.origin.y + px(((s[1] - cam.y) * cam.zoom) as f32),
+            )
+        };
+        let (from, to) = (at([20.0, 20.0]), at([60.0, 40.0]));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        let x = box_x(&saved);
+        assert!(
+            (x - 40.0).abs() < 0.01,
+            "dragging with the mouse moved the box by 40: x = {x}"
+        );
     }
 
     #[gpui_kit::test]
