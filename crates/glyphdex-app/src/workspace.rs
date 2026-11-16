@@ -43,8 +43,11 @@ const WATCH_POLL: Duration = Duration::from_millis(400);
 /// The Tasks plugin follows the Obsidian locale; Sunday is inferred (Phase 1 report).
 const FIRST_DAY: Weekday = Weekday::Sun;
 
-/// Supplied 64 px app icon (iconset `icon_32x32@2x`), shown at 24 px (retina 2x).
-const BRAND_ICON_PNG: &[u8] = include_bytes!("../assets/brand/glyphdex-64.png");
+/// The Glyphdex symbol (`assets/logo/glyphdex-symbol.svg`), exported at 48 px
+/// with rsvg-convert and shown at 24 px (retina 2x). Exported at the display
+/// size because GPUI renders an SVG image at about 1024 px and then shrinks it,
+/// which looks poor at sidebar size.
+const BRAND_ICON_PNG: &[u8] = include_bytes!("../assets/brand/glyphdex-symbol-48.png");
 const BRAND_ICON_SIZE: f32 = 24.0;
 static BRAND_ICON: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
     std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, BRAND_ICON_PNG.to_vec()))
@@ -1835,10 +1838,15 @@ mod ui_tests {
     }
 
     #[test]
-    fn brand_icon_is_a_64px_png() {
+    fn brand_icon_is_a_48px_png_twice_its_display_size() {
         let b = BRAND_ICON_PNG;
         assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
         let dim = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
-        assert_eq!((dim(16), dim(20)), (64, 64), "IHDR width and height");
+        assert_eq!((dim(16), dim(20)), (48, 48), "IHDR width and height");
+        assert_eq!(
+            dim(16) as f32,
+            BRAND_ICON_SIZE * 2.0,
+            "retina 2x of the display size"
+        );
     }
 }

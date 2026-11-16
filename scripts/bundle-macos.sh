@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build Glyphdex.app: compile the app, build Glyphdex.icns from the supplied
-# iconset (assets/brand, see docs/14-brand-assets.md), and assemble the bundle.
+# iconset (assets/app-icon, see docs/14-brand-assets.md), and assemble the bundle.
 #
 # Usage: scripts/bundle-macos.sh [debug|release]   (default: release)
 set -euo pipefail
 
 PROFILE="${1:-release}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ICONSET="$ROOT/assets/brand/Glyphdex.iconset"
+ICONSET="$ROOT/assets/app-icon/Glyphdex.iconset"
 OUT="$ROOT/target/bundle"
 APP="$OUT/Glyphdex.app"
 VERSION="$(cargo metadata --no-deps --format-version 1 --manifest-path "$ROOT/Cargo.toml" \
