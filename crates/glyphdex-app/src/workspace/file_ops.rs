@@ -1,5 +1,5 @@
 //! Vault file management from the sidebar: delete notes and folders (moved
-//! to the macOS Trash, so Finder's Put Back restores them), and create and
+//! to the macOS Trash, so they can be dragged back out), and create and
 //! rename folders. A folder rename moves every note inside it and rewrites
 //! the links that pointed at them, like a note rename does.
 
@@ -14,8 +14,23 @@ use crate::{note_ops, session::Session};
 /// Moves a path to the Trash. Swappable so tests never touch the real Trash.
 pub(super) type Trasher = Rc<dyn Fn(&Path) -> Result<(), String>>;
 
+/// The system Trash through `NSFileManager.trashItemAtURL`. The `trash`
+/// crate's default asks Finder over AppleScript, which macOS refuses without
+/// Automation permission ("privilege violation", -10004). Trade-off: Finder's
+/// Put Back may not be offered; the item can still be dragged out of the Trash.
 pub(super) fn system_trash() -> Trasher {
-    Rc::new(|p: &Path| trash::delete(p).map_err(|e| e.to_string()))
+    Rc::new(|p: &Path| {
+        #[cfg(target_os = "macos")]
+        let ctx = {
+            use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
+            let mut c = trash::TrashContext::new();
+            c.set_delete_method(DeleteMethod::NsFileManager);
+            c
+        };
+        #[cfg(not(target_os = "macos"))]
+        let ctx = trash::TrashContext::new();
+        ctx.delete(p).map_err(|e| e.to_string())
+    })
 }
 
 /// A menu item's action on the workspace.
@@ -56,7 +71,7 @@ impl Workspace {
         let (name, detail) = match entry {
             Entry::Note => (
                 note_ops::stem(&rel).to_string(),
-                "You can put it back from the Trash in Finder.".to_string(),
+                "You can drag it back out of the Trash.".to_string(),
             ),
             Entry::Folder => {
                 let n = self.notes_under(&rel).len();
@@ -64,7 +79,7 @@ impl Workspace {
                     note_ops::base_name(&rel).to_string(),
                     format!(
                         "The folder and everything in it ({n} note{}) go to the Trash. \
-                         You can put it back from the Trash in Finder.",
+                         You can drag it back out of the Trash.",
                         if n == 1 { "" } else { "s" }
                     ),
                 )
