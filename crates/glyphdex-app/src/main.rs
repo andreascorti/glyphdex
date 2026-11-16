@@ -44,6 +44,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             workspace::bind_keys(cx);
+            canvas::fonts::init(cx);
             // Follow the OS light/dark appearance (requirement R5).
             Theme::sync_system_appearance(None, cx);
 
