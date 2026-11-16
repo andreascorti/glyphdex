@@ -26,6 +26,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::*,
+    color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -35,6 +36,13 @@ use crate::{
     canvas::{Mapper, paint_mapped_except},
     canvas_tool::{Camera, CanvasCtl, Drag, Outcome, TextTarget, Tool},
 };
+
+/// Which colour a custom pick changes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ColorTarget {
+    Stroke,
+    Background,
+}
 
 pub enum CanvasEvent {
     /// The drawing changed; the payload is its one-line JSON.
@@ -54,6 +62,11 @@ pub struct CanvasEditor {
     text_target: Option<TextTarget>,
     /// The next editor opens with a character the user just typed.
     typed_first: bool,
+    stroke_picker: Entity<ColorPickerState>,
+    fill_picker: Entity<ColorPickerState>,
+    /// A custom colour picked but not yet applied: it lands as one undo step
+    /// when the picker closes, not once per slider movement.
+    pending_color: Option<(ColorTarget, String)>,
     fitted: bool,
     /// Last pointer position over the canvas (view space), for paste.
     last_pointer: Option<[f64; 2]>,
@@ -80,7 +93,34 @@ impl CanvasEditor {
                 }
             },
         );
+        let stroke_picker = cx.new(|cx| ColorPickerState::new(window, cx));
+        let fill_picker = cx.new(|cx| ColorPickerState::new(window, cx));
+        let mut subs = vec![sub];
+        for (picker, target) in [
+            (&stroke_picker, ColorTarget::Stroke),
+            (&fill_picker, ColorTarget::Background),
+        ] {
+            subs.push(cx.subscribe_in(
+                picker,
+                window,
+                move |this: &mut CanvasEditor, picker, event: &ColorPickerEvent, window, cx| {
+                    let ColorPickerEvent::Change(Some(c)) = event else {
+                        return;
+                    };
+                    let open = picker.read(cx).is_open();
+                    this.color_picked(target, hsla_to_hex(*c), open, window, cx);
+                },
+            ));
+            subs.push(cx.observe_in(picker, window, |this, picker, window, cx| {
+                if !picker.read(cx).is_open() {
+                    this.commit_color(window, cx);
+                }
+            }));
+        }
         Self {
+            stroke_picker,
+            fill_picker,
+            pending_color: None,
             ctl: CanvasCtl::new(drawing),
             bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
@@ -89,7 +129,7 @@ impl CanvasEditor {
             typed_first: false,
             fitted: false,
             last_pointer: None,
-            _subscriptions: vec![sub],
+            _subscriptions: subs,
         }
     }
 
@@ -155,6 +195,42 @@ impl CanvasEditor {
         self.apply(out, window, cx);
     }
 
+    /// The picker reported a colour. While it is open (slider drags) the
+    /// colour is only remembered; a palette click closes it in the same step
+    /// and applies at once.
+    fn color_picked(
+        &mut self,
+        target: ColorTarget,
+        hex: String,
+        picker_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_color = Some((target, hex));
+        if !picker_open {
+            self.commit_color(window, cx);
+        }
+    }
+
+    /// Apply the custom colour picked so far (one undo step).
+    fn commit_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, hex)) = self.pending_color.take() else {
+            return;
+        };
+        let patch = match target {
+            ColorTarget::Stroke => StylePatch {
+                stroke_color: Some(hex),
+                ..Default::default()
+            },
+            ColorTarget::Background => StylePatch {
+                background_color: Some(hex),
+                ..Default::default()
+            },
+        };
+        self.style(patch, window, cx);
+        self.focus(window, cx);
+    }
+
     fn cancel_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text_target = None;
         self.focus(window, cx);
@@ -163,6 +239,7 @@ impl CanvasEditor {
 
     /// Commit a text edit in progress before another action runs.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_color(window, cx);
         if self.text_target.is_some() {
             self.commit_text(window, cx);
         }
@@ -640,6 +717,7 @@ impl Render for CanvasEditor {
             }
         }
 
+        self.sync_pickers(window, cx);
         let ctl = &self.ctl;
         let frame = Frame {
             cam: ctl.cam,
@@ -770,6 +848,21 @@ const WIDTHS: [(f64, &str); 3] = [(1.0, "Thin"), (2.0, "Bold"), (4.0, "Extra bol
 const FONT_SIZES: [(f64, &str); 4] = [(16.0, "S"), (20.0, "M"), (28.0, "L"), (36.0, "XL")];
 const OPACITIES: [f64; 4] = [25.0, 50.0, 75.0, 100.0];
 
+/// `#rrggbb` (lowercase, alpha dropped: opacity is its own style), the
+/// format drawings use.
+fn hsla_to_hex(c: Hsla) -> String {
+    let c = c.to_rgb();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
+/// The selection colour when it is a real colour outside the preset swatches.
+fn custom_color<'a>(current: Option<&'a str>, presets: &[&str]) -> Option<&'a str> {
+    let c = current?;
+    let known = presets.iter().any(|p| p.eq_ignore_ascii_case(c));
+    (!known && crate::canvas::parse_color(c).is_some()).then_some(c)
+}
+
 fn hex_color(c: &str) -> Option<Hsla> {
     let (r, g, b, a) = crate::canvas::parse_color(c)?;
     let mut h: Hsla = rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).into();
@@ -812,6 +905,69 @@ impl CanvasEditor {
                 this.style(patch.clone(), window, cx);
             }))
             .child(content)
+    }
+
+    /// Show the selection's custom colour in each picker (not while one is
+    /// open: the user is choosing).
+    fn sync_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = self.ctl.panel_style();
+        for (state, color) in [
+            (
+                &self.stroke_picker,
+                custom_color(cur.stroke_color.as_deref(), &STROKES),
+            ),
+            (
+                &self.fill_picker,
+                custom_color(cur.background_color.as_deref(), &FILLS),
+            ),
+        ] {
+            let Some(want) = color.and_then(hex_color) else {
+                continue;
+            };
+            let (open, have) = {
+                let s = state.read(cx);
+                (s.is_open(), s.value().map(hsla_to_hex))
+            };
+            if !open && have.as_deref() != Some(hsla_to_hex(want).as_str()) {
+                state.update(cx, |s, cx| s.set_value(want, window, cx));
+            }
+        }
+    }
+
+    /// The custom-colour cell: "+" until the selection uses a colour outside
+    /// the presets, then a swatch of that colour, highlighted.
+    fn picker_cell(
+        &self,
+        id: &'static str,
+        state: &Entity<ColorPickerState>,
+        custom: bool,
+        tooltip: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .id(id)
+            .size(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(if custom {
+                rgb(ACCENT).into()
+            } else {
+                theme.border
+            })
+            .when(custom, |d| d.bg(theme.accent))
+            .hover(|d| d.bg(theme.accent))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+            })
+            .child(
+                ColorPicker::new(state)
+                    .small()
+                    .when(!custom, |p| p.icon(Icon::new(IconName::Plus))),
+            )
     }
 
     fn panel_row(title: &'static str, cx: &App) -> Div {
@@ -891,6 +1047,22 @@ impl CanvasEditor {
                 cx,
             ));
         }
+        let custom_stroke = custom_color(cur.stroke_color.as_deref(), &STROKES);
+        let custom_fill = custom_color(cur.background_color.as_deref(), &FILLS);
+        stroke = stroke.child(self.picker_cell(
+            "st-stroke-custom",
+            &self.stroke_picker,
+            custom_stroke.is_some(),
+            "Custom stroke colour",
+            cx,
+        ));
+        fill = fill.child(self.picker_cell(
+            "st-fill-custom",
+            &self.fill_picker,
+            custom_fill.is_some(),
+            "Custom background colour",
+            cx,
+        ));
         let mut widths = div().flex().gap_1();
         for (i, (w, tip)) in WIDTHS.into_iter().enumerate() {
             let p = StylePatch {
@@ -1316,6 +1488,96 @@ mod tests {
         assert!(!shown(cx), "nothing selected");
         double_click_gateway(cx, &f);
         assert!(!shown(cx), "hidden while editing");
+    }
+
+    #[test]
+    fn hex_conversion_round_trips() {
+        for c in [
+            "#000000", "#ffffff", "#1e1e1e", "#e03131", "#12ab9f", "#fe0001",
+        ] {
+            assert_eq!(hsla_to_hex(hex_color(c).expect("parses")), c);
+        }
+    }
+
+    #[test]
+    fn a_colour_outside_the_presets_is_custom() {
+        assert_eq!(custom_color(Some("#123456"), &STROKES), Some("#123456"));
+        assert_eq!(custom_color(Some("#E03131"), &STROKES), None, "preset");
+        assert_eq!(custom_color(Some("transparent"), &FILLS), None);
+        assert_eq!(custom_color(Some("nonsense"), &FILLS), None);
+        assert_eq!(custom_color(None, &FILLS), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_custom_colour_applies_once_when_the_picker_closes(cx: &mut TestAppContext) {
+        let f = open(cx);
+        let stroke = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                f.editor
+                    .read(cx)
+                    .ctl
+                    .editor
+                    .scene
+                    .get("g")
+                    .and_then(|g| g.stroke_color.clone())
+            })
+        };
+        let original = stroke(cx);
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.pointer_down([300.0, 50.0], false, 1);
+            e.apply(o, window, cx);
+            let o = e.ctl.pointer_up([300.0, 50.0]);
+            e.apply(o, window, cx);
+            // A slider drag: many colours while the picker is open.
+            for c in ["#102030", "#405060", "#123abc"] {
+                e.color_picked(ColorTarget::Stroke, c.into(), true, window, cx);
+            }
+        });
+        // The test window's picker is closed, so its observer applies the
+        // remembered colour; only the last one counts.
+        with_editor(cx, &f, |e, window, cx| e.commit_color(window, cx));
+        assert_eq!(stroke(cx).as_deref(), Some("#123abc"));
+        assert_eq!(*f.changed.borrow(), 1, "one change for the whole pick");
+        // One undo step restores the original colour.
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.undo();
+            e.apply(o, window, cx);
+        });
+        assert_eq!(stroke(cx), original);
+        // A palette pick closes the picker at once and applies at once.
+        with_editor(cx, &f, |e, window, cx| {
+            e.color_picked(ColorTarget::Stroke, "#abcdef".into(), false, window, cx);
+        });
+        assert_eq!(stroke(cx).as_deref(), Some("#abcdef"));
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_shows_a_selected_custom_colour_in_the_picker(cx: &mut TestAppContext) {
+        let f = open(cx);
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.pointer_down([300.0, 50.0], false, 1);
+            e.apply(o, window, cx);
+            let o = e.ctl.pointer_up([300.0, 50.0]);
+            e.apply(o, window, cx);
+            e.style(
+                StylePatch {
+                    background_color: Some("#13579b".into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            e.sync_pickers(window, cx);
+        });
+        let shown = cx.update(|cx| {
+            f.editor
+                .read(cx)
+                .fill_picker
+                .read(cx)
+                .value()
+                .map(hsla_to_hex)
+        });
+        assert_eq!(shown.as_deref(), Some("#13579b"));
     }
 
     #[gpui_kit::test]
