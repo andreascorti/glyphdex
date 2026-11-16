@@ -1,0 +1,7 @@
+//! glyphdex-core: note model, vault and SQLite index. No UI dependencies.
+
+pub mod note;
+pub mod task;
+
+pub use note::{Block, BlockKind, Note};
+pub use task::{Priority, Task, TaskState};

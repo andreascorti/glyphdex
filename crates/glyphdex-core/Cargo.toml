@@ -1,0 +1,17 @@
+[package]
+name = "glyphdex-core"
+description = "glyphdex core: note model, vault, SQLite index (no UI dependencies)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+notify = "=8.2.0"
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+serde_json = "=1.0.154"
+serde_yaml_ng = "=0.10.0"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
