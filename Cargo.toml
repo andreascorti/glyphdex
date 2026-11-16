@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/glyphdex-app"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+# gpui-kit pins the matching GPUI release (ADR 0007). Pinned exactly: pre-1.0,
+# upgrades are deliberate events.
+gpui-kit = "=0.9.1"

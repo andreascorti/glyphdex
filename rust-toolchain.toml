@@ -1,0 +1,5 @@
+[toolchain]
+# gpui-pre-macos 0.3.12 (via gpui-kit 0.9.1) needs Option::map_or_default,
+# stable since after 1.96. Pinned per project; the global default is untouched.
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]
