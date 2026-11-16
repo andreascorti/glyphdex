@@ -1,5 +1,5 @@
-//! The drawing font: Fondamento (SIL OFL 1.1, licence next to the font file),
-//! bundled so drawings look the same on every machine.
+//! The drawing font: Fondamento (SIL OFL 1.1), bundled in `glyphdex_draw::font`
+//! so drawings look the same on every machine and in exports.
 //!
 //! Call [`init`] once at app start, before the first canvas paints.
 //!
@@ -15,10 +15,8 @@ use std::{
 
 use gpui_kit::{App, SharedString};
 
-/// The one place to change to swap the drawing font (also the file below).
-pub const DRAWING_FAMILY: &str = "Fondamento";
-
-static DRAWING_FONT: &[u8] = include_bytes!("../../assets/fonts/fondamento/Fondamento-Regular.ttf");
+pub use glyphdex_draw::font::DRAWING_FAMILY;
+use glyphdex_draw::font::DRAWING_FONT;
 
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 
@@ -70,13 +68,6 @@ mod tests {
         }
         assert_eq!(family_for(Some(3)), "Menlo");
         assert_eq!(family_for(Some(2)), ".SystemUIFont");
-    }
-
-    #[test]
-    fn the_bundled_font_is_a_truetype_file_with_its_licence() {
-        assert_eq!(&DRAWING_FONT[..4], &[0, 1, 0, 0]);
-        let lic = include_str!("../../assets/fonts/fondamento/OFL.txt");
-        assert!(lic.contains("SIL OPEN FONT LICENSE"));
     }
 
     #[test]

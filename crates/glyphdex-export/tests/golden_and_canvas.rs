@@ -38,10 +38,12 @@ fn svg_markdown_golden() {
         "sample.out.md",
         std::str::from_utf8(&out.file("sample.md").unwrap().bytes).unwrap(),
     );
-    check(
-        "sample-diag1.svg",
-        std::str::from_utf8(&out.file("sample-diag1.svg").unwrap().bytes).unwrap(),
-    );
+    // The embedded font (~116 KB of base64) would bloat the golden; it has its
+    // own tests in glyphdex-draw, so only its presence is pinned here.
+    let svg = std::str::from_utf8(&out.file("sample-diag1.svg").unwrap().bytes).unwrap();
+    let (head, rest) = svg.split_once("base64,").expect("embedded font");
+    let (_, tail) = rest.split_once(')').unwrap();
+    check("sample-diag1.svg", &format!("{head}base64,<font>){tail}"));
     assert!(out.warnings.is_empty());
     assert_eq!(out.files.len(), 2, "one md and one svg, no other sidecars");
 }

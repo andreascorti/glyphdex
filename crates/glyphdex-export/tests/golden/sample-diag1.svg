@@ -1,9 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="428" height="108" viewBox="-24 -24 428 108">
 <rect x="-24" y="-24" width="428" height="108" fill="#ffffff"/>
+<style>@font-face{font-family:'Fondamento';src:url(data:font/ttf;base64,<font>) format('truetype');}</style>
 <rect x="0" y="0" width="120" height="60" rx="0" stroke="#1e1e1e" stroke-width="2" fill="#a5d8ff" stroke-linecap="round" stroke-linejoin="round" />
 <rect x="260" y="0" width="120" height="60" rx="0" stroke="#1e1e1e" stroke-width="2" fill="#b2f2bb" stroke-linecap="round" stroke-linejoin="round" />
 <path d="M120 30 L260 30" stroke="#1e1e1e" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M236.50768448035228 21.44949641685828 L260 30 L236.50768448035228 38.55050358314172" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-<text font-family="Helvetica, Arial, sans-serif" font-size="16" text-anchor="start" fill="#1e1e1e"><tspan x="30" y="35.2">gateway</tspan></text>
-<text font-family="Helvetica, Arial, sans-serif" font-size="16" text-anchor="start" fill="#1e1e1e"><tspan x="300" y="35.2">worker</tspan></text>
+<text font-family="Fondamento, 'Segoe Print', cursive" font-size="16" text-anchor="start" fill="#1e1e1e"><tspan x="30" y="35.2">gateway</tspan></text>
+<text font-family="Fondamento, 'Segoe Print', cursive" font-size="16" text-anchor="start" fill="#1e1e1e"><tspan x="300" y="35.2">worker</tspan></text>
 </svg>

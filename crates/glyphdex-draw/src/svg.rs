@@ -2,7 +2,7 @@
 //! hand-drawn look). Also the visual oracle for binding re-routing.
 //!
 //! shortcut: hachure and cross-hatch fills render as a flat tint, images as a
-//! placeholder box, fonts as generic sans-serif; upgrade with the real renderer.
+//! placeholder box; upgrade with the real renderer.
 
 use std::fmt::Write;
 
@@ -178,6 +178,10 @@ fn open_label_gap(out: &mut String, e: &Element, label: &Element) {
     );
 }
 
+fn font_family(e: &Element) -> Option<i64> {
+    e.extra.get("fontFamily").and_then(|v| v.as_i64())
+}
+
 fn element(out: &mut String, e: &Element, label: Option<&Element>) {
     let r = rot(e);
     match e.kind.as_str() {
@@ -256,8 +260,9 @@ fn element(out: &mut String, e: &Element, label: Option<&Element>) {
                 _ => ("start", e.x),
             };
             let fill = esc(e.stroke_color.as_deref().unwrap_or("#1e1e1e"));
+            let family = crate::font::css_stack(font_family(e));
             let mut t = format!(
-                r#"<text font-family="Helvetica, Arial, sans-serif" font-size="{fs}" text-anchor="{anchor}" fill="{fill}"{r}>"#
+                r#"<text font-family="{family}" font-size="{fs}" text-anchor="{anchor}" fill="{fill}"{r}>"#
             );
             for (i, line) in e.text.as_deref().unwrap_or("").lines().enumerate() {
                 let y = e.y + fs * 0.95 + i as f64 * fs * 1.25;
@@ -290,6 +295,13 @@ pub fn render_with(scene: &Scene, label_gap: bool) -> String {
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {w} {h}\">\n<rect x=\"{x0}\" y=\"{y0}\" width=\"{w}\" height=\"{h}\" fill=\"#ffffff\"/>\n"
     );
+    // Embedded only when some text draws in it: it costs ~116 KB of base64.
+    if scene
+        .live()
+        .any(|e| e.kind == "text" && crate::font::uses_drawing_font(font_family(e)))
+    {
+        let _ = writeln!(out, "<style>{}</style>", crate::font::font_face_css());
+    }
     for e in scene.live() {
         let label = (e.is_arrow())
             .then(|| crate::label::label_id(scene, &e.id))
@@ -306,6 +318,45 @@ pub fn render_with(scene: &Scene, label_gap: bool) -> String {
 mod tests {
     use super::*;
     use crate::schema;
+
+    fn svg_of(elements: &str) -> String {
+        let d = schema::parse(&format!(r#"{{"elements":[{elements}]}}"#)).unwrap();
+        render(&Scene::new(d))
+    }
+
+    fn text(ff: &str) -> String {
+        format!(r#"{{"id":"t","type":"text","x":0,"y":0,"width":5,"height":5,"text":"hi"{ff}}}"#)
+    }
+
+    #[test]
+    fn text_follows_the_font_family_mapping() {
+        for ff in [r#","fontFamily":1"#, r#","fontFamily":5"#, ""] {
+            let svg = svg_of(&text(ff));
+            assert!(
+                svg.contains(r#"font-family="Fondamento, 'Segoe Print', cursive""#),
+                "{ff}"
+            );
+        }
+        assert!(
+            svg_of(&text(r#","fontFamily":2"#))
+                .contains(r#"font-family="Helvetica, Arial, sans-serif""#)
+        );
+        assert!(svg_of(&text(r#","fontFamily":3"#)).contains("monospace\""));
+    }
+
+    #[test]
+    fn font_is_embedded_only_when_text_uses_it() {
+        let has = |s: &str| s.contains("@font-face") && s.contains("data:font/ttf;base64,");
+        assert!(has(&svg_of(&text(r#","fontFamily":1"#))));
+        assert!(has(&svg_of(&text(""))));
+        assert!(!has(&svg_of(&text(r#","fontFamily":3"#))));
+        assert!(!has(&svg_of(&text(r#","fontFamily":2"#))));
+        assert!(!has(&svg_of(
+            r#"{"id":"r","type":"rectangle","x":0,"y":0,"width":9,"height":9}"#
+        )));
+        let deleted = text(r#","fontFamily":1,"isDeleted":true"#);
+        assert!(!has(&svg_of(&deleted)));
+    }
 
     #[test]
     fn renders_shapes_and_escapes_text() {

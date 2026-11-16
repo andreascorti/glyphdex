@@ -8,6 +8,7 @@
 
 pub mod binding;
 pub mod edit;
+pub mod font;
 pub mod label;
 pub mod oracle;
 pub mod scene;
