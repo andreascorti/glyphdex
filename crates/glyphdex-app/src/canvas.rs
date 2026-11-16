@@ -10,6 +10,8 @@ use std::sync::Arc;
 use glyphdex_draw::{scene::Scene, schema::Element};
 use gpui_kit::*;
 
+pub mod fonts;
+
 /// Axis-aligned extent of a scene in scene units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extent {
@@ -384,13 +386,10 @@ fn paint_text(
     let Some(text) = e.text.as_deref() else {
         return;
     };
+    fonts::init(cx);
     let color = color.unwrap_or_else(black);
     let font_size = e.font_size.unwrap_or(16.0);
-    let family: SharedString = if e.extra.get("fontFamily").and_then(|v| v.as_i64()) == Some(3) {
-        "Menlo".into()
-    } else {
-        ".SystemUIFont".into()
-    };
+    let family = fonts::family_for(e.extra.get("fontFamily").and_then(|v| v.as_i64()));
     let line_h = font_size * 1.25;
     let align = match e.text_align.as_deref() {
         Some("center") => TextAlign::Center,

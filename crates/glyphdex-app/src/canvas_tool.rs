@@ -208,6 +208,7 @@ impl CanvasCtl {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64);
         editor.seed_ids(seed | 1);
+        editor.measure = crate::canvas::fonts::measure;
         Self {
             editor,
             tool: Tool::Select,

@@ -586,6 +586,7 @@ impl CanvasEditor {
                 .w(px(w))
                 .h(px(h))
                 .text_size(px(font))
+                .font_family(crate::canvas::fonts::DRAWING_FAMILY)
                 // A press inside the editor must not commit it (the canvas
                 // commits on any other press).
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
