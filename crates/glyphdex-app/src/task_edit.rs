@@ -27,11 +27,22 @@ pub fn line_start(text: &str, line: usize) -> Option<usize> {
 }
 
 /// Byte offset of the `[` of a list-item checkbox on `line`, if it is one:
-/// indentation, a marker (`-`, `*`, `+` or `1.` / `1)`), one or more spaces,
-/// then `[c]` with a single character inside.
+/// optional blockquote/callout prefixes (`> `, as the core task parser
+/// accepts), indentation, a marker (`-`, `*`, `+` or `1.` / `1)`), one or
+/// more spaces, then `[c]` with a single character inside.
 fn checkbox_at(line: &str) -> Option<usize> {
+    let mut quoted = line;
+    loop {
+        let t = quoted.trim_start();
+        match t.strip_prefix('>') {
+            Some(r) => quoted = r,
+            None => break,
+        }
+    }
+    let prefix = line.len() - quoted.len();
+    let line = quoted;
     let rest = line.trim_start();
-    let indent = line.len() - rest.len();
+    let indent = prefix + (line.len() - rest.len());
     let after_marker = if let Some(r) = rest.strip_prefix(['-', '*', '+']) {
         r
     } else {
@@ -139,6 +150,19 @@ mod tests {
             toggle_task("3. [ ] numbered", 0, true, today()).as_deref(),
             Some("3. [x] numbered ✅ 2026-11-16")
         );
+    }
+
+    #[test]
+    fn tasks_inside_callouts_and_quotes_toggle() {
+        assert_eq!(
+            toggle_task("> [!todo]\n> - [ ] in a callout\n", 1, true, today()).as_deref(),
+            Some("> [!todo]\n> - [x] in a callout ✅ 2026-11-16\n")
+        );
+        assert_eq!(
+            toggle_task(">> - [x] nested quote ✅ 2026-01-01\n", 0, false, today()).as_deref(),
+            Some(">> - [ ] nested quote\n")
+        );
+        assert_eq!(toggle_task("> just a quote\n", 0, true, today()), None);
     }
 
     #[test]
