@@ -7,6 +7,7 @@
 //! stored Excalidraw output). No GUI dependency.
 
 pub mod binding;
+pub mod edit;
 pub mod label;
 pub mod oracle;
 pub mod scene;

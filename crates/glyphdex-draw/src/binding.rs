@@ -304,7 +304,7 @@ pub fn global_points(arrow: &Element) -> Vec<P> {
 }
 
 /// Replace the global points and renormalize `x`, `y`, `points`, size.
-fn set_global_points(arrow: &mut Element, pts: &[P]) {
+pub(crate) fn set_global_points(arrow: &mut Element, pts: &[P]) {
     let o = pts[0];
     arrow.x = o[0];
     arrow.y = o[1];
@@ -377,7 +377,7 @@ pub fn reroute_arrow(scene: &mut Scene, arrow_id: &str, changed_id: &str) -> boo
     touched
 }
 
-fn arrows_bound_to(scene: &Scene, shape_id: &str) -> Vec<String> {
+pub(crate) fn arrows_bound_to(scene: &Scene, shape_id: &str) -> Vec<String> {
     scene
         .live()
         .filter(|a| a.is_arrow())
@@ -391,7 +391,7 @@ fn arrows_bound_to(scene: &Scene, shape_id: &str) -> Vec<String> {
         .collect()
 }
 
-fn bound_text_ids(scene: &Scene, shape_id: &str) -> Vec<String> {
+pub(crate) fn bound_text_ids(scene: &Scene, shape_id: &str) -> Vec<String> {
     scene.get(shape_id).map_or(vec![], |s| {
         s.bound_elements
             .iter()

@@ -24,7 +24,7 @@ pub const BOUND_TEXT_PADDING: f64 = 5.0;
 
 /// Cubic Bezier segments of the smoothed arrow curve, in element-local
 /// coordinates, one per consecutive point pair.
-fn curve_segments(pts: &[[f64; 2]]) -> Vec<[P; 4]> {
+pub(crate) fn curve_segments(pts: &[[f64; 2]]) -> Vec<[P; 4]> {
     let n = pts.len();
     (0..n - 1)
         .map(|i| {
@@ -43,7 +43,7 @@ fn curve_segments(pts: &[[f64; 2]]) -> Vec<[P; 4]> {
 
 /// `getBezierXY`: note Excalidraw weights `p3` by `(1-t)^3`, so `t = 1` is the
 /// segment start.
-fn bezier_xy(c: &[P; 4], t: f64) -> P {
+pub(crate) fn bezier_xy(c: &[P; 4], t: f64) -> P {
     let eq = |i: usize| {
         (1.0 - t).powi(3) * c[3][i]
             + 3.0 * t * (1.0 - t).powi(2) * c[2][i]

@@ -21,6 +21,28 @@ impl Scene {
         Self { drawing, index }
     }
 
+    /// Rebuild the id index after `drawing.elements` was edited directly.
+    pub fn reindex(&mut self) {
+        self.index = self
+            .drawing
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.clone(), i))
+            .collect();
+    }
+
+    /// Append an element on top of the z order.
+    pub fn push(&mut self, e: Element) {
+        self.index.insert(e.id.clone(), self.drawing.elements.len());
+        self.drawing.elements.push(e);
+    }
+
+    /// Serialize to Excalidraw JSON, unknown fields included.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        crate::schema::to_json(&self.drawing)
+    }
+
     pub fn get(&self, id: &str) -> Option<&Element> {
         self.index.get(id).map(|&i| &self.drawing.elements[i])
     }
