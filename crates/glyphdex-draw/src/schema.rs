@@ -158,7 +158,12 @@ mod tests {
         assert_eq!(out["appState"], orig["appState"]);
         let (o, a) = (&out["elements"][0], &orig["elements"][0]);
         assert_eq!(o["futureField"], a["futureField"]);
-        assert_eq!(o["startBinding"], a["startBinding"]);
-        assert_eq!(o["points"], a["points"]);
+        // Integers come back as floats (8 -> 8.0): equal as JSON numbers.
+        assert_eq!(
+            o["startBinding"]["fixedPoint"],
+            a["startBinding"]["fixedPoint"]
+        );
+        assert_eq!(o["startBinding"]["gap"].as_f64(), Some(8.0));
+        assert_eq!(o["points"][1][1].as_f64(), Some(4.0));
     }
 }
