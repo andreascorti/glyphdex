@@ -26,6 +26,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::*,
+    color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -35,6 +36,13 @@ use crate::{
     canvas::{Mapper, paint_mapped_except},
     canvas_tool::{Camera, CanvasCtl, Drag, Outcome, TextTarget, Tool},
 };
+
+/// Which colour a custom pick changes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ColorTarget {
+    Stroke,
+    Background,
+}
 
 pub enum CanvasEvent {
     /// The drawing changed; the payload is its one-line JSON.
@@ -52,6 +60,13 @@ pub struct CanvasEditor {
     focus: FocusHandle,
     text_input: Entity<InputState>,
     text_target: Option<TextTarget>,
+    /// The next editor opens with a character the user just typed.
+    typed_first: bool,
+    stroke_picker: Entity<ColorPickerState>,
+    fill_picker: Entity<ColorPickerState>,
+    /// A custom colour picked but not yet applied: it lands as one undo step
+    /// when the picker closes, not once per slider movement.
+    pending_color: Option<(ColorTarget, String)>,
     fitted: bool,
     /// Last pointer position over the canvas (view space), for paste.
     last_pointer: Option<[f64; 2]>,
@@ -59,6 +74,9 @@ pub struct CanvasEditor {
 }
 
 const ACCENT: u32 = 0x2563eb;
+
+/// Shown at the bottom-left while a single element is selected.
+const HINT: &str = "Double-click a shape or press Enter to write in it";
 
 impl CanvasEditor {
     pub fn new(drawing: Drawing, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -75,15 +93,43 @@ impl CanvasEditor {
                 }
             },
         );
+        let stroke_picker = cx.new(|cx| ColorPickerState::new(window, cx));
+        let fill_picker = cx.new(|cx| ColorPickerState::new(window, cx));
+        let mut subs = vec![sub];
+        for (picker, target) in [
+            (&stroke_picker, ColorTarget::Stroke),
+            (&fill_picker, ColorTarget::Background),
+        ] {
+            subs.push(cx.subscribe_in(
+                picker,
+                window,
+                move |this: &mut CanvasEditor, picker, event: &ColorPickerEvent, window, cx| {
+                    let ColorPickerEvent::Change(Some(c)) = event else {
+                        return;
+                    };
+                    let open = picker.read(cx).is_open();
+                    this.color_picked(target, hsla_to_hex(*c), open, window, cx);
+                },
+            ));
+            subs.push(cx.observe_in(picker, window, |this, picker, window, cx| {
+                if !picker.read(cx).is_open() {
+                    this.commit_color(window, cx);
+                }
+            }));
+        }
         Self {
+            stroke_picker,
+            fill_picker,
+            pending_color: None,
             ctl: CanvasCtl::new(drawing),
             bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
             text_input,
             text_target: None,
+            typed_first: false,
             fitted: false,
             last_pointer: None,
-            _subscriptions: vec![sub],
+            _subscriptions: subs,
         }
     }
 
@@ -112,11 +158,22 @@ impl CanvasEditor {
             Outcome::Redraw => {}
             Outcome::Changed => self.emit_changed(cx),
             Outcome::EditText { target, current } => {
+                // Existing text is selected so typing replaces it; a first
+                // typed character stays and the caret goes after it.
+                let select = !current.is_empty() && !self.typed_first;
+                self.typed_first = false;
                 self.text_target = Some(target);
-                self.text_input
-                    .update(cx, |s, cx| s.set_value(current, window, cx));
+                self.text_input.update(cx, |s, cx| {
+                    s.set_value(current, window, cx);
+                    if select {
+                        s.select_all(window, cx);
+                    }
+                });
+                // Focus after the press has been dispatched: the canvas area
+                // takes the focus back on mouse-down (its own focus handle),
+                // which would leave the editor deaf to typing.
                 let h = self.text_input.read(cx).focus_handle(cx);
-                window.focus(&h, cx);
+                window.defer(cx, move |window, cx| window.focus(&h, cx));
             }
         }
         cx.notify();
@@ -138,6 +195,42 @@ impl CanvasEditor {
         self.apply(out, window, cx);
     }
 
+    /// The picker reported a colour. While it is open (slider drags) the
+    /// colour is only remembered; a palette click closes it in the same step
+    /// and applies at once.
+    fn color_picked(
+        &mut self,
+        target: ColorTarget,
+        hex: String,
+        picker_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_color = Some((target, hex));
+        if !picker_open {
+            self.commit_color(window, cx);
+        }
+    }
+
+    /// Apply the custom colour picked so far (one undo step).
+    fn commit_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, hex)) = self.pending_color.take() else {
+            return;
+        };
+        let patch = match target {
+            ColorTarget::Stroke => StylePatch {
+                stroke_color: Some(hex),
+                ..Default::default()
+            },
+            ColorTarget::Background => StylePatch {
+                background_color: Some(hex),
+                ..Default::default()
+            },
+        };
+        self.style(patch, window, cx);
+        self.focus(window, cx);
+    }
+
     fn cancel_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text_target = None;
         self.focus(window, cx);
@@ -146,6 +239,7 @@ impl CanvasEditor {
 
     /// Commit a text edit in progress before another action runs.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_color(window, cx);
         if self.text_target.is_some() {
             self.commit_text(window, cx);
         }
@@ -254,6 +348,24 @@ impl CanvasEditor {
         }
         let m = ev.keystroke.modifiers;
         let cmd = m.platform || m.control;
+        if !cmd && !m.alt {
+            let typed = ev
+                .keystroke
+                .key_char
+                .as_deref()
+                .filter(|c| c.chars().all(|ch| !ch.is_control()));
+            let start = if k == "enter" {
+                self.ctl.edit_selected()
+            } else {
+                typed.and_then(|c| self.ctl.type_into_fresh_shape(c))
+            };
+            if let Some(out) = start {
+                self.typed_first = k != "enter";
+                cx.stop_propagation();
+                self.apply(out, window, cx);
+                return;
+            }
+        }
         let out = match (k, cmd, m.shift) {
             ("z", true, false) => self.ctl.undo(),
             ("z", true, true) | ("y", true, _) => self.ctl.redo(),
@@ -429,6 +541,23 @@ impl CanvasEditor {
             )
     }
 
+    /// Discoverability: how to write in the selected shape.
+    fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.text_target.is_some() || self.ctl.single_selected().is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .id("canvas-hint")
+                .absolute()
+                .left(px(12.0))
+                .bottom(px(10.0))
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(HINT),
+        )
+    }
+
     /// The input laid over the element being edited, at the camera zoom.
     fn render_inline_editor(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let target = self.text_target.as_ref()?;
@@ -457,6 +586,7 @@ impl CanvasEditor {
                 .w(px(w))
                 .h(px(h))
                 .text_size(px(font))
+                .font_family(crate::canvas::fonts::DRAWING_FAMILY)
                 // A press inside the editor must not commit it (the canvas
                 // commits on any other press).
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -588,6 +718,7 @@ impl Render for CanvasEditor {
             }
         }
 
+        self.sync_pickers(window, cx);
         let ctl = &self.ctl;
         let frame = Frame {
             cam: ctl.cam,
@@ -703,7 +834,8 @@ impl Render for CanvasEditor {
                     }))
                     .child(surface)
                     .children(self.render_inline_editor(cx))
-                    .children(self.render_style_panel(cx)),
+                    .children(self.render_style_panel(cx))
+                    .children(self.render_hint(cx)),
             )
     }
 }
@@ -716,6 +848,21 @@ const FILLS: [&str; 5] = ["transparent", "#ffc9c9", "#b2f2bb", "#a5d8ff", "#ffec
 const WIDTHS: [(f64, &str); 3] = [(1.0, "Thin"), (2.0, "Bold"), (4.0, "Extra bold")];
 const FONT_SIZES: [(f64, &str); 4] = [(16.0, "S"), (20.0, "M"), (28.0, "L"), (36.0, "XL")];
 const OPACITIES: [f64; 4] = [25.0, 50.0, 75.0, 100.0];
+
+/// `#rrggbb` (lowercase, alpha dropped: opacity is its own style), the
+/// format drawings use.
+fn hsla_to_hex(c: Hsla) -> String {
+    let c = c.to_rgb();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
+/// The selection colour when it is a real colour outside the preset swatches.
+fn custom_color<'a>(current: Option<&'a str>, presets: &[&str]) -> Option<&'a str> {
+    let c = current?;
+    let known = presets.iter().any(|p| p.eq_ignore_ascii_case(c));
+    (!known && crate::canvas::parse_color(c).is_some()).then_some(c)
+}
 
 fn hex_color(c: &str) -> Option<Hsla> {
     let (r, g, b, a) = crate::canvas::parse_color(c)?;
@@ -759,6 +906,69 @@ impl CanvasEditor {
                 this.style(patch.clone(), window, cx);
             }))
             .child(content)
+    }
+
+    /// Show the selection's custom colour in each picker (not while one is
+    /// open: the user is choosing).
+    fn sync_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = self.ctl.panel_style();
+        for (state, color) in [
+            (
+                &self.stroke_picker,
+                custom_color(cur.stroke_color.as_deref(), &STROKES),
+            ),
+            (
+                &self.fill_picker,
+                custom_color(cur.background_color.as_deref(), &FILLS),
+            ),
+        ] {
+            let Some(want) = color.and_then(hex_color) else {
+                continue;
+            };
+            let (open, have) = {
+                let s = state.read(cx);
+                (s.is_open(), s.value().map(hsla_to_hex))
+            };
+            if !open && have.as_deref() != Some(hsla_to_hex(want).as_str()) {
+                state.update(cx, |s, cx| s.set_value(want, window, cx));
+            }
+        }
+    }
+
+    /// The custom-colour cell: "+" until the selection uses a colour outside
+    /// the presets, then a swatch of that colour, highlighted.
+    fn picker_cell(
+        &self,
+        id: &'static str,
+        state: &Entity<ColorPickerState>,
+        custom: bool,
+        tooltip: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .id(id)
+            .size(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(if custom {
+                rgb(ACCENT).into()
+            } else {
+                theme.border
+            })
+            .when(custom, |d| d.bg(theme.accent))
+            .hover(|d| d.bg(theme.accent))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+            })
+            .child(
+                ColorPicker::new(state)
+                    .small()
+                    .when(!custom, |p| p.icon(Icon::new(IconName::Plus))),
+            )
     }
 
     fn panel_row(title: &'static str, cx: &App) -> Div {
@@ -838,6 +1048,22 @@ impl CanvasEditor {
                 cx,
             ));
         }
+        let custom_stroke = custom_color(cur.stroke_color.as_deref(), &STROKES);
+        let custom_fill = custom_color(cur.background_color.as_deref(), &FILLS);
+        stroke = stroke.child(self.picker_cell(
+            "st-stroke-custom",
+            &self.stroke_picker,
+            custom_stroke.is_some(),
+            "Custom stroke colour",
+            cx,
+        ));
+        fill = fill.child(self.picker_cell(
+            "st-fill-custom",
+            &self.fill_picker,
+            custom_fill.is_some(),
+            "Custom background colour",
+            cx,
+        ));
         let mut widths = div().flex().gap_1();
         for (i, (w, tip)) in WIDTHS.into_iter().enumerate() {
             let p = StylePatch {
@@ -1159,6 +1385,200 @@ mod tests {
         assert_eq!(label(cx, &f), "API Gateway");
         assert_eq!(editing(cx, &f), None);
         assert_eq!(*f.changed.borrow(), 1);
+    }
+
+    /// A real double-click at a view point, through the window.
+    fn real_double_click(cx: &mut TestAppContext, f: &Fx, x: f32, y: f32) {
+        let b = cx.update(|cx| f.editor.read(cx).canvas_bounds());
+        let at = point(b.origin.x + px(x), b.origin.y + px(y));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        for n in 1..=2 {
+            vcx.simulate_event(MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: n,
+                first_mouse: false,
+            });
+            vcx.simulate_event(MouseUpEvent {
+                position: at,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: n,
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_real_double_click_then_typing_then_enter_writes_inside_the_shape(cx: &mut TestAppContext) {
+        let f = open(cx);
+        real_double_click(cx, &f, 300.0, 50.0);
+        assert_eq!(editing(cx, &f), Some(TextTarget::Element("tg".into())));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        // The input has the focus: typing replaces the selected old label.
+        vcx.simulate_input("API");
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(label(cx, &f), "API");
+        assert_eq!(editing(cx, &f), None);
+        assert_eq!(*f.changed.borrow(), 1);
+    }
+
+    fn focus_canvas(cx: &mut TestAppContext, f: &Fx) {
+        with_editor(cx, f, |e, window, cx| e.focus(window, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_selected_shape_writes_in_it(cx: &mut TestAppContext) {
+        let f = open(cx);
+        focus_canvas(cx, &f);
+        let b = cx.update(|cx| f.editor.read(cx).canvas_bounds());
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_click(
+            point(b.origin.x + px(300.0), b.origin.y + px(50.0)),
+            Modifiers::default(),
+        );
+        assert!(cx.update(|cx| f.editor.update(cx, |e, cx| e.render_hint(cx).is_some())));
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(editing(cx, &f), Some(TextTarget::Element("tg".into())));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_input("Edge");
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(label(cx, &f), "Edge");
+        assert_eq!(editing(cx, &f), None);
+    }
+
+    #[gpui_kit::test]
+    fn typing_right_after_drawing_a_box_writes_its_label(cx: &mut TestAppContext) {
+        let f = open(cx);
+        focus_canvas(cx, &f);
+        let b = cx.update(|cx| f.editor.read(cx).canvas_bounds());
+        let at = |x: f32, y: f32| point(b.origin.x + px(x), b.origin.y + px(y));
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_keystrokes("r");
+        // Empty space below the demo drawing.
+        vcx.simulate_mouse_down(at(40.0, 500.0), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(at(200.0, 580.0), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(at(200.0, 580.0), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let id = cx.update(|cx| f.editor.read(cx).ctl.editor.selection.clone());
+        assert_eq!(id.len(), 1, "the new box is selected");
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        vcx.simulate_input("API");
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let text = cx.update(|cx| {
+            let ed = &f.editor.read(cx).ctl.editor;
+            ed.scene
+                .live()
+                .find(|e| e.container_id.as_deref() == Some(id[0].as_str()))
+                .and_then(|e| e.text.clone())
+        });
+        assert_eq!(text.as_deref(), Some("API"));
+    }
+
+    #[gpui_kit::test]
+    fn the_hint_shows_only_for_a_single_selection_outside_editing(cx: &mut TestAppContext) {
+        let f = open(cx);
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| f.editor.update(cx, |e, cx| e.render_hint(cx).is_some()))
+        };
+        assert!(!shown(cx), "nothing selected");
+        double_click_gateway(cx, &f);
+        assert!(!shown(cx), "hidden while editing");
+    }
+
+    #[test]
+    fn hex_conversion_round_trips() {
+        for c in [
+            "#000000", "#ffffff", "#1e1e1e", "#e03131", "#12ab9f", "#fe0001",
+        ] {
+            assert_eq!(hsla_to_hex(hex_color(c).expect("parses")), c);
+        }
+    }
+
+    #[test]
+    fn a_colour_outside_the_presets_is_custom() {
+        assert_eq!(custom_color(Some("#123456"), &STROKES), Some("#123456"));
+        assert_eq!(custom_color(Some("#E03131"), &STROKES), None, "preset");
+        assert_eq!(custom_color(Some("transparent"), &FILLS), None);
+        assert_eq!(custom_color(Some("nonsense"), &FILLS), None);
+        assert_eq!(custom_color(None, &FILLS), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_custom_colour_applies_once_when_the_picker_closes(cx: &mut TestAppContext) {
+        let f = open(cx);
+        let stroke = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                f.editor
+                    .read(cx)
+                    .ctl
+                    .editor
+                    .scene
+                    .get("g")
+                    .and_then(|g| g.stroke_color.clone())
+            })
+        };
+        let original = stroke(cx);
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.pointer_down([300.0, 50.0], false, 1);
+            e.apply(o, window, cx);
+            let o = e.ctl.pointer_up([300.0, 50.0]);
+            e.apply(o, window, cx);
+            // A slider drag: many colours while the picker is open.
+            for c in ["#102030", "#405060", "#123abc"] {
+                e.color_picked(ColorTarget::Stroke, c.into(), true, window, cx);
+            }
+        });
+        // The test window's picker is closed, so its observer applies the
+        // remembered colour; only the last one counts.
+        with_editor(cx, &f, |e, window, cx| e.commit_color(window, cx));
+        assert_eq!(stroke(cx).as_deref(), Some("#123abc"));
+        assert_eq!(*f.changed.borrow(), 1, "one change for the whole pick");
+        // One undo step restores the original colour.
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.undo();
+            e.apply(o, window, cx);
+        });
+        assert_eq!(stroke(cx), original);
+        // A palette pick closes the picker at once and applies at once.
+        with_editor(cx, &f, |e, window, cx| {
+            e.color_picked(ColorTarget::Stroke, "#abcdef".into(), false, window, cx);
+        });
+        assert_eq!(stroke(cx).as_deref(), Some("#abcdef"));
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_shows_a_selected_custom_colour_in_the_picker(cx: &mut TestAppContext) {
+        let f = open(cx);
+        with_editor(cx, &f, |e, window, cx| {
+            let o = e.ctl.pointer_down([300.0, 50.0], false, 1);
+            e.apply(o, window, cx);
+            let o = e.ctl.pointer_up([300.0, 50.0]);
+            e.apply(o, window, cx);
+            e.style(
+                StylePatch {
+                    background_color: Some("#13579b".into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            e.sync_pickers(window, cx);
+        });
+        let shown = cx.update(|cx| {
+            f.editor
+                .read(cx)
+                .fill_picker
+                .read(cx)
+                .value()
+                .map(hsla_to_hex)
+        });
+        assert_eq!(shown.as_deref(), Some("#13579b"));
     }
 
     #[gpui_kit::test]

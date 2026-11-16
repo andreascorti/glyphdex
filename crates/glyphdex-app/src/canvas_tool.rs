@@ -193,6 +193,8 @@ pub struct CanvasCtl {
     down_at: Option<P>,
     /// A drag changed the scene since the last pointer-down (persist on up).
     dirty: bool,
+    /// The shape just drawn: typing right now starts its label.
+    fresh_shape: Option<String>,
 }
 
 fn dist(a: P, b: P) -> f64 {
@@ -206,6 +208,7 @@ impl CanvasCtl {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64);
         editor.seed_ids(seed | 1);
+        editor.measure = crate::canvas::fonts::measure;
         Self {
             editor,
             tool: Tool::Select,
@@ -213,7 +216,30 @@ impl CanvasCtl {
             drag: Drag::None,
             down_at: None,
             dirty: false,
+            fresh_shape: None,
         }
+    }
+
+    /// Enter on a single selected shape, arrow or text: edit its text (the
+    /// label is created when missing).
+    pub fn edit_selected(&mut self) -> Option<Outcome> {
+        let id = self.single_selected()?.id.clone();
+        self.fresh_shape = None;
+        Some(self.text_target_for(&id))
+    }
+
+    /// A printable key right after a shape was drawn starts its label with
+    /// that character.
+    pub fn type_into_fresh_shape(&mut self, first: &str) -> Option<Outcome> {
+        let id = self.fresh_shape.take()?;
+        let sel = self.single_selected()?;
+        if sel.id != id || sel.kind == "text" {
+            return None;
+        }
+        Some(Outcome::EditText {
+            target: TextTarget::NewLabel(id),
+            current: first.to_string(),
+        })
     }
 
     fn tol(&self) -> f64 {
@@ -283,6 +309,7 @@ impl CanvasCtl {
         let s = self.cam.to_scene(view);
         self.down_at = Some(view);
         self.dirty = false;
+        self.fresh_shape = None;
         if self.tool != Tool::Select {
             if self.tool == Tool::Text {
                 self.drag = Drag::None;
@@ -456,6 +483,7 @@ impl CanvasCtl {
                 if made.is_some() {
                     // Like Excalidraw: back to Select after drawing one shape.
                     self.tool = Tool::Select;
+                    self.fresh_shape = made;
                     Outcome::Changed
                 } else {
                     Outcome::Redraw
