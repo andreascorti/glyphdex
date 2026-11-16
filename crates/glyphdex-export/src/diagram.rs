@@ -79,11 +79,14 @@ pub struct Png {
     pub display_height: u32,
 }
 
-/// Rasterises an SVG to PNG. System fonts are loaded for text labels.
+/// Rasterises an SVG to PNG. System fonts and the bundled drawing font are
+/// loaded for text labels (usvg ignores the SVG's own `@font-face`).
 pub fn svg_to_png(svg: &str) -> Result<Png, ExportError> {
     let err = |e: &dyn std::fmt::Display| ExportError::Raster(e.to_string());
     let mut opt = usvg::Options::default();
     opt.fontdb_mut().load_system_fonts();
+    opt.fontdb_mut()
+        .load_font_data(glyphdex_draw::font::DRAWING_FONT.to_vec());
     let tree = usvg::Tree::from_str(svg, &opt).map_err(|e| err(&e))?;
     let size = tree.size();
     let scale = SCALE.min(MAX_SIDE / size.width().max(size.height()));
@@ -128,6 +131,23 @@ mod tests {
             !svg.contains("#eef1f5"),
             "placeholder rect must be replaced"
         );
+    }
+
+    fn ink(text_family: i64) -> Vec<u8> {
+        let svg = canvas_svg(
+            "d",
+            &json!({"elements":[{"id":"t","type":"text","x":0,"y":0,"width":200,"height":30,
+            "text":"Gateway Service","fontSize":24,"fontFamily":text_family}]}),
+        )
+        .unwrap();
+        svg_to_png(&svg).unwrap().bytes
+    }
+
+    #[test]
+    fn png_text_uses_the_bundled_font() {
+        // Same text, same box: only the family differs, so equal bytes would
+        // mean the drawing font was not picked up.
+        assert_ne!(ink(1), ink(2));
     }
 
     #[test]
