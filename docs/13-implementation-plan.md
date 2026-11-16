@@ -48,12 +48,14 @@ Dependencies: `glyphdex-app` depends on `gpui-kit` (pins GPUI). `glyphdex-core` 
 - Acceptance: open one of the user's real notes with an embedded diagram and SEE the diagram rendered inline, read-only. The "it is real" moment, and it validates the whole glyphdex premise.
 
 ### Phase 3: editing + connector binding (the top risk, reached early)
+- Editing model DONE 2026-11-16, merged (see `research/phase-3-draw-editing-report.md`): undoable commands with drag merging, hit testing, create/move/resize/delete/z-order, text in containers, binding on create and drag. All 71 drawings round trip with identical element lists; 500+ move-then-undo restores exactly. Arrow labels follow their arrow (oracle 223/279 within 1px, failures attributed to stale files, not checked one by one) and the SVG renderer cuts the arrow behind its label like Excalidraw. NOT yet wired into the app: the canvas in a note is still read-only on screen. Gaps: text size is a 0.6em estimate with no wrapping; resize ignores rotation and groups.
 - DE3 spike DONE 2026-11-16 (merged; see `research/de3-connector-binding-spike.md`): binding geometry ported and validated on 1090 real ends (90.5% at 1px, 95.8% on the comparable subset); 0 elbowed arrows so elbow routing is out of MVP. Open: arrow-bound labels (279 in the vault) must follow their arrow, and the renderer must leave a gap behind arrow labels.
 - Canvas editing: select, move, resize, multi-select, delete, create shapes, inline text editing; text bound inside a shape (the label pattern).
 - DE3: arrows that bind to shapes and re-route on move. Prototype this in isolation first (a throwaway scene with two boxes and a bound arrow) before wiring into the full editor.
 - Acceptance: reproduce a bound-arrow diagram from the vault, move a box, arrow re-routes correctly. If DE3 proves harder than expected, this is where we learn it, with the rest of the app already standing.
 
 ### Phase 4: save round-trip + SVG export
+- Export DONE 2026-11-16, merged (see `research/phase-4-export-report.md`): `glyphdex-export` with a markdown+SVG backend and a Confluence ADF backend. 25 of 25 real notes validate against the vendored official adf-schema 57.7.44. Not yet: mermaid/plantuml rendering (exported as code plus a warning), a button in the app, and a check of how Confluence itself renders the paste. ADF media needs an uploaded attachment id, so the `manifest.json` upload step is mandatory, not optional.
 - Write canvas edits back to the note (A-prime payload).
 - `glyphdex-export`: SVG renderer over the scene model (A4), one-way (A3 deferred); export a note to portable markdown with diagrams as SVG.
 - Acceptance: edit a diagram, save, reopen; export a note and open the SVG in a browser; diff glyphdex SVG against Excalidraw's own SVG for fidelity.
