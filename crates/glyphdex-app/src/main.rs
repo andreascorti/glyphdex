@@ -12,9 +12,12 @@
 //! until you trust it; saves refuse to overwrite a file that changed on disk.
 
 mod agenda;
+mod app_assets;
 mod canvas;
 mod canvas_editor;
 mod canvas_payload;
+#[cfg(test)]
+mod canvas_perf;
 mod canvas_plugin;
 mod canvas_tool;
 mod edit_view;
@@ -35,34 +38,36 @@ fn main() {
         .nth(1)
         .or_else(|| std::env::var_os("GLYPHDEX_VAULT"));
 
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        // Follow the OS light/dark appearance (requirement R5).
-        Theme::sync_system_appearance(None, cx);
+    gpui_kit::application()
+        .with_assets(app_assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            // Follow the OS light/dark appearance (requirement R5).
+            Theme::sync_system_appearance(None, cx);
 
-        let vault = match vault_arg.map(Vault::open) {
-            Some(Ok(vault)) => Some(vault),
-            Some(Err(e)) => {
-                eprintln!("glyphdex: cannot open the vault ({e}); showing the demo note");
-                None
-            }
-            None => None,
-        };
+            let vault = match vault_arg.map(Vault::open) {
+                Some(Ok(vault)) => Some(vault),
+                Some(Err(e)) => {
+                    eprintln!("glyphdex: cannot open the vault ({e}); showing the demo note");
+                    None
+                }
+                None => None,
+            };
 
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("Glyphdex".into()),
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Glyphdex".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            let index_file = vault.as_ref().and_then(workspace::index_path);
-            cx.new(|cx| Workspace::new(vault, index_file, window, cx))
-        })
-        .expect("failed to open the glyphdex window");
-        cx.activate(true);
-    });
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                let index_file = vault.as_ref().and_then(workspace::index_path);
+                cx.new(|cx| Workspace::new(vault, index_file, window, cx))
+            })
+            .expect("failed to open the glyphdex window");
+            cx.activate(true);
+        });
 }
 
 #[cfg(test)]
