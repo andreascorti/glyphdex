@@ -36,6 +36,57 @@ use crate::{
 
 mod home_view;
 
+gpui_kit::actions!(
+    glyphdex,
+    [
+        NewNote,
+        ToggleEditMode,
+        InsertDrawing,
+        FocusSearch,
+        GoHome,
+        RenameNote
+    ]
+);
+
+/// App-wide shortcuts. Call once at start, after `gpui_kit::init`.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-n", NewNote, None),
+        KeyBinding::new("cmd-e", ToggleEditMode, None),
+        KeyBinding::new("cmd-shift-d", InsertDrawing, None),
+        KeyBinding::new("cmd-o", FocusSearch, None),
+        KeyBinding::new("cmd-shift-f", FocusSearch, None),
+        KeyBinding::new("cmd-shift-h", GoHome, None),
+        KeyBinding::new("f2", RenameNote, None),
+    ]);
+}
+
+/// A note being dragged in the sidebar tree.
+#[derive(Clone)]
+struct DraggedNote {
+    rel: String,
+    title: String,
+}
+
+/// What follows the pointer while a note is dragged.
+struct DragChip(String);
+
+impl Render for DragChip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .text_sm()
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}
+
 const DEMO_NOTE: &str = include_str!("../assets/demo-note.md");
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
 /// How often the file watcher's events are collected (also a debounce).
@@ -130,9 +181,10 @@ pub struct Workspace {
     /// The drawing payload removed from the editor view (see `edit_view`).
     hidden: Option<Hidden>,
     tree: Option<TreeNode>,
-    /// "New note" name prompt in the sidebar.
-    new_note_input: Entity<InputState>,
-    creating_note: bool,
+    /// The open note's title, editable in place; confirming renames the file.
+    title_input: Entity<InputState>,
+    /// Root focus, so shortcuts work before anything else has focus.
+    focus: FocusHandle,
     /// Reports external changes to the vault; polled by `_watch_task`.
     watcher: Option<VaultWatcher>,
     _watch_task: Option<Task<()>>,
@@ -190,7 +242,8 @@ impl Workspace {
                 .soft_wrap(true)
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
-        let new_note_input = cx.new(|cx| InputState::new(window, cx).placeholder("New note name"));
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
+        let focus = cx.focus_handle();
 
         let subscriptions = vec![
             cx.subscribe_in(
@@ -214,13 +267,16 @@ impl Workspace {
                 },
             ),
             cx.subscribe_in(
-                &new_note_input,
+                &title_input,
                 window,
-                |this: &mut Workspace, state, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        let name = state.read(cx).value().to_string();
-                        this.create_note(&name, window, cx);
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        this.commit_title(window, cx);
+                        let h = this.editor.read(cx).focus_handle(cx);
+                        window.focus(&h, cx);
                     }
+                    InputEvent::Blur => this.commit_title(window, cx),
+                    _ => {}
                 },
             ),
         ];
@@ -282,8 +338,8 @@ impl Workspace {
             save_task: None,
             hidden: None,
             tree: None,
-            new_note_input,
-            creating_note: false,
+            title_input,
+            focus,
             watcher,
             _watch_task: watch_task,
             canvas: None,
@@ -292,6 +348,7 @@ impl Workspace {
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
+        window.focus(&ws.focus, cx);
         ws.refresh_home();
         ws
     }
@@ -323,7 +380,10 @@ impl Workspace {
             None => return,
         };
         self.reveal_in_tree(&rel);
+        let title = note_ops::stem(&rel).to_string();
         self.session = Session::open(Some(rel), text.clone());
+        self.title_input
+            .update(cx, |s, cx| s.set_value(title, window, cx));
         self.load_into_editor(text, window, cx);
         self.view = View::Note;
         self.notice = None;
@@ -432,6 +492,9 @@ impl Workspace {
                 self.flush_save(cx);
                 self.mode = Mode::Preview;
                 self.refresh_note();
+                // The editor leaves the tree; keep shortcuts live by
+                // handing focus back to the workspace root.
+                window.focus(&self.focus, cx);
             }
         }
         cx.notify();
@@ -590,35 +653,17 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn close_canvas(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_save(cx);
         self.canvas = None;
         self.view = View::Note;
         self.mode = Mode::Preview;
         self.refresh_note();
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    // ----- new note, insert drawing, file watcher ---------------------------
-
-    fn start_new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault.is_none() {
-            self.notice = Some("Open a vault to create notes".into());
-            cx.notify();
-            return;
-        }
-        self.creating_note = true;
-        self.new_note_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        let h = self.new_note_input.read(cx).focus_handle(cx);
-        window.focus(&h, cx);
-        cx.notify();
-    }
-
-    fn cancel_new_note(&mut self, cx: &mut Context<Self>) {
-        self.creating_note = false;
-        cx.notify();
-    }
+    // ----- new note, rename, move, insert drawing, file watcher --------------
 
     /// Folder new notes go to: the open note's folder, else the vault root.
     fn new_note_folder(&self) -> String {
@@ -628,14 +673,17 @@ impl Workspace {
             .map_or_else(String::new, |r| note_ops::folder_of(r).to_string())
     }
 
-    /// Create a note named `name` next to the open note and open it to edit.
-    pub fn create_note(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Create an "Untitled" note next to the open note, open it, and put the
+    /// caret in its title so the user names it by typing (Cmd+N).
+    pub fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(vault) = self.vault.clone() else {
+            self.notice = Some("Open a vault to create notes".into());
+            cx.notify();
             return;
         };
         let folder = self.new_note_folder();
         let existing = self.files.iter().map(|f| f.rel.as_str());
-        let rel = match note_ops::new_note_rel(existing, &folder, name) {
+        let rel = match note_ops::new_note_rel(existing, &folder, note_ops::UNTITLED) {
             Ok(rel) => rel,
             Err(e) => {
                 self.notice = Some(e);
@@ -643,17 +691,183 @@ impl Workspace {
                 return;
             }
         };
-        if let Err(e) = vault.write_atomic(&rel, &note_ops::new_note_text(name)) {
+        if let Err(e) = vault.write_atomic(&rel, "") {
             self.notice = Some(format!("Could not create {rel}: {e}"));
             cx.notify();
             return;
         }
-        self.creating_note = false;
         self.rescan_vault(&vault);
         self.open_path(&rel, window, cx);
         if self.mode == Mode::Preview {
             self.toggle_mode(window, cx);
         }
+        self.focus_title(window, cx);
+        cx.notify();
+    }
+
+    /// Put the caret in the note title with the name selected (F2).
+    pub fn focus_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != View::Note || self.session.rel.is_none() {
+            return;
+        }
+        let h = self.title_input.read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+        self.title_input
+            .update(cx, |s, cx| s.select_all(window, cx));
+    }
+
+    fn reset_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .session
+            .rel
+            .as_deref()
+            .map_or_else(String::new, |r| note_ops::stem(r).to_string());
+        self.title_input
+            .update(cx, |s, cx| s.set_value(name, window, cx));
+    }
+
+    /// The title was confirmed (Enter or focus left it): rename the file.
+    pub fn commit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.session.rel.clone() else {
+            return;
+        };
+        let typed = self.title_input.read(cx).value().to_string();
+        if typed.trim() == note_ops::stem(&rel) {
+            return;
+        }
+        let existing = self.files.iter().map(|f| f.rel.as_str());
+        match note_ops::rename_rel(existing, &rel, &typed) {
+            Ok(new) if new != rel => self.relocate(&rel, &new, window, cx),
+            Ok(_) => {}
+            Err(e) => {
+                self.notice = Some(e);
+                self.reset_title(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Move a note into `folder` ("" for the vault root), from a drag and drop.
+    pub fn move_note(
+        &mut self,
+        rel: &str,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self.files.iter().map(|f| f.rel.as_str());
+        match note_ops::move_rel(existing, rel, folder) {
+            Ok(new) if new != rel => self.relocate(rel, &new, window, cx),
+            Ok(_) => {}
+            Err(e) => {
+                self.notice = Some(e);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Rename or move `old` to `new` (vault paths) and rewrite every wikilink
+    /// that pointed at it, in all notes, including the moved note itself.
+    fn relocate(&mut self, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        // Pending edits go to disk first so nothing is lost or overwritten.
+        self.flush_save(cx);
+        let open_has_unsaved = self.session.needs_save();
+        let was_open = self.session.rel.as_deref() == Some(old);
+        let files_before = self.files.clone();
+
+        let (from, to) = match (vault.resolve(old), vault.resolve(new)) {
+            (Ok(a), Ok(b)) => (a, b),
+            _ => {
+                self.notice = Some(format!("Cannot move {old} to {new}"));
+                cx.notify();
+                return;
+            }
+        };
+        let case_only = old.to_lowercase() == new.to_lowercase();
+        if to.exists() && !case_only {
+            self.notice = Some(format!("{new} already exists"));
+            cx.notify();
+            return;
+        }
+        let moved = to
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::rename(&from, &to));
+        if let Err(e) = moved {
+            self.notice = Some(format!("Could not rename {old}: {e}"));
+            cx.notify();
+            return;
+        }
+        if was_open {
+            self.session.rel = Some(new.to_string());
+        }
+
+        let mut updated = 0;
+        let mut skipped: Vec<String> = Vec::new();
+        for f in &files_before {
+            let path = if f.rel == old {
+                new.to_string()
+            } else {
+                f.rel.clone()
+            };
+            let is_open = self.session.rel.as_deref() == Some(path.as_str());
+            let Ok(text) = vault.read(&path) else {
+                continue;
+            };
+            let Some(out) = note_ops::relink(&text, &files_before, old, new) else {
+                continue;
+            };
+            if is_open && open_has_unsaved {
+                skipped.push(path);
+                continue;
+            }
+            match vault.write_atomic(&path, &out) {
+                Ok(()) => {
+                    if f.rel != old {
+                        updated += 1;
+                    }
+                    if is_open {
+                        self.session = Session::open(Some(path.clone()), out.clone());
+                        self.load_into_editor(out, window, cx);
+                    }
+                }
+                Err(_) => skipped.push(path),
+            }
+        }
+
+        self.rescan_vault(&vault);
+        if was_open {
+            self.reveal_in_tree(new);
+            self.reset_title(window, cx);
+        }
+        self.refresh_note();
+        let what = if note_ops::folder_of(old) == note_ops::folder_of(new) {
+            format!("Renamed to \u{201c}{}\u{201d}", note_ops::stem(new))
+        } else {
+            let place = note_ops::folder_of(new);
+            format!(
+                "Moved to {}",
+                if place.is_empty() {
+                    "the vault root"
+                } else {
+                    place
+                }
+            )
+        };
+        let mut msg = what;
+        if updated > 0 {
+            msg.push_str(&format!(
+                ", links updated in {updated} note{}",
+                if updated == 1 { "" } else { "s" }
+            ));
+        }
+        if !skipped.is_empty() {
+            msg.push_str(&format!(". Links NOT updated in: {}", skipped.join(", ")));
+        }
+        self.notice = Some(msg);
         cx.notify();
     }
 
@@ -786,6 +1000,7 @@ impl Workspace {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let accent = theme.accent;
         let open_rel = self.session.rel.clone();
         let mut list = div().id("note-list").flex_1().overflow_y_scroll();
 
@@ -794,8 +1009,13 @@ impl Workspace {
                 let rel = node.rel.clone();
                 let is_dir = node.kind == TreeKind::Dir;
                 let is_open = !is_dir
-                    && self.view == View::Note
+                    && matches!(self.view, View::Note | View::Canvas)
                     && open_rel.as_deref() == Some(node.rel.as_str());
+                let drag = (!is_dir).then(|| DraggedNote {
+                    rel: node.rel.clone(),
+                    title: note_ops::stem(&node.rel).to_string(),
+                });
+                let drop_folder = is_dir.then(|| node.rel.clone());
                 let label = if is_dir {
                     let arrow = if self.expanded.contains(&node.rel) {
                         "▾"
@@ -812,6 +1032,7 @@ impl Workspace {
                 list = list.child(
                     div()
                         .id(("tree", i))
+                        .debug_selector(|| format!("tree-{}", node.rel))
                         .pl(px(8.0 + 14.0 * depth as f32))
                         .pr_2()
                         .py_0p5()
@@ -832,6 +1053,17 @@ impl Workspace {
                                 this.open_path(&rel, window, cx);
                             }
                         }))
+                        .when_some(drag, |d, payload| {
+                            d.on_drag(payload, |p: &DraggedNote, _, _, cx| {
+                                cx.new(|_| DragChip(p.title.clone()))
+                            })
+                        })
+                        .when_some(drop_folder, |d, folder| {
+                            d.drag_over::<DraggedNote>(move |st, _, _, _| st.bg(accent))
+                                .on_drop(cx.listener(move |this, n: &DraggedNote, window, cx| {
+                                    this.move_note(&n.rel, &folder, window, cx);
+                                }))
+                        })
                         .child(label),
                 );
             }
@@ -918,45 +1150,24 @@ impl Workspace {
                     .child(
                         Button::new("new-note")
                             .icon(Icon::new(IconName::FilePlus))
-                            .tooltip("New note")
+                            .tooltip("New note (Cmd+N)")
                             .ghost()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.start_new_note(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
                     ),
             )
-            .when(self.creating_note, |d| {
-                let folder = self.new_note_folder();
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                            if ev.keystroke.key == "escape" {
-                                this.cancel_new_note(cx);
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .child(Input::new(&self.new_note_input))
-                        .child(
-                            div()
-                                .px_2()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(if folder.is_empty() {
-                                    "Enter to create in the vault root, Esc to cancel".to_string()
-                                } else {
-                                    format!("Enter to create in {folder}, Esc to cancel")
-                                }),
-                        ),
-                )
-            })
             .child(
                 div()
+                    .id("vault-root")
                     .px_2()
+                    .py_0p5()
+                    .rounded_md()
                     .text_xs()
                     .text_color(theme.muted_foreground)
+                    // Drop a note here to move it to the vault root.
+                    .drag_over::<DraggedNote>(move |st, _, _, _| st.bg(accent))
+                    .on_drop(cx.listener(|this, d: &DraggedNote, window, cx| {
+                        this.move_note(&d.rel, "", window, cx);
+                    }))
                     .child(match &self.vault {
                         Some(v) => format!("{} notes · {}", self.files.len(), v.root().display()),
                         None => "demo note (no vault)".to_string(),
@@ -965,14 +1176,58 @@ impl Workspace {
             .child(list)
     }
 
+    /// Where the open note lives, for the header.
+    fn location(&self) -> String {
+        match self.session.rel.as_deref() {
+            None => "Demo note".to_string(),
+            Some(rel) => match note_ops::folder_of(rel) {
+                "" => "Vault root".to_string(),
+                folder => folder.replace('/', " / "),
+            },
+        }
+    }
+
+    /// The note title, editable in place: confirm with Enter, Esc reverts.
+    fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = div().px_8().pt_6().pb_1();
+        if self.session.rel.is_none() {
+            return row
+                .child(
+                    div()
+                        .text_3xl()
+                        .font_weight(FontWeight::BOLD)
+                        .child(self.note.title.clone()),
+                )
+                .into_any_element();
+        }
+        row.on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" {
+                this.reset_title(window, cx);
+                window.focus(&this.focus, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(
+            Input::new(&self.title_input)
+                .appearance(false)
+                .text_3xl()
+                .font_weight(FontWeight::BOLD),
+        )
+        .into_any_element()
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let title = match self.view {
             View::Home => "Home".to_string(),
-            View::Note => self.note.title.clone(),
+            View::Note => self.location(),
             View::Canvas => match &self.canvas {
-                Some((id, _, _)) => format!("{} · drawing {id}", self.note.title),
-                None => self.note.title.clone(),
+                Some((id, _, _)) => format!(
+                    "{} · {} · drawing {id}",
+                    self.location(),
+                    self.session.rel.as_deref().map_or("demo", note_ops::stem)
+                ),
+                None => self.location(),
             },
         };
         let status = if matches!(self.view, View::Note | View::Canvas) {
@@ -1005,7 +1260,7 @@ impl Workspace {
                             Button::new("insert-drawing")
                                 .icon(Icon::new(IconName::ImagePlus))
                                 .label("Drawing")
-                                .tooltip("Insert a drawing")
+                                .tooltip("Insert a drawing (Cmd+Shift+D)")
                                 .ghost()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.insert_drawing(window, cx);
@@ -1133,8 +1388,22 @@ impl Render for Workspace {
         let theme = cx.theme().clone();
         let body = match (self.view, self.mode) {
             (View::Home, _) => self.render_home(cx).into_any_element(),
-            (View::Note, Mode::Preview) => self.render_preview(cx).into_any_element(),
-            (View::Note, Mode::Edit) => self.render_editor().into_any_element(),
+            (View::Note, Mode::Preview) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.render_title(cx))
+                .child(self.render_preview(cx))
+                .into_any_element(),
+            (View::Note, Mode::Edit) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.render_title(cx))
+                .child(self.render_editor())
+                .into_any_element(),
             (View::Canvas, _) => match &self.canvas {
                 Some((_, editor, _)) => div()
                     .flex_1()
@@ -1148,6 +1417,30 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_row()
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleEditMode, window, cx| {
+                if this.view == View::Note {
+                    this.toggle_mode(window, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &InsertDrawing, window, cx| this.insert_drawing(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                let h = this.search.read(cx).focus_handle(cx);
+                window.focus(&h, cx);
+                this.search.update(cx, |s, cx| s.select_all(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &GoHome, window, cx| {
+                this.flush_save(cx);
+                this.refresh_home();
+                window.focus(&this.focus, cx);
+                this.view = View::Home;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &RenameNote, window, cx| this.focus_title(window, cx)))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_sidebar(cx))
@@ -1218,6 +1511,7 @@ mod ui_tests {
         }
         let vault = Vault::open(&dir).expect("open vault");
         cx.update(gpui_kit::init);
+        cx.update(bind_keys);
         let (window, ws) = cx.update(|cx| {
             let mut ws = None;
             let w = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -1653,8 +1947,18 @@ mod ui_tests {
         );
     }
 
+    fn set_title(cx: &mut TestAppContext, f: &Fixture, title: &str) {
+        let title = title.to_string();
+        with_ws(cx, f, move |ws, window, cx| {
+            ws.title_input
+                .update(cx, |s, cx| s.set_value(title, window, cx));
+            ws.commit_title(window, cx);
+        });
+        cx.run_until_parked();
+    }
+
     #[gpui_kit::test]
-    fn new_note_is_created_next_to_the_open_note_and_opened_to_edit(cx: &mut TestAppContext) {
+    fn new_note_starts_untitled_and_is_named_from_its_title(cx: &mut TestAppContext) {
         let f = setup(
             cx,
             "newnote",
@@ -1662,37 +1966,183 @@ mod ui_tests {
         );
         with_ws(cx, &f, |ws, window, cx| {
             ws.open_path("Area/a.md", window, cx);
-            ws.start_new_note(window, cx);
-            assert!(ws.creating_note);
-            ws.create_note("Idea", window, cx);
-            assert!(!ws.creating_note);
-            assert_eq!(
-                ws.session.rel.as_deref(),
-                Some("Area/Idea 2.md"),
-                "no clash"
-            );
-            assert_eq!(ws.mode, Mode::Edit, "opened ready to type");
-            assert!(
-                ws.files.iter().any(|n| n.rel == "Area/Idea 2.md"),
-                "listed at once"
-            );
-            // Bad names are refused with a message and nothing is written.
-            ws.create_note("../escape", window, cx);
-            assert!(ws.notice.is_some());
+            ws.new_note(window, cx);
+            assert_eq!(ws.session.rel.as_deref(), Some("Area/Untitled.md"));
+            assert_eq!(ws.mode, Mode::Edit);
+            assert_eq!(ws.title_input.read(cx).value().as_ref(), "Untitled");
         });
         assert_eq!(
-            fs::read_to_string(f.dir.join("Area/Idea 2.md")).unwrap(),
-            "# Idea\n\n"
+            fs::read_to_string(f.dir.join("Area/Untitled.md")).unwrap(),
+            ""
         );
+
+        // A clashing name is refused and the title reverts.
+        set_title(cx, &f, "Idea");
+        with_ws(cx, &f, |ws, _, cx| {
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("already exists")
+            );
+            assert_eq!(ws.title_input.read(cx).value().as_ref(), "Untitled");
+        });
         assert_eq!(
             fs::read_to_string(f.dir.join("Area/Idea.md")).unwrap(),
-            "x\n",
-            "untouched"
+            "x\n"
         );
+
+        set_title(cx, &f, "Plans");
+        assert!(f.dir.join("Area/Plans.md").exists());
+        assert!(!f.dir.join("Area/Untitled.md").exists());
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.rel.as_deref(), Some("Area/Plans.md"));
+            assert!(ws.files.iter().any(|n| n.rel == "Area/Plans.md"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn renaming_from_the_title_updates_links_everywhere(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "rename",
+            &[
+                ("Plan.md", "Self link [[Plan#Top]]\n"),
+                ("a.md", "see [[Plan]] and [[Plan|the plan]]\n"),
+                ("b/c.md", "- [ ] read [[Plan]]\n"),
+                ("untouched.md", "no links\n"),
+            ],
+        );
+        with_ws(cx, &f, |ws, window, cx| ws.open_path("Plan.md", window, cx));
+        set_title(cx, &f, "Roadmap");
+        let read = |p: &str| fs::read_to_string(f.dir.join(p)).unwrap();
+        assert!(!f.dir.join("Plan.md").exists());
+        assert_eq!(read("Roadmap.md"), "Self link [[Roadmap#Top]]\n");
+        assert_eq!(read("a.md"), "see [[Roadmap]] and [[Roadmap|the plan]]\n");
+        assert_eq!(read("b/c.md"), "- [ ] read [[Roadmap]]\n");
+        assert_eq!(read("untouched.md"), "no links\n");
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.rel.as_deref(), Some("Roadmap.md"));
+            assert_eq!(
+                ws.session.text, "Self link [[Roadmap#Top]]\n",
+                "open note follows"
+            );
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("links updated in 2 notes")
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn moving_a_note_keeps_title_links_and_rewrites_path_links(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "move",
+            &[
+                ("Inbox/Idea.md", "idea\n"),
+                ("Projects/p.md", "x\n"),
+                ("ref.md", "[[Idea]] and [[Inbox/Idea]]\n"),
+            ],
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.move_note("Inbox/Idea.md", "Projects", window, cx)
+        });
+        assert!(f.dir.join("Projects/Idea.md").exists());
+        assert!(!f.dir.join("Inbox/Idea.md").exists());
+        assert_eq!(
+            fs::read_to_string(f.dir.join("ref.md")).unwrap(),
+            "[[Idea]] and [[Projects/Idea]]\n"
+        );
+        // To the vault root, and a clash is refused.
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.move_note("Projects/Idea.md", "", window, cx);
+            assert!(ws.files.iter().any(|n| n.rel == "Idea.md"));
+        });
+        fs::write(f.dir.join("Projects/Idea.md"), "other\n").unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.rescan_vault(&ws.vault.clone().unwrap());
+            ws.move_note("Idea.md", "Projects", window, cx);
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("already has a note")
+            );
+        });
+        assert_eq!(fs::read_to_string(f.dir.join("Idea.md")).unwrap(), "idea\n");
+    }
+
+    #[gpui_kit::test]
+    fn dragging_a_note_onto_a_folder_moves_it(cx: &mut TestAppContext) {
+        let f = setup(cx, "dnd", &[("note.md", "n\n"), ("Dest/keep.md", "k\n")]);
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+        // Find the rows' on-screen positions from the rendered tree.
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        let note = vcx.debug_bounds("tree-note.md").map(|b| b.center());
+        let dest = vcx.debug_bounds("tree-Dest").map(|b| b.center());
+        let (note, dest) = (
+            note.expect("note row rendered"),
+            dest.expect("Dest row rendered"),
+        );
+        vcx.simulate_mouse_down(note, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(
+            point(note.x + px(5.0), note.y + px(5.0)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_move(dest, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(dest, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(f.dir.join("Dest/note.md").exists(), "dropped into Dest");
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_shortcuts(cx: &mut TestAppContext) {
+        let f = setup(cx, "keys", &[("a.md", "a\n")]);
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-n");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.rel.as_deref(), Some("Untitled.md"), "Cmd+N");
+            assert_eq!(ws.mode, Mode::Edit);
+        });
+        // Typing goes into the title; Enter renames and moves to the body.
+        cx.simulate_input(f.window, "Shortcuts");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
         assert!(
-            !f.dir.join("escape.md").exists()
-                && !f.dir.parent().unwrap().join("escape.md").exists()
+            f.dir.join("Shortcuts.md").exists(),
+            "named by typing the title"
         );
+        cx.simulate_keystrokes(f.window, "cmd-e");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.mode, Mode::Preview, "Cmd+E")
+        });
+        cx.simulate_keystrokes(f.window, "cmd-shift-h");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.view, View::Home, "Cmd+Shift+H")
+        });
+        with_ws(cx, &f, |ws, window, cx| ws.open_path("a.md", window, cx));
+        cx.simulate_keystrokes(f.window, "cmd-shift-d");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.view, View::Canvas, "Cmd+Shift+D")
+        });
+        // Leaving the drawing must not strand focus: shortcuts still fire.
+        with_ws(cx, &f, |ws, window, cx| ws.close_canvas(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-shift-h");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.view, View::Home, "after the canvas")
+        });
     }
 
     #[gpui_kit::test]

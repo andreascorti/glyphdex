@@ -43,6 +43,7 @@ fn main() {
         .with_assets(app_assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            workspace::bind_keys(cx);
             // Follow the OS light/dark appearance (requirement R5).
             Theme::sync_system_appearance(None, cx);
 
