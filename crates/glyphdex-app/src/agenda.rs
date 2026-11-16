@@ -82,12 +82,12 @@ pub fn classify(t: &TaskRow, today: NaiveDate, first_day: Weekday) -> Option<Buc
 }
 
 /// Tasks of one bucket, ordered: dated tasks by date, then priority, file and line.
-pub fn in_bucket<'a>(
-    tasks: &'a [TaskRow],
+pub fn in_bucket(
+    tasks: &[TaskRow],
     bucket: Bucket,
     today: NaiveDate,
     first_day: Weekday,
-) -> Vec<&'a TaskRow> {
+) -> Vec<&TaskRow> {
     let mut v: Vec<&TaskRow> = tasks
         .iter()
         .filter(|t| classify(t, today, first_day) == Some(bucket))
