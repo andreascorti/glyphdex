@@ -11,7 +11,7 @@ use chrono::{Local, NaiveDate, Weekday};
 use glyphdex_core::{
     BlockKind, Index, Note, Vault,
     index::{Backlink, SearchHit, TaskBuckets, TaskRow},
-    vault::NoteFile,
+    vault::{NoteFile, TreeKind, TreeNode},
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -24,9 +24,11 @@ use gpui_kit::*;
 
 use crate::{
     canvas_plugin::{CanvasPlugin, Scenes, load_scenes},
+    edit_view::{self, Hidden},
     home::{self, WEEKS},
     links,
     session::{SaveState, Session},
+    task_edit,
 };
 
 const DEMO_NOTE: &str = include_str!("../assets/demo-note.md");
@@ -42,6 +44,10 @@ pub struct LoadedNote {
     pub body: SharedString,
     pub scenes: Scenes,
     pub problems: Vec<String>,
+    /// Zero-based source line where `body` starts (after the frontmatter).
+    /// Wikilink rewriting never crosses lines, so body line N is source line
+    /// `body_line + N`.
+    pub body_line: usize,
 }
 
 pub fn load_note(rel: &str, source: &str, generation: u64) -> LoadedNote {
@@ -65,6 +71,7 @@ pub fn load_note(rel: &str, source: &str, generation: u64) -> LoadedNote {
         body: body.into(),
         scenes,
         problems,
+        body_line: task_edit::line_of(source, body_start),
     }
 }
 
@@ -98,6 +105,11 @@ pub struct Workspace {
     activity: std::collections::BTreeMap<NaiveDate, u32>,
     notice: Option<String>,
     save_task: Option<Task<()>>,
+    /// The drawing payload removed from the editor view (see `edit_view`).
+    hidden: Option<Hidden>,
+    tree: Option<TreeNode>,
+    /// Folder paths currently expanded in the sidebar tree.
+    expanded: std::collections::HashSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -192,8 +204,12 @@ impl Workspace {
             activity: Default::default(),
             notice: None,
             save_task: None,
+            hidden: None,
+            tree: None,
+            expanded: Default::default(),
             _subscriptions: subscriptions,
         };
+        ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
         ws.refresh_home();
         ws
@@ -204,15 +220,15 @@ impl Workspace {
     /// Put `text` in the editor and adopt whatever the editor normalizes it to
     /// as the session baseline, so merely opening never marks a note edited.
     fn load_into_editor(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        // The editor never shows the drawing JSON (the user edits drawings on
+        // the canvas); it is put back verbatim when the text is saved.
+        let (view, hidden) = edit_view::split(&text);
+        self.hidden = hidden;
         self.editor
-            .update(cx, |e, cx| e.set_value(text, window, cx));
+            .update(cx, |e, cx| e.set_value(view, window, cx));
         let normalized = self.editor.read(cx).value().to_string();
-        self.session.rebase(&normalized);
-    }
-
-    fn selected_index(&self) -> Option<usize> {
-        let rel = self.session.rel.as_deref()?;
-        self.files.iter().position(|f| f.rel == rel)
+        self.session
+            .rebase(&edit_view::join(&normalized, self.hidden.as_ref()));
     }
 
     pub fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,6 +241,7 @@ impl Workspace {
             Some(Err(e)) => format!("Could not read `{rel}`: {e}"),
             None => return,
         };
+        self.reveal_in_tree(&rel);
         self.session = Session::open(Some(rel), text.clone());
         self.load_into_editor(text, window, cx);
         self.view = View::Note;
@@ -276,7 +293,8 @@ impl Workspace {
     // ----- editing and saving ---------------------------------------------
 
     fn on_editor_change(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.session.set_text(text) {
+        let full = edit_view::join(text, self.hidden.as_ref());
+        if self.session.set_text(&full) {
             self.schedule_save(cx);
             cx.notify();
         }
@@ -312,6 +330,7 @@ impl Workspace {
             }
             if let Some(v) = &self.vault {
                 self.files = sorted_files(v);
+                self.tree = v.file_tree().ok();
             }
             self.refresh_home();
         }
@@ -334,6 +353,59 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Expand every folder above `rel` so the open note is visible.
+    fn reveal_in_tree(&mut self, rel: &str) {
+        let mut acc = String::new();
+        let parts: Vec<&str> = rel.split('/').collect();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            self.expanded.insert(acc.clone());
+        }
+    }
+
+    fn toggle_folder(&mut self, rel: &str, cx: &mut Context<Self>) {
+        if !self.expanded.remove(rel) {
+            self.expanded.insert(rel.to_string());
+        }
+        cx.notify();
+    }
+
+    /// A checkbox was clicked in the preview. `body_offset` is in the rendered
+    /// body; map it to the source line, rewrite that line like the Tasks
+    /// plugin (done date), and save at once.
+    fn toggle_task_at(
+        &mut self,
+        body_offset: usize,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = self.note.body_line + task_edit::line_of(&self.note.body, body_offset);
+        let today = Local::now().date_naive();
+        let Some(new_text) = task_edit::toggle_task(&self.session.text, line, checked, today)
+        else {
+            self.notice = Some("That checkbox is not a task line in the source".into());
+            cx.notify();
+            return;
+        };
+        if self.session.set_text(&new_text) {
+            let (view, hidden) = edit_view::split(&new_text);
+            self.hidden = hidden;
+            self.editor
+                .update(cx, |e, cx| e.set_value(view, window, cx));
+            self.save_now(cx);
+            self.notice = match self.session.state {
+                SaveState::Saved | SaveState::Unsaved => None,
+                ref s => Some(s.label()),
+            };
+            self.refresh_note();
+        }
+        cx.notify();
+    }
+
     fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.results = match (&self.index, query.trim().is_empty()) {
             (Some(ix), false) => ix.search(&query, 40).unwrap_or_default(),
@@ -345,29 +417,77 @@ impl Workspace {
 
     // ----- rendering --------------------------------------------------------
 
+    /// Visible tree rows (depth, node) in display order, honouring `expanded`.
+    fn tree_rows(&self) -> Vec<(usize, &TreeNode)> {
+        fn walk<'a>(
+            n: &'a TreeNode,
+            depth: usize,
+            expanded: &std::collections::HashSet<String>,
+            out: &mut Vec<(usize, &'a TreeNode)>,
+        ) {
+            for c in &n.children {
+                out.push((depth, c));
+                if c.kind == TreeKind::Dir && expanded.contains(&c.rel) {
+                    walk(c, depth + 1, expanded, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(root) = &self.tree {
+            walk(root, 0, &self.expanded, &mut out);
+        }
+        out
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let selected = self.selected_index();
+        let open_rel = self.session.rel.clone();
         let mut list = div().id("note-list").flex_1().overflow_y_scroll();
 
         if self.query.trim().is_empty() {
-            for (i, f) in self.files.iter().enumerate() {
+            for (i, (depth, node)) in self.tree_rows().into_iter().enumerate() {
+                let rel = node.rel.clone();
+                let is_dir = node.kind == TreeKind::Dir;
+                let is_open = !is_dir
+                    && self.view == View::Note
+                    && open_rel.as_deref() == Some(node.rel.as_str());
+                let label = if is_dir {
+                    let arrow = if self.expanded.contains(&node.rel) {
+                        "▾"
+                    } else {
+                        "▸"
+                    };
+                    format!("{arrow} {}", node.name)
+                } else {
+                    node.name
+                        .strip_suffix(".md")
+                        .unwrap_or(&node.name)
+                        .to_string()
+                };
                 list = list.child(
                     div()
-                        .id(("note", i))
-                        .px_2()
+                        .id(("tree", i))
+                        .pl(px(8.0 + 14.0 * depth as f32))
+                        .pr_2()
                         .py_0p5()
                         .rounded_md()
                         .text_sm()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .when(self.view == View::Note && selected == Some(i), |d| {
+                        .when(is_dir, |d| d.text_color(theme.muted_foreground))
+                        .when(is_open, |d| {
                             d.bg(theme.accent).text_color(theme.accent_foreground)
                         })
                         .hover(|d| d.bg(theme.accent))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| this.open(i, window, cx)))
-                        .child(f.rel.clone()),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if is_dir {
+                                this.toggle_folder(&rel, cx);
+                            } else {
+                                this.open_path(&rel, window, cx);
+                            }
+                        }))
+                        .child(label),
                 );
             }
         } else if self.results.is_empty() {
@@ -496,9 +616,16 @@ impl Workspace {
         let view = TextView::markdown(format!("note-{}", n.generation), n.body.clone())
             .markdown_extensions(extensions)
             .selectable(true)
-            .on_link_click(move |url, _event, window, cx| {
-                let url = url.to_string();
-                this.update(cx, |ws, cx| ws.follow_link(&url, window, cx));
+            .on_link_click({
+                let this = this.clone();
+                move |url, _event, window, cx| {
+                    let url = url.to_string();
+                    this.update(cx, |ws, cx| ws.follow_link(&url, window, cx));
+                }
+            })
+            .on_task_toggle(move |event, window, cx| {
+                let (start, checked) = (event.marker_range().start, event.checked());
+                this.update(cx, |ws, cx| ws.toggle_task_at(start, checked, window, cx));
             });
 
         let mut col = div().max_w(px(920.0)).child(view);
@@ -904,6 +1031,110 @@ mod ui_tests {
             ws.follow_link("glyphdex-note:nowhere", window, cx);
             assert_eq!(ws.session.rel.as_deref(), Some("sub/b.md"), "stays put");
             assert!(ws.notice.as_deref().unwrap_or("").contains("nowhere"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn editor_hides_drawing_json_but_saves_it_back(cx: &mut TestAppContext) {
+        let note = "---\ntitle: T\ncanvases:\n  d: {\"elements\":[]}\n---\n{canvas: d}\nbody\n";
+        let f = setup(cx, "hidejson", &[("n.md", note)]);
+        with_ws(cx, &f, |ws, window, cx| ws.open(0, window, cx));
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, cx| {
+            let shown = ws.editor.read(cx).value().to_string();
+            assert!(
+                !shown.contains("elements"),
+                "editor must not show drawing JSON: {shown}"
+            );
+            assert!(
+                shown.contains("title: T") && shown.contains("{canvas: d}"),
+                "{shown}"
+            );
+            assert_eq!(
+                ws.session.state,
+                SaveState::Clean,
+                "hiding the payload is not an edit"
+            );
+        });
+        // Edit the body: go to the end of the document, then type.
+        type_text(cx, &f, "");
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "more");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            "---\ntitle: T\ncanvases:\n  d: {\"elements\":[]}\n---\n{canvas: d}\nbody\nmore",
+            "the body edit is saved and the drawing payload is kept verbatim in place"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ticking_a_checkbox_writes_the_done_date_and_unticking_removes_it(cx: &mut TestAppContext) {
+        let note =
+            "---\ntitle: T\n---\nIntro with [[a link]]\n- [ ] first\n- [ ] second 📅 2026-12-01\n";
+        let f = setup(cx, "tick", &[("t.md", note)]);
+        let today = Local::now().date_naive();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            // Offset of the second checkbox in the rendered body (frontmatter
+            // removed, wikilink rewritten), exactly what the preview reports.
+            let body = ws.note.body.to_string();
+            let at = body.find("[ ] second").expect("second task in body");
+            ws.toggle_task_at(at, true, window, cx);
+        });
+        cx.run_until_parked();
+        let after = fs::read_to_string(f.dir.join("t.md")).unwrap();
+        assert_eq!(
+            after,
+            format!(
+                "---\ntitle: T\n---\nIntro with [[a link]]\n- [ ] first\n- [x] second 📅 2026-12-01 ✅ {today}\n"
+            ),
+            "only the clicked task changed, saved at once"
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            let body = ws.note.body.to_string();
+            let at = body.find("[x] second").expect("ticked task in body");
+            ws.toggle_task_at(at, false, window, cx);
+            assert!(ws.notice.is_none(), "{:?}", ws.notice);
+        });
+        cx.run_until_parked();
+        assert_eq!(fs::read_to_string(f.dir.join("t.md")).unwrap(), note);
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_is_a_folder_tree(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "tree",
+            &[
+                ("top.md", "x\n"),
+                ("Area/one.md", "x\n"),
+                ("Area/Sub/two.md", "x\n"),
+            ],
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            let names = |ws: &Workspace| -> Vec<String> {
+                ws.tree_rows()
+                    .iter()
+                    .map(|(d, n)| format!("{d}:{}", n.name))
+                    .collect()
+            };
+            assert_eq!(
+                names(ws),
+                ["0:Area", "0:top.md"],
+                "folders start collapsed, first"
+            );
+            ws.toggle_folder("Area", cx);
+            assert_eq!(names(ws), ["0:Area", "1:Sub", "1:one.md", "0:top.md"]);
+            ws.toggle_folder("Area", cx);
+            assert_eq!(names(ws), ["0:Area", "0:top.md"]);
+            ws.open_path("Area/Sub/two.md", window, cx);
+            assert_eq!(
+                names(ws),
+                ["0:Area", "1:Sub", "2:two.md", "1:one.md", "0:top.md"],
+                "opening a note reveals its folders"
+            );
         });
     }
 

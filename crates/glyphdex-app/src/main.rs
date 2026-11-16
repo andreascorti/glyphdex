@@ -13,9 +13,11 @@
 
 mod canvas;
 mod canvas_plugin;
+mod edit_view;
 mod home;
 mod links;
 mod session;
+mod task_edit;
 mod workspace;
 
 use glyphdex_core::Vault;
