@@ -391,7 +391,8 @@ fn insert_placeholder(view: &str, cursor: Option<usize>, id: &str) -> String {
             lead.push_str(nl);
         }
     }
-    let trail = if after.is_empty() {
+    let trail = if after.is_empty() || after.starts_with(nl) {
+        // At the end, or a blank line already follows: one newline is enough.
         nl.to_string()
     } else {
         format!("{nl}{nl}")
@@ -399,19 +400,60 @@ fn insert_placeholder(view: &str, cursor: Option<usize>, id: &str) -> String {
     format!("{before}{lead}{{canvas: {id}}}{trail}{after}")
 }
 
+/// Byte offset of the start of the line in the editor view of `text`
+/// (`edit_view::split`) holding the heading `heading` (`## Data flow`, or
+/// just `Data flow` for any level), compared case-insensitively.
+pub fn heading_view_offset(text: &str, heading: &str) -> Option<usize> {
+    let want = heading.trim().trim_start_matches('#').trim().to_lowercase();
+    let level = heading.trim().len() - heading.trim().trim_start_matches('#').len();
+    let (view, _) = crate::edit_view::split(text);
+    let mut pos = 0;
+    let mut in_fence = false;
+    for line in view.split_inclusive('\n') {
+        let t = line.trim_end();
+        if t.trim_start().starts_with("```") || t.trim_start().starts_with("~~~") {
+            in_fence = !in_fence;
+        }
+        let hashes = t.len() - t.trim_start_matches('#').len();
+        if !in_fence
+            && (1..=6).contains(&hashes)
+            && t[hashes..].starts_with(' ')
+            && (level == 0 || level == hashes)
+            && t[hashes..].trim().to_lowercase() == want
+        {
+            return Some(pos);
+        }
+        pos += line.len();
+    }
+    None
+}
+
 /// Add an empty drawing to the full note `text`: the payload in the
 /// frontmatter and its placeholder in the body. `view_cursor` is a byte
 /// offset in the editor view (`edit_view::split`), `None` to append. Returns
 /// the new full text and the canvas id, verified by re-parsing.
 pub fn insert_drawing(text: &str, view_cursor: Option<usize>) -> Option<(String, String)> {
+    insert_drawing_with(text, view_cursor, EMPTY_DRAWING)
+}
+
+/// [`insert_drawing`] with a given scene: `json` is an Excalidraw scene,
+/// written as one line (it must not contain a newline).
+pub fn insert_drawing_with(
+    text: &str,
+    view_cursor: Option<usize>,
+    json: &str,
+) -> Option<(String, String)> {
+    if json.contains('\n') {
+        return None;
+    }
     let id = unique_canvas_id(text);
     let (view, hidden) = crate::edit_view::split(text);
     let view2 = insert_placeholder(&view, view_cursor, &id);
     let with_placeholder = crate::edit_view::join(&view2, hidden.as_ref());
-    let out = add_payload(&with_placeholder, &id, EMPTY_DRAWING)?;
+    let out = add_payload(&with_placeholder, &id, json)?;
 
     // Verify: the new drawing is there, every other drawing is unchanged.
-    let want: serde_json::Value = serde_json::from_str(EMPTY_DRAWING).ok()?;
+    let want: serde_json::Value = serde_json::from_str(json).ok()?;
     if crate::canvas_payload::read_payload(&out, &id) != Some(want) {
         return None;
     }
@@ -432,6 +474,32 @@ pub fn insert_drawing(text: &str, view_cursor: Option<usize>) -> Option<(String,
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn a_given_drawing_goes_under_its_heading() {
+        let text = "# T\n\n## Data flow\n\nprose\n\n## Next\n";
+        let at = heading_view_offset(text, "## data FLOW").expect("found");
+        assert_eq!(heading_view_offset(text, "Data flow"), Some(at));
+        assert_eq!(
+            heading_view_offset(text, "### Data flow"),
+            None,
+            "level must match"
+        );
+        assert_eq!(
+            heading_view_offset("```\n## Data flow\n```\n", "Data flow"),
+            None
+        );
+        let json = r#"{"type":"excalidraw","version":2,"elements":[],"appState":{}}"#;
+        let (out, id) = insert_drawing_with(text, Some(at), json).expect("inserted");
+        assert!(
+            out.contains(&format!("## Data flow\n\n{{canvas: {id}}}\n\nprose")),
+            "{out}"
+        );
+        assert!(
+            insert_drawing_with(text, None, "{\n}").is_none(),
+            "multi-line payload refused"
+        );
+    }
 
     #[test]
     fn new_note_names_are_safe_and_unique() {
