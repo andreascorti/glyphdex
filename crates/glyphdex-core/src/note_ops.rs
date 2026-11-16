@@ -400,6 +400,41 @@ fn insert_placeholder(view: &str, cursor: Option<usize>, id: &str) -> String {
     format!("{before}{lead}{{canvas: {id}}}{trail}{after}")
 }
 
+/// Replace the line at byte range `line` of the full note `text` (an
+/// embed such as `![[plan.excalidraw]]`, without its line break) with a
+/// `{canvas: id}` placeholder and store `json` (one-line Excalidraw scene) in
+/// the frontmatter. Used when importing an Obsidian vault. `None` when the
+/// line is inside the frontmatter, the frontmatter is invalid, or the
+/// result does not verify.
+pub fn embed_drawing(
+    text: &str,
+    line: std::ops::Range<usize>,
+    json: &str,
+) -> Option<(String, String)> {
+    if json.contains('\n') || line.end > text.len() || text[line.clone()].contains('\n') {
+        return None;
+    }
+    let fm_end = Note::parse(text)
+        .blocks
+        .iter()
+        .find(|b| b.kind == BlockKind::Frontmatter)
+        .map_or(0, |b| b.span.end);
+    if line.start < fm_end {
+        return None;
+    }
+    let id = unique_canvas_id(text);
+    let indent =
+        &text[line.clone()][..text[line.clone()].len() - text[line.clone()].trim_start().len()];
+    let replaced = format!(
+        "{}{indent}{{canvas: {id}}}{}",
+        &text[..line.start],
+        &text[line.end..]
+    );
+    let out = add_payload(&replaced, &id, json)?;
+    let want: serde_json::Value = serde_json::from_str(json).ok()?;
+    (crate::canvas_payload::read_payload(&out, &id) == Some(want)).then_some((out, id))
+}
+
 /// Byte offset of the start of the line in the editor view of `text`
 /// (`edit_view::split`) holding the heading `heading` (`## Data flow`, or
 /// just `Data flow` for any level), compared case-insensitively.
@@ -474,6 +509,24 @@ pub fn insert_drawing_with(
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn an_embed_line_becomes_an_inline_drawing() {
+        let text = "---\ntags: [a]\n---\n# T\n\n![[plan.excalidraw|800]]\n\nafter\n";
+        let start = text.find("![[").unwrap();
+        let end = start + text[start..].find('\n').unwrap();
+        let json = r#"{"type":"excalidraw","version":2,"elements":[],"appState":{}}"#;
+        let (out, id) = embed_drawing(text, start..end, json).expect("embedded");
+        assert!(
+            out.contains(&format!("# T\n\n{{canvas: {id}}}\n\nafter")),
+            "{out}"
+        );
+        assert!(out.contains("tags: [a]"), "other frontmatter kept: {out}");
+        assert!(
+            embed_drawing(text, 4..10, json).is_none(),
+            "never inside the frontmatter"
+        );
+    }
 
     #[test]
     fn a_given_drawing_goes_under_its_heading() {

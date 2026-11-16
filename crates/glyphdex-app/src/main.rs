@@ -22,6 +22,7 @@ mod canvas_plugin;
 mod canvas_tool;
 mod export;
 mod home;
+mod import;
 mod session;
 mod task_edit;
 mod theme;
@@ -37,6 +38,28 @@ use gpui_kit::*;
 use workspace::Workspace;
 
 fn main() {
+    // `glyphdex --import <obsidian vault> <new dex folder>`: create a dex
+    // without opening a window (the same as Settings, Create dex from vault).
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == "--import") {
+        let (Some(src), Some(dest)) = (args.get(2), args.get(3)) else {
+            eprintln!("usage: glyphdex --import <obsidian vault> <new dex folder>");
+            std::process::exit(2);
+        };
+        match import::import_obsidian(std::path::Path::new(src), std::path::Path::new(dest)) {
+            Ok(r) => {
+                println!("{}", r.summary());
+                for l in &r.drawings_left {
+                    println!("  left: {l}");
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("glyphdex: import failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // The dex: a path argument, else GLYPHDEX_DEX / GLYPHDEX_VAULT, else Settings.
     let config = glyphdex_core::config::Config::load();
     let vault_arg = glyphdex_core::config::resolve_dex(

@@ -54,9 +54,17 @@ fn hidden(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().starts_with('.')
 }
 
+/// A markdown note. Obsidian Excalidraw drawing files (`*.excalidraw.md`)
+/// are markdown too, but they hold drawing data, not prose: they are not
+/// listed (their drawings are shown where notes embed them).
 fn is_note(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        && !path.file_name().is_some_and(|n| {
+            n.to_string_lossy()
+                .to_lowercase()
+                .ends_with(".excalidraw.md")
+        })
 }
 
 fn rel_string(rel: &Path) -> String {
@@ -294,6 +302,7 @@ mod tests {
             "b folder/sub/d.md",
             ".obsidian/h.md",
             "pic.png",
+            "b folder/drawing.excalidraw.md",
         ] {
             fs::write(root.join(f), "x").unwrap();
         }

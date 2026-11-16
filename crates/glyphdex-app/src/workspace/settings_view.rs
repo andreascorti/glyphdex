@@ -71,6 +71,71 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Create a dex from an Obsidian vault: pick the vault, then the new dex
+    /// folder, copy (converting Excalidraw embeds, see `crate::import`) off
+    /// the main thread, then switch to the new dex.
+    pub fn import_obsidian(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pick_vault = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Copy this vault".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = pick_vault.await else {
+                return;
+            };
+            let Some(src) = paths.into_iter().next() else {
+                return;
+            };
+            let name = src
+                .file_name()
+                .map_or_else(|| "My".to_string(), |n| n.to_string_lossy().into_owned());
+            let parent = src
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default();
+            let Ok(pick_dest) = this.update(cx, |_, cx| {
+                cx.prompt_for_new_path(&parent, Some(&format!("{name} dex")))
+            }) else {
+                return;
+            };
+            let Ok(Ok(Some(dest))) = pick_dest.await else {
+                return;
+            };
+            this.update(cx, |ws, cx| {
+                ws.notice = Some(format!("Creating the dex from {}\u{2026}", src.display()));
+                cx.notify();
+            })
+            .ok();
+            let (s2, d2) = (src.clone(), dest.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::import::import_obsidian(&s2, &d2) })
+                .await;
+            this.update_in(cx, |ws, window, cx| match result {
+                Ok(report) => {
+                    ws.set_dex(&dest, window, cx);
+                    ws.notice = Some(format!(
+                        "New dex at {}: {}",
+                        dest.display(),
+                        report.summary()
+                    ));
+                    for l in &report.drawings_left {
+                        eprintln!("glyphdex: import left {l}");
+                    }
+                    cx.notify();
+                }
+                Err(e) => {
+                    ws.notice = Some(format!("Could not create the dex: {e}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn save_config(&self, config: &glyphdex_core::config::Config) -> std::io::Result<()> {
         match &self.config_path {
             Some(p) => config.save_to(p),
@@ -185,6 +250,25 @@ impl Workspace {
                                         .on_click(move |_, _, cx| cx.reveal_path(&root)),
                                 )
                             }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("import-obsidian")
+                                    .icon(Icon::new(IconName::FolderPlus))
+                                    .label("Create dex from an Obsidian vault\u{2026}")
+                                    .outline()
+                                    .on_click(cx.listener(|this, _, window, cx| this.import_obsidian(window, cx))),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Copies the vault into a new folder (the vault is not changed) and turns Excalidraw drawings into Glyphdex drawings."),
+                            ),
                     )
                     .when(self.vault.is_some(), |d| {
                         d.child(
