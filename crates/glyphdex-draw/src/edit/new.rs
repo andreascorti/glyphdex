@@ -6,8 +6,12 @@ use serde_json::json;
 use crate::schema::{Element, Extra};
 
 /// Measures `(width, height)` of text at a font size. The host should supply a
-/// real font measurer; see [`estimate_text_size`].
-pub type TextMeasure = fn(&str, f64) -> (f64, f64);
+/// real font measurer (backed by its text shaper, so it can carry state); see
+/// [`estimate_text_size`].
+pub type MeasureFn = dyn Fn(&str, f64) -> (f64, f64);
+
+/// A shareable [`MeasureFn`], as stored by the editor.
+pub type TextMeasure = std::sync::Arc<dyn Fn(&str, f64) -> (f64, f64) + Send + Sync>;
 
 /// Excalidraw v0.17.6 line height multiplier.
 pub const LINE_HEIGHT: f64 = 1.25;
@@ -120,7 +124,7 @@ pub fn new_text(
     y: f64,
     text: &str,
     container_id: Option<String>,
-    measure: TextMeasure,
+    measure: impl Fn(&str, f64) -> (f64, f64),
 ) -> Element {
     let fs = 20.0;
     let (w, h) = measure(text, fs);

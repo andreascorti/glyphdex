@@ -10,8 +10,8 @@
 use serde_json::json;
 
 use crate::edit::command::{EditError, set_text};
-use crate::edit::new::TextMeasure;
-use crate::label::label_id;
+use crate::edit::new::MeasureFn;
+use crate::label::{label_id, raw_text};
 use crate::scene::Scene;
 use crate::schema::Element;
 
@@ -177,7 +177,7 @@ pub(crate) fn patch_element(e: &mut Element, p: &StylePatch) {
 
 /// Style a not yet created element: shape properties plus text font size and
 /// alignment, re-measuring text with `measure`.
-pub(crate) fn patch_new_element(e: &mut Element, p: &StylePatch, measure: TextMeasure) {
+pub(crate) fn patch_new_element(e: &mut Element, p: &StylePatch, measure: &MeasureFn) {
     patch_element(e, p);
     if e.kind != "text" {
         return;
@@ -192,22 +192,18 @@ pub(crate) fn patch_new_element(e: &mut Element, p: &StylePatch, measure: TextMe
     }
 }
 
-fn patch_text(scene: &mut Scene, id: &str, p: &StylePatch, measure: TextMeasure) {
+fn patch_text(scene: &mut Scene, id: &str, p: &StylePatch, measure: &MeasureFn) {
     let Some(t) = scene.get_mut(id) else { return };
     if let Some(a) = p.text_align {
         t.text_align = Some(a.as_str().into());
     }
     let Some(fs) = p.font_size else { return };
     t.font_size = Some(fs);
-    let text = t.text.clone().filter(|s| !s.is_empty());
-    let original = t.extra.get("originalText").cloned();
-    if let Some(text) = text {
-        // Re-measures, keeps the anchor implied by the alignment, and grows
-        // the container when the label no longer fits.
+    let text = raw_text(t).to_string();
+    if !text.is_empty() {
+        // Re-measures and re-wraps, keeps the anchor implied by the alignment,
+        // and grows the container when the label no longer fits.
         set_text(scene, id, &text, measure);
-        if let (Some(o), Some(t)) = (original, scene.get_mut(id)) {
-            t.extra.insert("originalText".into(), o);
-        }
     }
 }
 
@@ -217,7 +213,7 @@ pub(super) fn set_style(
     scene: &mut Scene,
     ids: &[String],
     p: &StylePatch,
-    measure: TextMeasure,
+    measure: &MeasureFn,
 ) -> Result<(), EditError> {
     p.validate()?;
     if let Some(i) = ids.iter().find(|i| scene.get(i).is_none()) {

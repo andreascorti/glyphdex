@@ -8,9 +8,9 @@ use crate::binding::{
     set_global_points,
 };
 use crate::edit::hit::hovered_for_binding;
-use crate::edit::new::{TextMeasure, new_text};
+use crate::edit::new::{MeasureFn, new_text};
 use crate::edit::style::{self, StylePatch};
-use crate::label::{BOUND_TEXT_PADDING, label_id, reposition_label};
+use crate::label::{BOUND_TEXT_PADDING, label_id, longest_word, reposition_label, wrap_text};
 use crate::scene::Scene;
 use crate::schema::{BoundElement, Element};
 
@@ -156,7 +156,7 @@ impl Command {
         }
     }
 
-    pub fn apply(&self, scene: &mut Scene, measure: TextMeasure) -> Result<(), EditError> {
+    pub fn apply(&self, scene: &mut Scene, measure: &MeasureFn) -> Result<(), EditError> {
         match self {
             Self::Move { ids, dx, dy } => {
                 need(scene, ids)?;
@@ -572,17 +572,37 @@ fn move_arrow_end(scene: &mut Scene, id: &str, start: bool, to: P) {
     reposition_label(scene, id);
 }
 
-pub(super) fn set_text(scene: &mut Scene, id: &str, text: &str, measure: TextMeasure) {
+pub(super) fn set_text(scene: &mut Scene, id: &str, text: &str, measure: &MeasureFn) {
     if text.is_empty() {
         delete_set(scene, &[id.to_string()]);
         return;
     }
-    let Some(t) = scene.get_mut(id) else { return };
+    let Some(t) = scene.get(id) else { return };
     let fs = t.font_size.unwrap_or(20.0);
-    let (w, h) = measure(text, fs);
-    t.text = Some(text.to_string());
-    t.extra.insert("originalText".into(), text.into());
     let container = t.container_id.clone();
+    // A shape label wraps at the shape's width minus padding (like Excalidraw);
+    // a word wider than that grows the shape instead of being cut.
+    // shortcut: arrow labels and free text are not wrapped.
+    let shown = match container
+        .as_deref()
+        .and_then(|c| scene.get(c))
+        .filter(|c| !c.is_arrow())
+    {
+        Some(c) => {
+            let inner = c.width - 2.0 * BOUND_TEXT_PADDING;
+            wrap_text(
+                text,
+                fs,
+                inner.max(longest_word(text, fs, measure)),
+                measure,
+            )
+        }
+        None => text.to_string(),
+    };
+    let (w, h) = measure(&shown, fs);
+    let Some(t) = scene.get_mut(id) else { return };
+    t.text = Some(shown);
+    t.extra.insert("originalText".into(), text.into());
     match container {
         None => {
             // Keep the anchor implied by the alignment while the text grows.
@@ -634,7 +654,7 @@ fn add_label(
     lid: &str,
     seed: u32,
     text: &str,
-    measure: TextMeasure,
+    measure: &MeasureFn,
 ) -> Result<(), EditError> {
     let c = scene
         .get(cid)
@@ -662,6 +682,7 @@ fn add_label(
                 kind: "text".into(),
             });
     }
-    fit_container(scene, cid);
+    // Wraps the label to the container and grows the container to fit.
+    set_text(scene, lid, text, measure);
     Ok(())
 }
