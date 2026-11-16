@@ -161,7 +161,24 @@ fn head_kind(v: &Option<serde_json::Value>) -> Option<&str> {
     v.as_ref().and_then(|v| v.as_str())
 }
 
-fn element(out: &mut String, e: &Element) {
+/// Excalidraw clears the arrow (path and heads) under its label, padded by
+/// `BOUND_TEXT_PADDING` (`renderElement.ts`, `drawElementFromCanvas`). A mask
+/// cuts the same hole; the label itself is drawn afterwards as normal text.
+fn open_label_gap(out: &mut String, e: &Element, label: &Element) {
+    let pad = crate::label::BOUND_TEXT_PADDING;
+    let _ = writeln!(
+        out,
+        r##"<mask id="gap-{id}" maskUnits="userSpaceOnUse" x="-1000000" y="-1000000" width="2000000" height="2000000"><rect x="-1000000" y="-1000000" width="2000000" height="2000000" fill="#fff"/><rect x="{}" y="{}" width="{}" height="{}" fill="#000"/></mask>
+<g mask="url(#gap-{id})">"##,
+        label.x - pad,
+        label.y - pad,
+        label.width + 2.0 * pad,
+        label.height + 2.0 * pad,
+        id = esc(&e.id),
+    );
+}
+
+fn element(out: &mut String, e: &Element, label: Option<&Element>) {
     let r = rot(e);
     match e.kind.as_str() {
         "rectangle" => {
@@ -209,6 +226,9 @@ fn element(out: &mut String, e: &Element) {
                 return;
             }
             let curved = e.has_roundness() && !e.is_elbow();
+            if let Some(l) = label.filter(|_| e.kind == "arrow") {
+                open_label_gap(out, e, l);
+            }
             let _ = writeln!(
                 out,
                 r#"<path d="{}" {}/>"#,
@@ -223,6 +243,9 @@ fn element(out: &mut String, e: &Element) {
                 if let Some(k) = head_kind(&e.start_arrowhead) {
                     arrowhead(out, k, pts[0], pts[1], e);
                 }
+            }
+            if label.is_some() && e.kind == "arrow" {
+                out.push_str("</g>\n");
             }
         }
         "text" => {
@@ -256,13 +279,24 @@ fn element(out: &mut String, e: &Element) {
 
 /// Render the scene to a standalone SVG document.
 pub fn render(scene: &Scene) -> String {
+    render_with(scene, true)
+}
+
+/// Like [`render`]; `label_gap = false` skips the cut-out behind arrow labels
+/// (the arrow strikes through its label), kept for before/after comparisons.
+pub fn render_with(scene: &Scene, label_gap: bool) -> String {
     let [x0, y0, x1, y1] = bounds(scene);
     let (w, h) = (x1 - x0, y1 - y0);
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"{x0} {y0} {w} {h}\">\n<rect x=\"{x0}\" y=\"{y0}\" width=\"{w}\" height=\"{h}\" fill=\"#ffffff\"/>\n"
     );
     for e in scene.live() {
-        element(&mut out, e);
+        let label = (e.is_arrow())
+            .then(|| crate::label::label_id(scene, &e.id))
+            .flatten()
+            .and_then(|id| scene.get(&id))
+            .filter(|l| !l.is_deleted && label_gap);
+        element(&mut out, e, label);
     }
     out.push_str("</svg>\n");
     out

@@ -2013,6 +2013,7 @@ name = "glyphdex-draw"
 version = "0.0.1"
 dependencies = [
  "lz-str",
+ "resvg 0.45.1",
  "serde",
  "serde_json",
 ]
