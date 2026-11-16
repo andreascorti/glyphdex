@@ -1,7 +1,6 @@
 # glyphdex-draw: inside binding, styles, clipboard
 
-Branch `feat-draw-style-clipboard`. All changes are additive and inside `crates/glyphdex-draw/`.
-
+Branch `feat-draw-style-clipboard`. Additive, inside `crates/glyphdex-draw/` only.
 ## API added
 
 ```rust
@@ -39,9 +38,7 @@ pub fn duplicate_selection(&mut self) -> Result<Vec<String>, EditError>
 
 Before and after are identical: 986/1090 ends at 1 px (90.46%), comparable subset 942/983 (95.83%), arrow labels 223/279 (reroute off) and 207/279 (on). The oracle never calls the hover code, so identical numbers are expected; the behaviour change is covered by `tests/inside_binding.rs`.
 
-## Tests
-
-`tests/inside_binding.rs` (5) and `tests/style_clipboard.rs` (15) cover every deliverable, including undo/redo.
+Tests: `tests/inside_binding.rs` (5) and `tests/style_clipboard.rs` (15) cover every deliverable, including undo/redo.
 
 ## Not done or limits
 
