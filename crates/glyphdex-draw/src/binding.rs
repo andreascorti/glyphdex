@@ -85,7 +85,7 @@ pub fn max_binding_gap(e: &Element, w: f64, h: f64) -> f64 {
     } else {
         1.0
     };
-    (0.25 * ratio * w.min(h)).min(32.0).max(16.0)
+    (0.25 * ratio * w.min(h)).clamp(16.0, 32.0)
 }
 
 /// `determineFocusDistance`: oriented ratio in roughly [-1, 1] describing which
