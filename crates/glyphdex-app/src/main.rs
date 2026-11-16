@@ -38,48 +38,60 @@ use workspace::Workspace;
 fn main() {
     let vault_arg = std::env::args_os()
         .nth(1)
-        .or_else(|| std::env::var_os("GLYPHDEX_VAULT"));
+        .or_else(|| std::env::var_os("GLYPHDEX_VAULT"))
+        .map(std::path::PathBuf::from);
 
-    gpui_kit::application()
-        .with_assets(app_assets::AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            workspace::bind_keys(cx);
-            canvas::fonts::init(cx);
-            theme::init(cx);
-            // Follow the OS light/dark appearance (requirement R5).
-            Theme::sync_system_appearance(None, cx);
+    let app = gpui_kit::application().with_assets(app_assets::AppAssets);
+    // Closing the window leaves the app running (macOS convention). The Dock
+    // icon, and the menu bar helper's `open`, then send "reopen": bring the
+    // window back when there is none.
+    let reopen_vault = vault_arg.clone();
+    app.on_reopen(move |cx| {
+        if cx.windows().is_empty() {
+            open_main_window(reopen_vault.as_deref(), cx);
+        }
+    });
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        workspace::bind_keys(cx);
+        canvas::fonts::init(cx);
+        theme::init(cx);
+        // Follow the OS light/dark appearance (requirement R5).
+        Theme::sync_system_appearance(None, cx);
+        open_main_window(vault_arg.as_deref(), cx);
+    });
+}
 
-            let vault = match vault_arg.map(Vault::open) {
-                Some(Ok(vault)) => Some(vault),
-                Some(Err(e)) => {
-                    eprintln!("glyphdex: cannot open the vault ({e}); showing the demo note");
-                    None
-                }
-                None => None,
-            };
-
-            let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Glyphdex".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            gpui_kit::open_window(options, cx, |window, cx| {
-                let index_file = vault.as_ref().and_then(workspace::index_path);
-                cx.new(|cx| {
-                    // Switch live when macOS changes between light and dark.
-                    cx.observe_window_appearance(window, |_, window, cx| {
-                        theme::apply(window.appearance().into(), cx);
-                    })
-                    .detach();
-                    Workspace::new(vault, index_file, true, window, cx)
-                })
+/// Open the Glyphdex window on `vault_path` (the demo note without one).
+fn open_main_window(vault_path: Option<&std::path::Path>, cx: &mut App) {
+    let vault = match vault_path.map(Vault::open) {
+        Some(Ok(vault)) => Some(vault),
+        Some(Err(e)) => {
+            eprintln!("glyphdex: cannot open the vault ({e}); showing the demo note");
+            None
+        }
+        None => None,
+    };
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Glyphdex".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        let index_file = vault.as_ref().and_then(workspace::index_path);
+        cx.new(|cx| {
+            // Switch live when macOS changes between light and dark.
+            cx.observe_window_appearance(window, |_, window, cx| {
+                theme::apply(window.appearance().into(), cx);
             })
-            .expect("failed to open the glyphdex window");
-            cx.activate(true);
-        });
+            .detach();
+            Workspace::new(vault, index_file, true, window, cx)
+        })
+    })
+    .expect("failed to open the glyphdex window");
+    cx.activate(true);
 }
 
 #[cfg(test)]
