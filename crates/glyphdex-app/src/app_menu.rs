@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::workspace::{
     ExportConfluence, ExportMarkdown, FocusSearch, GoHome, InsertDrawing, NewFolder, NewNote,
-    OpenDex, OpenSettings, RenameNote, ToggleEditMode,
+    OpenDex, OpenPalette, OpenSettings, RenameNote, ToggleEditMode,
 };
 
 gpui_kit::actions!(
@@ -76,6 +76,7 @@ pub fn install(cx: &mut App) {
                 MenuItem::os_action("Paste", Paste, OsAction::Paste),
                 MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
+                MenuItem::action("Go to Anything\u{2026}", OpenPalette),
                 MenuItem::action("Search Notes", FocusSearch),
             ],
             disabled: false,

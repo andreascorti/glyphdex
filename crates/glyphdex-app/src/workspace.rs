@@ -38,6 +38,7 @@ use crate::{
 
 mod file_ops;
 mod home_view;
+mod palette_view;
 mod settings_view;
 
 use file_ops::Entry;
@@ -55,7 +56,8 @@ gpui_kit::actions!(
         ExportMarkdown,
         ExportConfluence,
         OpenSettings,
-        OpenDex
+        OpenDex,
+        OpenPalette
     ]
 );
 
@@ -72,6 +74,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-n", NewFolder, None),
         KeyBinding::new("cmd-shift-e", ExportMarkdown, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-k", OpenPalette, None),
+        KeyBinding::new("cmd-p", OpenPalette, None),
         KeyBinding::new("cmd-shift-o", OpenDex, None),
     ]);
 }
@@ -249,6 +253,8 @@ pub struct Workspace {
     config_path: Option<PathBuf>,
     /// Whether this workspace follows external changes (kept when the dex changes).
     watching: bool,
+    /// The Cmd+K palette, while open.
+    palette: Option<palette_view::Palette>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -419,6 +425,7 @@ impl Workspace {
             config: Default::default(),
             config_path: None,
             watching: watch,
+            palette: None,
             _subscriptions: subscriptions,
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
@@ -1588,6 +1595,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let palette = self.render_palette(cx);
         let body = match (self.view, self.mode) {
             (View::Home, _) => self.render_home(cx).into_any_element(),
             (View::Settings, _) => self.render_settings(cx).into_any_element(),
@@ -1620,6 +1628,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_row()
+            .relative()
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
@@ -1644,6 +1653,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &OpenDex, window, cx| this.choose_dex(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ExportMarkdown, window, cx| {
                 this.export(Format::Markdown, window, cx)
             }))
@@ -1667,6 +1679,7 @@ impl Render for Workspace {
                     .child(self.render_header(cx))
                     .child(body),
             )
+            .children(palette)
     }
 }
 
@@ -2642,6 +2655,61 @@ mod ui_tests {
             );
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn cmd_k_finds_a_note_by_fuzzy_title_and_by_text(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "palette",
+            &[
+                ("Nevio/001 Cockpit.md", "# Cockpit\n\nmicro frontends\n"),
+                ("Generic tasks.md", "ask about the zebra rollout\n"),
+            ],
+        );
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-k");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(ws.palette.is_some(), "Cmd+K opens it")
+        });
+        cx.simulate_input(f.window, "cokpit");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(ws.palette.is_none(), "Enter closes it");
+            assert_eq!(ws.session.rel.as_deref(), Some("Nevio/001 Cockpit.md"));
+        });
+        // Text inside a note, picked with the arrow keys.
+        cx.simulate_keystrokes(f.window, "cmd-k");
+        cx.simulate_input(f.window, "zebra");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            let p = ws.palette.as_ref().unwrap();
+            assert!(
+                matches!(&p.items[0], crate::palette::Item::Content { rel, .. } if rel == "Generic tasks.md")
+            );
+        });
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.rel.as_deref(), Some("Generic tasks.md"))
+        });
+        // Commands, and Esc.
+        cx.simulate_keystrokes(f.window, "cmd-k");
+        cx.simulate_input(f.window, ">settings");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| assert_eq!(ws.view, View::Settings));
+        cx.simulate_keystrokes(f.window, "cmd-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "escape");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(ws.palette.is_none(), "Esc closes it")
+        });
     }
 
     #[gpui_kit::test]

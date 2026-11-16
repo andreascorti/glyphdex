@@ -20,6 +20,8 @@ markdown = "1"
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
 # Deleting moves to the system Trash (recoverable), never unlinks.
 trash = { version = "=5.3.0", default-features = false }
+# Fuzzy title matching for the Cmd+K palette (the Helix editor's matcher).
+nucleo-matcher = "=0.3.1"
 
 [dev-dependencies]
 # gpui-kit's own `test-support` feature fails to resolve (its weak `gpui-fast?/`
