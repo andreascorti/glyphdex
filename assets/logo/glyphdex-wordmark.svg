@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 300">
+
+<defs>
+  <linearGradient id="glyph" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#E879F9"/>
+    <stop offset=".38" stop-color="#8B5CF6"/>
+    <stop offset=".72" stop-color="#4F7CFF"/>
+    <stop offset="1" stop-color="#38BDF8"/>
+  </linearGradient>
+  <linearGradient id="orbit" x1="0" y1="1" x2="1" y2="0">
+    <stop offset="0" stop-color="#C026D3"/>
+    <stop offset=".48" stop-color="#8B5CF6"/>
+    <stop offset="1" stop-color="#38BDF8"/>
+  </linearGradient>
+  <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#F0ABFC"/>
+    <stop offset="1" stop-color="#60A5FA"/>
+  </linearGradient>
+</defs>
+
+<g transform="translate(0,-6) scale(.56)"><path d="
+M 279 62
+C 257 80 230 98 202 118
+C 137 164 91 221 91 285
+C 91 358 147 413 224 443
+C 253 454 276 470 296 489
+C 316 469 341 451 372 436
+C 419 413 452 380 452 340
+C 452 331 449 322 444 315
+C 423 285 382 285 346 286
+C 379 265 415 237 443 207
+C 467 181 482 155 474 132
+C 466 109 439 99 410 101
+C 383 103 357 112 331 125
+C 360 121 388 119 409 125
+C 429 131 438 143 432 159
+C 424 181 398 205 367 230
+C 331 259 289 284 246 304
+C 211 321 180 339 157 359
+C 136 339 125 315 125 286
+C 125 232 169 185 222 146
+C 243 130 266 114 289 99
+C 310 119 333 138 357 155
+C 330 125 304 91 279 62 Z"
+fill="url(#glyph)"/><path d="
+M 72 329
+C 46 357 38 379 49 394
+C 65 416 120 403 184 381
+C 267 352 365 302 430 251
+C 472 218 492 186 481 166
+C 468 141 411 154 356 177
+C 405 162 450 157 461 174
+C 472 192 447 220 412 248
+C 350 297 259 342 183 367
+C 124 387 79 396 67 382
+C 58 371 66 349 88 326 Z"
+fill="url(#orbit)"/><path d="M 256 208
+C 265 235 278 248 305 256
+C 278 264 265 277 256 304
+C 247 277 234 264 207 256
+C 234 248 247 235 256 208 Z" fill="url(#spark)"/></g>
+<text x="330" y="190" font-family="Inter, SF Pro Display, Helvetica Neue, Arial, sans-serif"
+ font-size="116" font-weight="650" letter-spacing="-5" fill="#17152B">Glyphdex</text>
+</svg>
