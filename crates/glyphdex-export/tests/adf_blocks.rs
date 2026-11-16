@@ -230,3 +230,13 @@ fn nested_structures_the_schema_forbids_are_fitted() {
     assert_eq!(codes(&w), ["structure"]);
     assert_eq!(d["content"][1]["type"], "blockquote");
 }
+
+#[test]
+fn code_inside_bold_keeps_only_the_code_mark() {
+    // Found by the real-vault run: ADF rejects strong + code on one text node.
+    let c = content("**OLAF `search`** and [`link`](https://a.example)\n");
+    assert_eq!(c[0]["content"][1]["marks"], json!([{"type": "code"}]));
+    let linked = &c[0]["content"][3]["marks"];
+    assert_eq!(linked[0]["type"], "link");
+    assert_eq!(linked[1]["type"], "code");
+}
