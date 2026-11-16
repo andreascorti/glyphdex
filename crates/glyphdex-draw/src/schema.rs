@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 pub type Extra = Map<String, Value>;
 
 /// A whole `.excalidraw` document.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Drawing {
     #[serde(default)]
     pub elements: Vec<Element>,
@@ -19,7 +19,7 @@ pub struct Drawing {
 }
 
 /// Arrow-to-shape binding (`startBinding` / `endBinding`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
     pub element_id: String,
@@ -32,7 +32,7 @@ pub struct Binding {
 }
 
 /// Entry of `boundElements` (arrows and text attached to a shape).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BoundElement {
     pub id: String,
     #[serde(rename = "type")]
@@ -40,7 +40,7 @@ pub struct BoundElement {
 }
 
 /// One drawing element. `kind` stays a string so unknown types round trip.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Element {
     pub id: String,
@@ -131,19 +131,119 @@ impl Element {
     }
 }
 
+/// Marker key in `Element::extra` listing fields that were an explicit JSON
+/// `null` in the source and have no typed `Option` slot to keep that. Excalidraw
+/// writes `"frameId": null` and `"roundness": null` and the difference to an
+/// absent key is meaningful (`roundness: null` is sharp, absent is the default).
+/// [`parse`] adds it, [`to_json`] consumes it. Serializing a [`Drawing`]
+/// directly with serde leaves it in place.
+pub const NULL_KEYS: &str = "__glyphdexNullKeys";
+
 /// Parse a `.excalidraw` JSON document.
 pub fn parse(json: &str) -> Result<Drawing, serde_json::Error> {
-    serde_json::from_str(json)
+    let raw: Value = serde_json::from_str(json)?;
+    let mut d: Drawing = serde_json::from_value(raw.clone())?;
+    let raws = raw.get("elements").and_then(Value::as_array);
+    for (e, r) in d.elements.iter_mut().zip(raws.into_iter().flatten()) {
+        let Some(obj) = r.as_object() else { continue };
+        let nulls: Vec<Value> = obj
+            .iter()
+            .filter(|(k, v)| v.is_null() && !e.extra.contains_key(*k))
+            .map(|(k, _)| Value::String(k.clone()))
+            .collect();
+        if !nulls.is_empty() {
+            e.extra.insert(NULL_KEYS.into(), Value::Array(nulls));
+        }
+    }
+    Ok(d)
 }
 
-/// Serialize back to JSON.
+/// Serialize back to JSON, restoring explicit nulls recorded by [`parse`].
 pub fn to_json(d: &Drawing) -> Result<String, serde_json::Error> {
-    serde_json::to_string(d)
+    serde_json::to_string(&to_value(d)?)
+}
+
+/// Like [`to_json`], as a JSON value.
+pub fn to_value(d: &Drawing) -> Result<Value, serde_json::Error> {
+    let mut v = serde_json::to_value(d)?;
+    if let Some(els) = v.get_mut("elements").and_then(Value::as_array_mut) {
+        for e in els {
+            let Some(obj) = e.as_object_mut() else {
+                continue;
+            };
+            if let Some(Value::Array(keys)) = obj.remove(NULL_KEYS) {
+                for k in keys.iter().filter_map(Value::as_str) {
+                    obj.entry(k.to_string()).or_insert(Value::Null);
+                }
+            }
+        }
+    }
+    Ok(v)
+}
+
+/// Structural JSON equality where numbers compare by value (`8` equals `8.0`).
+pub fn json_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_equal(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| json_equal(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+/// First difference between two JSON values as a path plus both sides, or `None`.
+pub fn first_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for (k, v) in x {
+                match y.get(k) {
+                    Some(w) => {
+                        if let Some(d) = first_diff(v, w, &format!("{path}.{k}")) {
+                            return Some(d);
+                        }
+                    }
+                    None => return Some(format!("{path}.{k}: present before, missing after")),
+                }
+            }
+            y.keys()
+                .find(|k| !x.contains_key(*k))
+                .map(|k| format!("{path}.{k}: missing before, present after"))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            if x.len() != y.len() {
+                return Some(format!("{path}: length {} vs {}", x.len(), y.len()));
+            }
+            x.iter()
+                .zip(y)
+                .enumerate()
+                .find_map(|(i, (p, q))| first_diff(p, q, &format!("{path}[{i}]")))
+        }
+        _ => (!json_equal(a, b)).then(|| format!("{path}: {a} vs {b}")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_nulls_survive_and_absent_keys_stay_absent() {
+        let src = r#"{"elements":[{"id":"a","type":"text","containerId":null,"frameId":null,
+            "roundness":null,"boundElements":null},{"id":"b","type":"text"}]}"#;
+        let out = to_value(&parse(src).unwrap()).unwrap();
+        let (a, b) = (&out["elements"][0], &out["elements"][1]);
+        for k in ["containerId", "frameId", "roundness", "boundElements"] {
+            assert!(a.get(k).is_some_and(Value::is_null), "{k}");
+            assert!(b.get(k).is_none(), "{k}");
+        }
+        assert!(a.get(NULL_KEYS).is_none());
+    }
 
     #[test]
     fn unknown_fields_survive_round_trip() {
