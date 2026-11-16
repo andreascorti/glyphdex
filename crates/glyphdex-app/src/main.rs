@@ -27,6 +27,7 @@ mod links;
 mod note_ops;
 mod session;
 mod task_edit;
+mod theme;
 mod workspace;
 
 use glyphdex_core::Vault;
@@ -46,6 +47,7 @@ fn main() {
             gpui_kit::init(cx);
             workspace::bind_keys(cx);
             canvas::fonts::init(cx);
+            theme::init(cx);
             // Follow the OS light/dark appearance (requirement R5).
             Theme::sync_system_appearance(None, cx);
 
@@ -67,7 +69,14 @@ fn main() {
             };
             gpui_kit::open_window(options, cx, |window, cx| {
                 let index_file = vault.as_ref().and_then(workspace::index_path);
-                cx.new(|cx| Workspace::new(vault, index_file, true, window, cx))
+                cx.new(|cx| {
+                    // Switch live when macOS changes between light and dark.
+                    cx.observe_window_appearance(window, |_, window, cx| {
+                        theme::apply(window.appearance().into(), cx);
+                    })
+                    .detach();
+                    Workspace::new(vault, index_file, true, window, cx)
+                })
             })
             .expect("failed to open the glyphdex window");
             cx.activate(true);

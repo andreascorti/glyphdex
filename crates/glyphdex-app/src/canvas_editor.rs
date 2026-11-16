@@ -992,8 +992,10 @@ impl CanvasEditor {
         }
         let theme = cx.theme().clone();
         let cur = self.ctl.panel_style();
+        let dark = theme.is_dark();
+        // Swatches show colours as the canvas paints them in this mode.
         let swatch = |c: &str| -> AnyElement {
-            match hex_color(c) {
+            match crate::canvas::display_color(c, 1.0, dark) {
                 Some(col) => div()
                     .size(px(18.0))
                     .rounded_sm()

@@ -188,8 +188,31 @@ impl Mapper {
     }
 }
 
-fn hsla_of(color: &str, opacity: f32) -> Option<Hsla> {
+/// Excalidraw's dark mode look, applied per colour: its canvas is drawn
+/// through the CSS filter `invert(93%) hue-rotate(180deg)`, which keeps hues
+/// recognisable while turning dark ink light and light fills dark. Drawings
+/// store their light-mode colours either way, so files stay identical.
+pub fn dark_variant(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let inv = |c: u8| 0.07 * f32::from(c) + 0.93 * (255.0 - f32::from(c));
+    let (r, g, b) = (inv(r), inv(g), inv(b));
+    // hue-rotate(180deg) colour matrix from the CSS Filter Effects spec.
+    let out = |x: f32, y: f32, z: f32| (x * r + y * g + z * b).round().clamp(0.0, 255.0) as u8;
+    (
+        out(-0.574, 1.430, 0.144),
+        out(0.426, 0.430, 0.144),
+        out(0.426, 1.430, -0.856),
+    )
+}
+
+/// A drawing colour as painted: as stored in light mode, through
+/// [`dark_variant`] in dark mode.
+pub fn display_color(color: &str, opacity: f32, dark: bool) -> Option<Hsla> {
     let (r, g, b, a) = parse_color(color)?;
+    let (r, g, b) = if dark {
+        dark_variant(r, g, b)
+    } else {
+        (r, g, b)
+    };
     let mut h: Hsla =
         rgba((u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | 0xff).into();
     h.a = a * opacity;
@@ -222,14 +245,19 @@ pub fn paint_mapped_except(
     cx: &mut App,
 ) -> PaintStats {
     let mut stats = PaintStats::default();
+    let dark = gpui_kit::component::ActiveTheme::theme(cx).is_dark();
 
     for e in scene.live().filter(|e| Some(e.id.as_str()) != hidden) {
         let opacity = (e.opacity.unwrap_or(100.0) / 100.0) as f32;
-        let stroke = hsla_of(e.stroke_color.as_deref().unwrap_or("#1e1e1e"), opacity);
+        let stroke = display_color(
+            e.stroke_color.as_deref().unwrap_or("#1e1e1e"),
+            opacity,
+            dark,
+        );
         let fill = e
             .background_color
             .as_deref()
-            .and_then(|c| hsla_of(c, opacity));
+            .and_then(|c| display_color(c, opacity, dark));
         let stroke_w = e.stroke_width.unwrap_or(1.0).max(0.5);
         match e.kind.as_str() {
             "rectangle" => {
@@ -364,7 +392,7 @@ pub fn paint_mapped_except(
             }
             "image" => {
                 let b = Bounds::new(m.pt([e.x, e.y]), size(m.len(e.width), m.len(e.height)));
-                if let Some(c) = hsla_of("#e9ecef", 1.0) {
+                if let Some(c) = display_color("#e9ecef", 1.0, dark) {
                     window.paint_quad(gpui_kit::fill(b, c));
                     stats.quads += 1;
                 }
@@ -483,6 +511,21 @@ mod tests {
             Some(true)
         );
         assert_eq!(parse_color("not-a-color"), None);
+    }
+
+    #[test]
+    fn dark_mode_matches_excalidraws_filter() {
+        // Ink turns light, white paper turns near-black, greys stay grey.
+        assert_eq!(dark_variant(0x1e, 0x1e, 0x1e), (211, 211, 211));
+        assert_eq!(dark_variant(255, 255, 255), (18, 18, 18));
+        // Hues survive: a red stroke is still reddish, a blue fill still bluish.
+        let (r, g, b) = dark_variant(0xe0, 0x31, 0x31);
+        assert!(r > g && r > b, "red stays red: {r},{g},{b}");
+        let (r, g, b) = dark_variant(0xa5, 0xd8, 0xff);
+        assert!(b > r, "light blue stays blue: {r},{g},{b}");
+        let light = display_color("#1e1e1e", 1.0, false).unwrap();
+        let dark = display_color("#1e1e1e", 1.0, true).unwrap();
+        assert!(dark.l > light.l + 0.5);
     }
 
     #[test]
