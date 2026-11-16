@@ -37,13 +37,15 @@ impl Appearance {
     }
 }
 
-/// How a note is edited: raw markdown, or rendered with the block under the
-/// caret shown as source (Obsidian's "Live Preview").
+/// How a note is edited: raw markdown, Obsidian-style live preview (syntax
+/// hidden except on the caret line), or the older block-by-block editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditMode {
     Source,
     #[default]
     Live,
+    /// The block editor (ADR 0008), kept until the live editor is complete.
+    Blocks,
 }
 
 impl EditMode {
@@ -51,13 +53,15 @@ impl EditMode {
         match self {
             Self::Source => "source",
             Self::Live => "live",
+            Self::Blocks => "blocks",
         }
     }
 
-    /// Anything but `"source"` is the default, Live preview.
+    /// Anything but `"source"` and `"blocks"` is the default, Live preview.
     fn parse(s: &str) -> Self {
         match s {
             "source" => Self::Source,
+            "blocks" => Self::Blocks,
             _ => Self::Live,
         }
     }
@@ -205,6 +209,15 @@ mod tests {
         assert_eq!(Config::load_from(&p).unwrap().edit_mode, EditMode::Source);
         std::fs::write(&p, r#"{"edit_mode":"bogus"}"#).unwrap();
         assert_eq!(Config::load_from(&p).unwrap().edit_mode, EditMode::Live);
+        std::fs::write(&p, r#"{"edit_mode":"blocks","future":1}"#).unwrap();
+        let c = Config::load_from(&p).unwrap();
+        assert_eq!(c.edit_mode, EditMode::Blocks);
+        c.save_to(&p).unwrap();
+        let saved = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            saved.contains("\"blocks\"") && saved.contains("\"future\""),
+            "{saved}"
+        );
     }
 
     #[test]
