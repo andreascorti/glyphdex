@@ -46,3 +46,10 @@ Total: about 4 weeks of focused work. The block-editing Live mode stays as the f
 ## Not in scope
 
 Collaborative editing, spell check, vim mode.
+
+## Status (2026-11-16, branch `feat-live-editor`)
+
+- **Phase 0: go.** `crates/glyphdex-live` (pure: buffer, undo, markdown line analysis, display map, motions) and `crates/glyphdex-app/src/live_editor/` (GPUI element, input handler) render a real note with hidden markers and sized headings. Headless tests type through the input path, compose with the IME handler and check saved bytes. See ADR 0009.
+- **Phase 1: done except as listed.** Selection (keys, shift+click, drag, double and triple click), word and line moves, undo/redo with grouping, copy/cut/paste, select all, wheel scrolling with the caret kept in view, visible-line layout. Missing: drag-to-scroll past the viewport edge, Page Up/Down, caret blink.
+- **Wiring:** Live is the new editor, `blocks` is the old one ("Live (blocks, old)" in Settings), Source is unchanged. The block editor goes after phase 2.
+- **Known limits:** inline syntax is parsed per line (bold across a line break stays raw); wrapped list items have no hanging indent; checkboxes and bullets are glyphs, not clickable; tables show raw; the scroll extent is approximate until every line has been measured (a few frames after opening).

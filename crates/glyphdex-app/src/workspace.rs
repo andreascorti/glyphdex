@@ -3575,6 +3575,54 @@ mod ui_tests {
         assert_eq!(editor_caret(cx, &f), caret - 1);
     }
 
+    /// Per-keystroke cost of the live editor (typing through the input path,
+    /// layout and paint of the test window). Run in debug on purpose:
+    /// `PERF_SOURCE=1` runs the same loop in the Source editor for comparison.
+    /// `GLYPHDEX_PERF_FILE=<note> cargo test -p glyphdex-app -- --ignored --nocapture perf_live`
+    #[gpui_kit::test]
+    #[ignore]
+    fn perf_live_editor_keystroke(cx: &mut TestAppContext) {
+        let synthetic: String = (0..1700)
+            .map(|i| match i % 6 {
+                0 => format!("## Heading {i}\n"),
+                1 => format!("Some **bold** and *italic* text with a [[link|alias]] number {i}, long enough to wrap onto a second row when the pane is narrow.\n"),
+                2 => format!("- [ ] task {i} #tag\n"),
+                3 => "\n".to_string(),
+                4 => format!("> quote {i}\n"),
+                _ => format!("1. item {i}\n"),
+            })
+            .collect();
+        let mut notes = vec![("syn.md".to_string(), synthetic)];
+        if let Some(p) = std::env::var_os("GLYPHDEX_PERF_FILE") {
+            notes.push(("real.md".into(), fs::read_to_string(p).expect("perf file")));
+        }
+        for (name, text) in notes {
+            let f = setup(cx, "perf", &[(name.as_str(), text.as_str())]);
+            with_ws(cx, &f, |ws, window, cx| {
+                if std::env::var_os("PERF_SOURCE").is_some() {
+                    ws.config.edit_mode = EditMode::Source;
+                }
+                ws.open(0, window, cx);
+                ws.toggle_mode(window, cx);
+            });
+            cx.run_until_parked();
+            // Middle of the note, so scrolling and caret lines are real.
+            cx.simulate_keystrokes(f.window, "down down down down down down down down");
+            cx.run_until_parked();
+            let n = 40;
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                cx.simulate_input(f.window, "x");
+                cx.run_until_parked();
+            }
+            let per = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            eprintln!(
+                "PERF {name}: {} KB, {per:.2} ms per keystroke",
+                text.len() / 1024
+            );
+        }
+    }
+
     #[test]
     fn brand_icon_is_a_48px_png_twice_its_display_size() {
         let b = BRAND_ICON_PNG;
