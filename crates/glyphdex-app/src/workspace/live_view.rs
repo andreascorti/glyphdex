@@ -82,7 +82,7 @@ impl Workspace {
     pub(super) fn live_enabled(&self) -> bool {
         self.view == View::Note
             && self.mode == Mode::Edit
-            && self.config.edit_mode == EditMode::Live
+            && self.config.edit_mode == EditMode::Blocks
     }
 
     fn body_start(&self) -> usize {
@@ -222,7 +222,7 @@ impl Workspace {
         Some(live.prefix.len() + at)
     }
 
-    /// Switch between Source and Live while editing, keeping the caret.
+    /// Switch between the editing flavours while editing, keeping the caret.
     pub fn set_edit_mode(&mut self, mode: EditMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.config.edit_mode == mode {
             return;
@@ -231,12 +231,20 @@ impl Workspace {
         // The caret as an offset in the whole note, from the flavour we leave.
         let caret = if !editing {
             None
-        } else if self.config.edit_mode == EditMode::Live {
-            self.live_caret(cx)
         } else {
-            let view_len = self.editor.read(cx).value().len();
-            let delta = self.session.text.len().saturating_sub(view_len);
-            Some(self.editor.read(cx).cursor() + delta)
+            match self.config.edit_mode {
+                EditMode::Blocks => self.live_caret(cx),
+                EditMode::Live => {
+                    let view_len = edit_view::split(&self.session.text).0.len();
+                    let delta = self.session.text.len().saturating_sub(view_len);
+                    Some(self.live_editor.read(cx).caret() + delta)
+                }
+                EditMode::Source => {
+                    let view_len = self.editor.read(cx).value().len();
+                    let delta = self.session.text.len().saturating_sub(view_len);
+                    Some(self.editor.read(cx).cursor() + delta)
+                }
+            }
         };
         let mut config = self.config.clone();
         config.edit_mode = mode;
@@ -247,8 +255,12 @@ impl Workspace {
         if editing {
             self.refresh_note();
             match mode {
-                EditMode::Live => {
+                EditMode::Blocks => {
                     self.live_enter(caret, window, cx);
+                }
+                EditMode::Live => {
+                    self.live = None;
+                    self.live_editor_enter(caret, window, cx);
                 }
                 EditMode::Source => {
                     self.live = None;
@@ -266,6 +278,53 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    // ----- the live editor (ADR 0009) ------------------------------------------
+
+    pub(super) fn live_editor_enabled(&self) -> bool {
+        self.view == View::Note
+            && self.mode == Mode::Edit
+            && self.config.edit_mode == EditMode::Live
+    }
+
+    /// Show the note in the live editor, the caret at offset `caret` of the
+    /// whole note (`None`: the start), and focus it.
+    pub(super) fn live_editor_enter(
+        &mut self,
+        caret: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (view, hidden) = edit_view::split(&self.session.text);
+        let delta = self.session.text.len().saturating_sub(view.len());
+        self.hidden = hidden;
+        let at = caret.map_or(0, |c| c.saturating_sub(delta)).min(view.len());
+        self.live_editor.update(cx, |e, cx| e.load(&view, at, cx));
+        self.live_synced = self.session.text.clone();
+        let h = self.live_editor.read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    /// The editor changed the text: into the session, like the Source editor.
+    pub(super) fn on_live_editor_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.live_editor.read(cx).text().to_string();
+        self.on_editor_change(&text, cx);
+        self.live_synced = self.session.text.clone();
+    }
+
+    /// Reload the editor when the note changed under it (a reload from disk,
+    /// a rename, a drawing edit), keeping the caret where it was.
+    pub(super) fn live_editor_check(&mut self, cx: &mut Context<Self>) {
+        if !self.live_editor_enabled() || self.live_synced == self.session.text {
+            return;
+        }
+        let (view, hidden) = edit_view::split(&self.session.text);
+        self.hidden = hidden;
+        let at = self.live_editor.read(cx).caret().min(view.len());
+        self.live_editor.update(cx, |e, cx| e.load(&view, at, cx));
+        self.live_synced = self.session.text.clone();
     }
 
     /// Put the session text in the Source editor (it is not kept in step

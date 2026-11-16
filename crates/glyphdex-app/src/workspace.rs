@@ -32,7 +32,9 @@ use crate::{
     canvas_plugin::{CanvasPlugin, Scenes, load_scenes},
     edit_view::{self, Hidden},
     export::{self, Format},
-    home, links, note_ops,
+    home, links,
+    live_editor::{self, LiveEditor, LiveEvent},
+    note_ops,
     session::{SaveState, Session},
     task_edit,
 };
@@ -80,6 +82,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-p", OpenPalette, None),
         KeyBinding::new("cmd-shift-o", OpenDex, None),
     ]);
+    live_editor::bind_keys(cx);
 }
 
 /// The status line after a move or rename: what happened, how many other
@@ -222,6 +225,9 @@ pub struct Workspace {
     /// The block being edited in Live preview, and its text area.
     live: Option<live_view::LiveEdit>,
     live_state: Entity<TextareaState>,
+    /// The live preview editor (ADR 0009) and the note text it last held.
+    live_editor: Entity<LiveEditor>,
+    live_synced: String,
     search: Entity<InputState>,
     results: Vec<SearchHit>,
     query: String,
@@ -310,6 +316,7 @@ impl Workspace {
                 .soft_wrap(true)
         });
         let live_state = live_view::new_state(window, cx);
+        let live_editor = cx.new(LiveEditor::new);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
         let folder_input = cx.new(|cx| InputState::new(window, cx));
@@ -317,6 +324,14 @@ impl Workspace {
 
         let subscriptions = vec![
             live_view::subscribe(&live_state, window, cx),
+            cx.subscribe_in(
+                &live_editor,
+                window,
+                |this: &mut Workspace, _, event: &LiveEvent, window, cx| match event {
+                    LiveEvent::Changed => this.on_live_editor_changed(cx),
+                    LiveEvent::Leave => this.toggle_mode(window, cx),
+                },
+            ),
             cx.subscribe_in(
                 &folder_input,
                 window,
@@ -410,6 +425,8 @@ impl Workspace {
             editor,
             live: None,
             live_state,
+            live_editor,
+            live_synced: String::new(),
             search,
             results: Vec::new(),
             query: String::new(),
@@ -485,6 +502,8 @@ impl Workspace {
         self.refresh_note();
         if self.live_enabled() {
             self.live_enter(None, window, cx);
+        } else if self.live_editor_enabled() {
+            self.live_editor_enter(None, window, cx);
         }
         cx.notify();
     }
@@ -608,12 +627,14 @@ impl Workspace {
         match self.mode {
             Mode::Preview => {
                 self.mode = Mode::Edit;
-                if self.config.edit_mode == EditMode::Live {
-                    self.live_enter(None, window, cx);
-                } else {
-                    self.sync_source_editor(window, cx);
-                    let handle = self.editor.read(cx).focus_handle(cx);
-                    window.focus(&handle, cx);
+                match self.config.edit_mode {
+                    EditMode::Blocks => self.live_enter(None, window, cx),
+                    EditMode::Live => self.live_editor_enter(None, window, cx),
+                    EditMode::Source => {
+                        self.sync_source_editor(window, cx);
+                        let handle = self.editor.read(cx).focus_handle(cx);
+                        window.focus(&handle, cx);
+                    }
                 }
             }
             Mode::Edit => {
@@ -1076,7 +1097,8 @@ impl Workspace {
             return;
         }
         let cursor = match (self.mode, self.config.edit_mode) {
-            (Mode::Edit, EditMode::Live) => self.live_caret_in_view(cx),
+            (Mode::Edit, EditMode::Blocks) => self.live_caret_in_view(cx),
+            (Mode::Edit, EditMode::Live) => Some(self.live_editor.read(cx).caret()),
             (Mode::Edit, EditMode::Source) => Some(self.editor.read(cx).cursor()),
             _ => None,
         };
@@ -1547,7 +1569,7 @@ impl Workspace {
                                 })),
                         )
                         .when(self.mode == Mode::Edit, |d| {
-                            let live = self.config.edit_mode == EditMode::Live;
+                            let mode = self.config.edit_mode;
                             let flavour = |id: &'static str,
                                            label: &'static str,
                                            on: bool,
@@ -1564,10 +1586,23 @@ impl Workspace {
                                     .child(flavour(
                                         "edit-source",
                                         "Source",
-                                        !live,
+                                        mode == EditMode::Source,
                                         EditMode::Source,
                                     ))
-                                    .child(flavour("edit-live", "Live", live, EditMode::Live)),
+                                    .child(flavour(
+                                        "edit-live",
+                                        "Live",
+                                        mode == EditMode::Live,
+                                        EditMode::Live,
+                                    ))
+                                    .when(mode == EditMode::Blocks, |d| {
+                                        d.child(flavour(
+                                            "edit-blocks",
+                                            "Blocks",
+                                            true,
+                                            EditMode::Blocks,
+                                        ))
+                                    }),
                             )
                         })
                         .child(
@@ -1617,6 +1652,9 @@ impl Workspace {
                 self.live_enter(None, window, cx);
             }
             let h = self.live_state.read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+        } else if self.live_editor_enabled() {
+            let h = self.live_editor.read(cx).focus_handle(cx);
             window.focus(&h, cx);
         } else {
             let h = self.editor.read(cx).focus_handle(cx);
@@ -1719,6 +1757,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.live_check(cx);
+        self.live_editor_check(cx);
         let theme = cx.theme().clone();
         let palette = self.render_palette(cx);
         let body = match (self.view, self.mode) {
@@ -1732,13 +1771,21 @@ impl Render for Workspace {
                 .child(self.render_title(cx))
                 .child(self.render_preview(cx))
                 .into_any_element(),
-            (View::Note, Mode::Edit) if self.config.edit_mode == EditMode::Live => div()
+            (View::Note, Mode::Edit) if self.config.edit_mode == EditMode::Blocks => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
                 .child(self.render_title(cx))
                 .child(self.render_live(cx))
+                .into_any_element(),
+            (View::Note, Mode::Edit) if self.config.edit_mode == EditMode::Live => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.render_title(cx))
+                .child(div().flex_1().min_h_0().child(self.live_editor.clone()))
                 .into_any_element(),
             (View::Note, Mode::Edit) => div()
                 .flex_1()
@@ -3031,18 +3078,22 @@ mod ui_tests {
         cx.run_until_parked();
     }
 
+    /// A note open in the block editor (the old Live flavour, ADR 0008).
     fn open_live(cx: &mut TestAppContext, name: &str, note: &str) -> Fixture {
         let f = setup(cx, name, &[("n.md", note)]);
-        with_ws(cx, &f, |ws, window, cx| ws.open(0, window, cx));
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.config.edit_mode = EditMode::Blocks;
+            ws.open(0, window, cx)
+        });
         cx.run_until_parked();
         f
     }
 
     #[gpui_kit::test]
-    fn live_preview_is_the_default_flavour_and_edits_one_block(cx: &mut TestAppContext) {
+    fn the_block_editor_edits_one_block(cx: &mut TestAppContext) {
         let f = open_live(cx, "live1", LIVE_NOTE);
         with_ws(cx, &f, |ws, _, _| {
-            assert_eq!(ws.config.edit_mode, EditMode::Live);
+            assert_eq!(ws.config.edit_mode, EditMode::Blocks);
         });
         type_text(cx, &f, "");
         // Entering Edit puts the caret at the start of the first block.
@@ -3114,7 +3165,7 @@ mod ui_tests {
         });
         cx.run_until_parked();
         with_ws(cx, &f, |ws, window, cx| {
-            ws.set_edit_mode(EditMode::Live, window, cx)
+            ws.set_edit_mode(EditMode::Blocks, window, cx)
         });
         cx.run_until_parked();
         with_ws(cx, &f, |ws, window, cx| ws.toggle_mode(window, cx));
@@ -3153,7 +3204,7 @@ mod ui_tests {
         cx.simulate_input(f.window, "Y");
         cx.run_until_parked();
         with_ws(cx, &f, |ws, window, cx| {
-            ws.set_edit_mode(EditMode::Live, window, cx)
+            ws.set_edit_mode(EditMode::Blocks, window, cx)
         });
         cx.run_until_parked();
         assert_eq!(live_text(cx, &f).as_deref(), Some("first XY**bold** para"));
@@ -3263,6 +3314,265 @@ mod ui_tests {
             "{saved}"
         );
         assert_eq!(box_x(&saved), 40.0, "the text edit kept the edited drawing");
+    }
+
+    // ----- the live editor (ADR 0009) ---------------------------------------
+
+    const EDIT_NOTE: &str = "---\ntitle: T\ncanvases:\n  d: {\"elements\":[]}\n---\n# Title\n\nfirst **bold** para\n\n- [ ] task\n\nlast é line\n";
+
+    /// A note open in the live editor (the default flavour), in Edit mode.
+    fn open_editor(cx: &mut TestAppContext, name: &str, note: &str) -> Fixture {
+        let f = setup(cx, name, &[("n.md", note)]);
+        with_ws(cx, &f, |ws, window, cx| {
+            assert_eq!(ws.config.edit_mode, EditMode::Live, "the default flavour");
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        f
+    }
+
+    fn editor_text(cx: &mut TestAppContext, f: &Fixture) -> String {
+        with_ws(cx, f, |ws, _, cx| {
+            ws.live_editor.read(cx).text().to_string()
+        })
+    }
+
+    fn editor_caret(cx: &mut TestAppContext, f: &Fixture) -> usize {
+        with_ws(cx, f, |ws, _, cx| ws.live_editor.read(cx).caret())
+    }
+
+    fn saved(f: &Fixture) -> String {
+        fs::read_to_string(f.dir.join("n.md")).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_types_through_the_input_path_and_saves_exact_bytes(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le1", EDIT_NOTE);
+        // The editor shows the note without the drawing payload.
+        let shown = editor_text(cx, &f);
+        assert!(!shown.contains("elements"), "{shown}");
+        assert!(
+            shown.starts_with("---\ntitle: T\n---\n# Title\n"),
+            "{shown}"
+        );
+        // Type at the very start of the body, then edit mid-note with keys.
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "end");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "next ");
+        cx.simulate_keystrokes(f.window, "backspace");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(
+            saved(&f),
+            format!("{}end\nnext", EDIT_NOTE),
+            "typing, Enter and Backspace give exactly these bytes, payload intact"
+        );
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.state, SaveState::Saved)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_deletes_and_replaces_by_grapheme_word_and_selection(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le2", "one two three\nsecond é\n");
+        cx.simulate_keystrokes(f.window, "alt-right alt-right");
+        cx.simulate_input(f.window, "2");
+        assert_eq!(editor_text(cx, &f), "one two2 three\nsecond é\n");
+        cx.simulate_keystrokes(f.window, "alt-backspace");
+        assert_eq!(editor_text(cx, &f), "one  three\nsecond é\n");
+        // Select the first line with shift+cmd-right from its start.
+        cx.simulate_keystrokes(f.window, "cmd-left shift-cmd-right");
+        cx.simulate_input(f.window, "A");
+        assert_eq!(editor_text(cx, &f), "A\nsecond é\n");
+        // `é` is one grapheme: one backspace removes it whole.
+        cx.simulate_keystrokes(f.window, "cmd-down up cmd-right backspace");
+        assert_eq!(editor_text(cx, &f), "A\nsecond \n");
+        cx.simulate_keystrokes(f.window, "cmd-a");
+        cx.simulate_input(f.window, "Z");
+        assert_eq!(editor_text(cx, &f), "Z");
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "Z");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_undo_groups_typing_and_redo_restores(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le3", "base\n");
+        cx.simulate_input(f.window, "abc");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "def");
+        assert_eq!(editor_text(cx, &f), "abc\ndefbase\n");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "abc\nbase\n", "typing is one group");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "abcbase\n", "Enter is its own group");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "base\n");
+        cx.simulate_keystrokes(f.window, "cmd-shift-z");
+        assert_eq!(editor_text(cx, &f), "abcbase\n");
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "abcbase\n");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_copy_cut_paste_use_plain_text(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le4", "alpha beta\n");
+        cx.simulate_keystrokes(f.window, "shift-alt-right cmd-c");
+        cx.simulate_keystrokes(f.window, "cmd-down cmd-v");
+        assert_eq!(editor_text(cx, &f), "alpha beta\nalpha");
+        cx.simulate_keystrokes(f.window, "shift-alt-left cmd-x");
+        assert_eq!(editor_text(cx, &f), "alpha beta\n");
+        cx.simulate_keystrokes(f.window, "cmd-v");
+        assert_eq!(editor_text(cx, &f), "alpha beta\nalpha");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_ime_composition_has_no_offset_drift(cx: &mut TestAppContext) {
+        // Hidden markers (`# `, `**`) sit before and after the caret line.
+        let f = open_editor(cx, "le5", "# Head\n\nsome **bold** é\n\n**tail**\n");
+        let at = "# Head\n\nsome **bold** é".len();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.live_editor.update(cx, |ed, cx| {
+                ed.set_caret_for_test(at, cx);
+                // The platform composes 'ni' -> 'に' -> '日本'.
+                ed.replace_and_mark_text_in_range(None, "n", Some(1..1), window, cx);
+                let m = ed.marked_text_range(window, cx).expect("marked");
+                assert_eq!(m.end - m.start, 1);
+                ed.replace_and_mark_text_in_range(Some(m), "に", Some(1..1), window, cx);
+                let m = ed.marked_text_range(window, cx).expect("marked");
+                ed.replace_and_mark_text_in_range(Some(m), "日本", Some(2..2), window, cx);
+                let m = ed.marked_text_range(window, cx).expect("marked");
+                assert_eq!(m.len(), 2, "two UTF-16 units");
+                // The UTF-16 range of the composition is right after `é`.
+                let before: usize = "# Head\n\nsome **bold** é".encode_utf16().count();
+                assert_eq!(m.start, before);
+                ed.replace_text_in_range(Some(m), "日本", window, cx);
+                assert!(ed.marked_text_range(window, cx).is_none());
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            editor_text(cx, &f),
+            "# Head\n\nsome **bold** é日本\n\n**tail**\n"
+        );
+        assert_eq!(editor_caret(cx, &f), at + "日本".len());
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "# Head\n\nsome **bold** é日本\n\n**tail**\n");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_vertical_moves_never_land_inside_hidden_syntax(cx: &mut TestAppContext) {
+        let f = open_editor(
+            cx,
+            "le6",
+            "# Head\n\nsome **bold** text\n- [ ] item\nlast\n",
+        );
+        cx.simulate_keystrokes(f.window, "cmd-right");
+        let text = editor_text(cx, &f);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            cx.simulate_keystrokes(f.window, "down");
+            seen.push(editor_caret(cx, &f));
+        }
+        for c in &seen {
+            assert!(text.is_char_boundary(*c), "{c}");
+            // Never between the two stars of `**`, nor inside `- [ ]`.
+            let inside = |needle: &str| {
+                let s = text.find(needle).unwrap();
+                *c > s && *c < s + needle.len()
+            };
+            assert!(!inside("**bold**") || *c >= text.find("**bold**").unwrap() + 2);
+            assert!(!inside("- [ ] "), "caret {c} inside the task marker");
+        }
+        assert_eq!(
+            *seen.last().unwrap(),
+            text.len(),
+            "Down on the last line goes to the end"
+        );
+        for _ in 0..8 {
+            cx.simulate_keystrokes(f.window, "up");
+        }
+        assert_eq!(
+            editor_caret(cx, &f),
+            0,
+            "Up on the first line goes to the start"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_open_close_and_flavour_switches_write_nothing(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le7", EDIT_NOTE);
+        for mode in [
+            EditMode::Source,
+            EditMode::Blocks,
+            EditMode::Live,
+            EditMode::Source,
+            EditMode::Live,
+        ] {
+            with_ws(cx, &f, |ws, window, cx| ws.set_edit_mode(mode, window, cx));
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes(f.window, "left right escape");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), EDIT_NOTE);
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.state, SaveState::Clean);
+            assert_eq!(ws.mode, Mode::Preview, "Escape leaves to Preview");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_keeps_text_and_caret_across_flavours(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le8", EDIT_NOTE);
+        cx.simulate_keystrokes(f.window, "cmd-down up");
+        let want = with_ws(cx, &f, |ws, _, cx| {
+            let e = ws.live_editor.read(cx);
+            e.text()[..e.caret()].to_string()
+        });
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Source, window, cx)
+        });
+        cx.run_until_parked();
+        let in_source = with_ws(cx, &f, |ws, _, cx| {
+            let v = ws.editor.read(cx).value().to_string();
+            v[..ws.editor.read(cx).cursor()].to_string()
+        });
+        assert_eq!(in_source, want, "same text before the caret in Source");
+        cx.simulate_input(f.window, "S");
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Live, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            editor_text(cx, &f).contains("S"),
+            "Source edit shows in Live"
+        );
+        cx.simulate_input(f.window, "L");
+        after_autosave_delay(cx);
+        let out = saved(&f);
+        assert!(
+            out.contains("canvases:\n  d: {\"elements\":[]}"),
+            "payload kept"
+        );
+        assert!(out.contains("SL"), "{out}");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_follows_the_note_when_it_changes_under_it(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le9", "one\ntwo\n");
+        cx.simulate_keystrokes(f.window, "down");
+        let caret = editor_caret(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.session.set_text("one\nTWO\nthree\n");
+            cx.notify();
+            let _ = window;
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "left");
+        assert_eq!(editor_text(cx, &f), "one\nTWO\nthree\n");
+        assert_eq!(editor_caret(cx, &f), caret - 1);
     }
 
     #[test]
