@@ -1,0 +1,79 @@
+# implementation plan
+
+How to build the MVP, sequenced so the riskiest unknowns are proven before any polish. This expands `07-mvp-plan.md` from milestones into concrete workstreams, crates, and acceptance checks. The MVP target: open a glyphdex vault, edit notes with inline canvas blocks, draw and round-trip the user's architecture diagrams, search, and the Home dashboard, natively and lighter than Obsidian.
+
+## Readiness
+
+Validated by spikes: GPUI builds and renders here; the editor is reused from gpui-component; the inline canvas block is implementable via its public `MarkdownPlugin` API. Not yet prototyped: the connector-binding geometry (DE3), the single largest remaining risk. The plan reaches DE3 early (phase 3) rather than last.
+
+## Workspace layout
+
+A Cargo workspace. Crates split so the core is UI-independent and testable, and the CLI/MCP are thin adapters (ADR 0005/0006).
+
+```
+glyphdex/
+  crates/
+    glyphdex-core      vault, note model (blocks), parser, SQLite index, task/link queries
+    glyphdex-draw      diagram engine: scene model, Excalidraw schema IO, SVG renderer, layout (AG4)
+    glyphdex-export    export backends over the note model: markdown+SVG, ADF
+    glyphdex-app       GPUI app on gpui-component: editor, canvas MarkdownPlugin, panels, Home
+    glyphdex-cli       headless ops (post-MVP): export, index, new, render
+    glyphdex-mcp       agent seam (post-MVP): create_note, search_notes, insert_drawing, ...
+  docs/
+```
+
+Dependencies: `glyphdex-app` depends on `gpui-kit` (pins GPUI). `glyphdex-core` and `glyphdex-draw` avoid any GPUI dependency where possible so they unit-test without a window. Rust is pinned to 1.100.0 via `rust-toolchain.toml` (see Phase 0).
+
+## Phases
+
+### Phase 0: skeleton and the stack (de-risk the integration) - DONE 2026-11-16
+- Cargo workspace with one member for now (`glyphdex-app`); the other crates arrive in their own phases rather than as empty shells. `gpui-kit` pinned to `=0.9.1` in `[workspace.dependencies]`.
+- `glyphdex-app`: a window via gpui-component rendering the markdown `TextView` on a hardcoded sample note (`crates/glyphdex-app/assets/sample-note.md`), light/dark synced to the OS via `Theme::sync_system_appearance`.
+- `scripts/bundle-macos.sh` builds `Glyphdex.icns` from `assets/brand/Glyphdex.iconset` and assembles `target/bundle/Glyphdex.app` with the icon. Brand assets moved to `assets/brand/`.
+- Toolchain finding: gpui-kit 0.9.1 (`gpui-pre-macos 0.3.12`) does not compile on Rust 1.96 (`Option::map_or_default` was unstable). `rust-toolchain.toml` pins 1.100.0 for this project only; the global default is untouched. No MSRV is declared upstream, so expect this to recur on gpui-kit upgrades.
+- Verified: `cargo build`, `cargo fmt --check`, `cargo clippy -D warnings` clean; the app bundle launches, stays up, and opens a 1536x1128 window; bundle Info.plist valid, icns valid, ad-hoc signed. NOT verified by the agent: rendered pixels and the Dock icon (macOS privacy blocks agent screenshots); the user confirms visually.
+- Acceptance: the app opens with the Glyphdex icon in the Dock, shows styled markdown, light/dark follows the OS.
+
+### Phase 1: the note model and vault (core, no UI risk)
+- `glyphdex-core`: parse a note into blocks (markdown, task, tag, wikilink, mermaid placeholder, canvas placeholder); frontmatter with the segregated canvas payload (A-prime); write back losslessly.
+- Vault: open a folder, file-tree model, file-watcher, atomic save.
+- SQLite index: notes, tags, links, tasks; FTS5 over extracted prose + in-canvas text labels (S3).
+- Acceptance: round-trip a note byte-faithfully; index a folder; query "notes linking to X" and "tasks due this week" from SQLite. All unit-tested headless.
+
+### Phase 2: the inline canvas block (prove the keystone early)
+- `glyphdex-draw`: scene model + read the Excalidraw element schema (rectangle, ellipse, line, arrow, text, image); render read-only to the screen.
+- `glyphdex-app`: a `MarkdownPlugin` that parses the `{canvas: id}` placeholder and renders the canvas entity inline in the document flow; confirm focus/event routing between editor text and the embedded canvas (the one integration detail flagged in ADR 0007).
+- Acceptance: open one of the user's real notes with an embedded diagram and SEE the diagram rendered inline, read-only. The "it is real" moment, and it validates the whole glyphdex premise.
+
+### Phase 3: editing + connector binding (the top risk, reached early)
+- Canvas editing: select, move, resize, multi-select, delete, create shapes, inline text editing; text bound inside a shape (the label pattern).
+- DE3: arrows that bind to shapes and re-route on move. Prototype this in isolation first (a throwaway scene with two boxes and a bound arrow) before wiring into the full editor.
+- Acceptance: reproduce a bound-arrow diagram from the vault, move a box, arrow re-routes correctly. If DE3 proves harder than expected, this is where we learn it, with the rest of the app already standing.
+
+### Phase 4: save round-trip + SVG export
+- Write canvas edits back to the note (A-prime payload).
+- `glyphdex-export`: SVG renderer over the scene model (A4), one-way (A3 deferred); export a note to portable markdown with diagrams as SVG.
+- Acceptance: edit a diagram, save, reopen; export a note and open the SVG in a browser; diff glyphdex SVG against Excalidraw's own SVG for fidelity.
+
+### Phase 5: the note app shell
+- Editor behaviors (live preview is provided by gpui-component; wire glyphdex blocks, callouts, smart paste).
+- Links: `[[` autocomplete (Nucleo), navigation, unresolved-creates-note, backlinks panel, rename-updates-links.
+- Search: global FTS5 search UI + Nucleo quick-switcher; command palette.
+- Baseline requirements (doc 12): unified undo across text and canvas, panes, outline, crash recovery.
+- Acceptance: the five core features usable end to end on a real vault.
+
+### Phase 6: Home dashboard
+- Task-query blocks (overdue/today/this week/backlog) and the contribution graph as read-only computed blocks (H3); Home opens on startup.
+- Acceptance: the Home note matches the shape of today's Obsidian Home, driven from the SQLite index.
+
+## Explicitly post-MVP (do not build yet)
+
+Bulk vault import; glyphdex-mcp and agent authoring (insert_drawing, AG2/AG4); glyphdex CLI; Confluence/ADF export (clipboard mode is an early candidate, REST push later); round-trippable SVG (A3); graph view; collapse-to-thumbnail canvases.
+
+## First commit
+
+Phase 0 only (done, uncommitted: the repo was initialized locally on `main` with no commits yet). Each phase is its own feature branch and PR (per the user's one-PR-per-logical-change preference), cut sequentially off the previous merged branch. The agent does not open PRs; the user does.
+
+## The one risk to watch
+
+DE3 (connector binding) in phase 3. Everything before it is low-risk (proven stack, reused editor, straightforward core). If DE3 is hard, the app still stands as a markdown + read-only-diagram tool while it is solved. Nothing else in the plan is likely to surprise.
