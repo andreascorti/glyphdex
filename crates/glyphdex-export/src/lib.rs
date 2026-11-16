@@ -9,6 +9,7 @@
 //! No UI dependency.
 
 pub mod diagram;
+pub mod svgmd;
 
 use std::path::Path;
 
