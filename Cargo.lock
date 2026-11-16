@@ -2317,6 +2317,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "glyphdex-mcp"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "glyphdex-core",
+ "glyphdex-draw",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "glyphdex-menubar"
 version = "0.0.1"
 dependencies = [

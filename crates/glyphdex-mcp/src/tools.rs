@@ -1,0 +1,781 @@
+//! The tools, over one vault. Each returns the text shown to the assistant,
+//! or an error message it can act on (a wrong path, a missing heading...).
+//!
+//! Safety rules, all enforced here and tested:
+//! - every path stays inside the vault: no `..`, no absolute paths, no hidden
+//!   segments (`.obsidian`, `.git`), no symlink leading outside;
+//! - only `.md` notes are read or written;
+//! - existing text is never replaced: tools create new notes or add to
+//!   existing ones (sections, tasks, drawings), and every write is atomic;
+//! - `--read-only` turns every write tool into an error.
+
+use std::path::Path;
+
+use chrono::NaiveDate;
+use glyphdex_core::{Index, Note, Vault, edit_view, note_ops};
+use glyphdex_draw::layout::{self, Intent};
+use serde_json::{Value, json};
+
+/// Largest content a single call may add.
+const MAX_CONTENT: usize = 512 * 1024;
+
+pub struct Tools {
+    vault: Vault,
+    index: Option<Index>,
+    read_only: bool,
+}
+
+type Out = Result<String, String>;
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("`{key}` (string) is required"))
+}
+
+fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// `Area/Plan`, `Area/Plan.md` -> `Area/Plan.md`; rejects anything that is
+/// not a plain, visible path inside the vault.
+pub fn note_path(raw: &str) -> Result<String, String> {
+    let p = raw.trim().trim_start_matches("./").replace('\\', "/");
+    if p.is_empty() || p.starts_with('/') {
+        return Err(format!(
+            "`{raw}` is not a vault path: use e.g. `Folder/Note`"
+        ));
+    }
+    for seg in p.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.') {
+            return Err(format!(
+                "`{raw}`: path segments cannot be empty, `..` or hidden"
+            ));
+        }
+        if seg.contains(':') || seg.chars().any(char::is_control) {
+            return Err(format!(
+                "`{raw}`: names cannot contain `:` or control characters"
+            ));
+        }
+    }
+    Ok(if p.ends_with(".md") {
+        p
+    } else {
+        format!("{p}.md")
+    })
+}
+
+/// A folder argument: "" (or "/") for the root, else a visible vault path.
+fn folder_path(raw: &str) -> Result<String, String> {
+    let f = raw.trim().trim_matches('/');
+    if f.is_empty() {
+        return Ok(String::new());
+    }
+    let as_note = note_path(f)?;
+    Ok(as_note.trim_end_matches(".md").to_string())
+}
+
+fn check_content(s: &str) -> Result<(), String> {
+    if s.len() > MAX_CONTENT {
+        return Err(format!("content is over {} KB", MAX_CONTENT / 1024));
+    }
+    Ok(())
+}
+
+/// Markdown heading level and text of a line, outside code fences.
+fn heading_of(line: &str) -> Option<(usize, String)> {
+    let t = line.trim_end();
+    let hashes = t.len() - t.trim_start_matches('#').len();
+    ((1..=6).contains(&hashes) && t[hashes..].starts_with(' '))
+        .then(|| (hashes, t[hashes..].trim().to_lowercase()))
+}
+
+/// Byte offset where the section under `heading` ends (before the next
+/// heading of the same or a higher level, or at the end of the text), in the
+/// body after any frontmatter. `heading` is `## Name` or just `Name`.
+pub fn section_end(text: &str, heading: &str) -> Option<usize> {
+    let want_level = heading.trim().len() - heading.trim().trim_start_matches('#').len();
+    let want = heading.trim().trim_start_matches('#').trim().to_lowercase();
+    let body = Note::parse(text)
+        .blocks
+        .iter()
+        .find(|b| b.kind == glyphdex_core::BlockKind::Frontmatter)
+        .map_or(0, |b| b.span.end);
+    let mut pos = body;
+    let mut level = None;
+    let mut fence = false;
+    for line in text[body..].split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = !fence;
+        } else if !fence && let Some((l, name)) = heading_of(line) {
+            match level {
+                Some(open) if l <= open => return Some(pos),
+                None if name == want && (want_level == 0 || want_level == l) => level = Some(l),
+                _ => {}
+            }
+        }
+        pos += line.len();
+    }
+    level.map(|_| text.len())
+}
+
+/// Insert `block` (lines, no surrounding blank lines) at byte `at`: as its
+/// own paragraph, or glued to the list above when `glue_list` and the
+/// previous line is a list item.
+fn insert_block(text: &str, at: usize, block: &str, glue_list: bool) -> String {
+    let (before, after) = text.split_at(at);
+    let mut head = before.trim_end_matches(['\n', '\r', ' ', '\t']).to_string();
+    let last = head.rsplit('\n').next().unwrap_or("").trim_start();
+    let list_above = last.starts_with("- ") || last.starts_with("* ");
+    if !head.is_empty() {
+        head.push_str(if glue_list && list_above {
+            "\n"
+        } else {
+            "\n\n"
+        });
+    }
+    let rest = after.trim_start_matches(['\n', '\r']);
+    let tail = if rest.is_empty() {
+        "\n".to_string()
+    } else {
+        format!("\n\n{rest}")
+    };
+    format!("{head}{}{tail}", block.trim_end())
+}
+
+impl Tools {
+    pub fn new(vault: Vault, read_only: bool) -> Self {
+        Self {
+            vault,
+            index: None,
+            read_only,
+        }
+    }
+
+    fn writable(&self) -> Result<(), String> {
+        if self.read_only {
+            Err("the glyphdex server runs read-only (--read-only)".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Absolute path of `rel`, refusing symlinks that lead out of the vault.
+    fn inside(&self, rel: &str) -> Result<std::path::PathBuf, String> {
+        let abs = self.vault.resolve(rel).map_err(|e| e.to_string())?;
+        let root = self
+            .vault
+            .root()
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        // The deepest existing ancestor must resolve inside the vault.
+        let mut probe: &Path = &abs;
+        while !probe.exists() {
+            probe = probe.parent().ok_or("invalid path")?;
+        }
+        let real = probe.canonicalize().map_err(|e| e.to_string())?;
+        if !real.starts_with(&root) {
+            return Err(format!("`{rel}` leads outside the vault"));
+        }
+        Ok(abs)
+    }
+
+    fn read(&self, rel: &str) -> Result<String, String> {
+        let abs = self.inside(rel)?;
+        if !abs.is_file() {
+            return Err(format!(
+                "no note at `{rel}` (use list_notes or search_notes to find it)"
+            ));
+        }
+        self.vault
+            .read(rel)
+            .map_err(|e| format!("cannot read `{rel}`: {e}"))
+    }
+
+    fn write(&self, rel: &str, text: &str) -> Result<(), String> {
+        self.writable()?;
+        self.inside(rel)?;
+        self.vault
+            .write_atomic(rel, text)
+            .map_err(|e| format!("cannot write `{rel}`: {e}"))
+    }
+
+    // ----- read tools ----------------------------------------------------
+
+    pub fn list_notes(&self, args: &Value) -> Out {
+        let folder = folder_path(opt_str(args, "folder").unwrap_or(""))?;
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+        let mut files = self.vault.scan().map_err(|e| e.to_string())?;
+        files.retain(|f| folder.is_empty() || f.rel.starts_with(&format!("{folder}/")));
+        files.sort_by_key(|f| std::cmp::Reverse(f.mtime_ns));
+        let total = files.len();
+        let mut out: Vec<String> = files.iter().take(limit).map(|f| f.rel.clone()).collect();
+        if total > out.len() {
+            out.push(format!(
+                "... {} more (raise `limit` or pass `folder`)",
+                total - out.len()
+            ));
+        }
+        Ok(format!(
+            "{total} notes{}, most recently changed first:\n{}",
+            if folder.is_empty() {
+                String::new()
+            } else {
+                format!(" in {folder}")
+            },
+            out.join("\n")
+        ))
+    }
+
+    /// The note as the user edits it: drawing payloads are left out (listed
+    /// by id instead), so the text stays readable.
+    pub fn read_note(&self, args: &Value) -> Out {
+        let rel = note_path(str_arg(args, "path")?)?;
+        let text = self.read(&rel)?;
+        let (view, _) = edit_view::split(&text);
+        let drawings: Vec<String> = Note::parse(&text)
+            .frontmatter
+            .map(|f| f.canvases.into_iter().map(|c| c.id).collect())
+            .unwrap_or_default();
+        let mut out = format!("# path: {rel}\n");
+        if !drawings.is_empty() {
+            out.push_str(&format!(
+                "# drawings (shown as {{canvas: id}} lines): {}\n",
+                drawings.join(", ")
+            ));
+        }
+        out.push('\n');
+        out.push_str(&view);
+        Ok(out)
+    }
+
+    pub fn search_notes(&mut self, args: &Value) -> Out {
+        let query = str_arg(args, "query")?;
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .min(100) as usize;
+        if self.index.is_none() {
+            self.index = Some(Index::open_in_memory().map_err(|e| e.to_string())?);
+        }
+        let ix = self.index.as_mut().expect("just set");
+        ix.sync(&self.vault)
+            .map_err(|e| format!("indexing failed: {e}"))?;
+        let hits = ix
+            .search(query, limit)
+            .map_err(|e| format!("bad query `{query}` ({e}); try plain words"))?;
+        if hits.is_empty() {
+            return Ok(format!("no notes match `{query}`"));
+        }
+        Ok(hits
+            .iter()
+            .map(|h| format!("{} ({})\n  {}", h.path, h.title, h.snippet))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    // ----- write tools ---------------------------------------------------
+
+    pub fn create_note(&self, args: &Value) -> Out {
+        self.writable()?;
+        let rel = note_path(str_arg(args, "path")?)?;
+        let content = opt_str(args, "content").unwrap_or("");
+        check_content(content)?;
+        if self.inside(&rel)?.exists() {
+            return Err(format!(
+                "`{rel}` already exists; use append_section to add to it, or pick another name"
+            ));
+        }
+        let tags: Vec<String> = match args.get("tags") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|t| {
+                    let t = t
+                        .as_str()
+                        .ok_or("tags must be strings")?
+                        .trim()
+                        .trim_start_matches('#');
+                    if t.is_empty()
+                        || t.contains(char::is_whitespace)
+                        || t.contains([',', '[', ']'])
+                    {
+                        Err(format!("tag `{t}`: no spaces, commas or brackets"))
+                    } else {
+                        Ok(t.to_string())
+                    }
+                })
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err("`tags` must be a list of strings".into()),
+        };
+        let mut text = String::new();
+        if !tags.is_empty() {
+            if content.starts_with("---") {
+                return Err(
+                    "pass tags either in `tags` or in the content's frontmatter, not both".into(),
+                );
+            }
+            text.push_str("---\ntags:\n");
+            for t in &tags {
+                text.push_str(&format!("  - {t}\n"));
+            }
+            text.push_str("---\n");
+        }
+        text.push_str(content.trim_end());
+        text.push('\n');
+        self.write(&rel, &text)?;
+        Ok(format!("created {rel}"))
+    }
+
+    pub fn append_section(&self, args: &Value) -> Out {
+        self.writable()?;
+        let rel = note_path(str_arg(args, "path")?)?;
+        let content = str_arg(args, "content")?;
+        check_content(content)?;
+        if content.trim().is_empty() {
+            return Err("`content` is empty".into());
+        }
+        let text = self.read(&rel)?;
+        let (out, where_) = match opt_str(args, "heading") {
+            Some(h) => match section_end(&text, h) {
+                Some(at) => (
+                    insert_block(&text, at, content, false),
+                    format!("at the end of \u{201c}{h}\u{201d}"),
+                ),
+                None => {
+                    let h = if h.trim_start().starts_with('#') {
+                        h.trim().to_string()
+                    } else {
+                        format!("## {}", h.trim())
+                    };
+                    (
+                        insert_block(
+                            &text,
+                            text.len(),
+                            &format!("{h}\n\n{}", content.trim()),
+                            false,
+                        ),
+                        format!("as a new section {h}"),
+                    )
+                }
+            },
+            None => (
+                insert_block(&text, text.len(), content, false),
+                "at the end".to_string(),
+            ),
+        };
+        self.write(&rel, &out)?;
+        Ok(format!("added to {rel} {where_}"))
+    }
+
+    pub fn add_task(&self, args: &Value) -> Out {
+        self.writable()?;
+        let rel = note_path(str_arg(args, "path")?)?;
+        let desc = str_arg(args, "text")?.trim();
+        if desc.is_empty() || desc.contains('\n') {
+            return Err("`text` must be one non-empty line".into());
+        }
+        let date = |k: &str| -> Result<Option<NaiveDate>, String> {
+            opt_str(args, k)
+                .map(|d| {
+                    NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d")
+                        .map_err(|_| format!("`{k}` must be YYYY-MM-DD, got `{d}`"))
+                })
+                .transpose()
+        };
+        let (due, scheduled) = (date("due")?, date("scheduled")?);
+        let prio = match opt_str(args, "priority") {
+            None => "",
+            Some("highest") => " 🔺",
+            Some("high") => " ⏫",
+            Some("medium") => " 🔼",
+            Some("low") => " 🔽",
+            Some("lowest") => " ⏬",
+            Some(p) => {
+                return Err(format!(
+                    "priority `{p}`: use highest, high, medium, low or lowest"
+                ));
+            }
+        };
+        let mut line = format!("- [ ] {desc}{prio}");
+        if let Some(d) = scheduled {
+            line.push_str(&format!(" ⏳ {d}"));
+        }
+        if let Some(d) = due {
+            line.push_str(&format!(" 📅 {d}"));
+        }
+        let text = self.read(&rel)?;
+        let out = match opt_str(args, "heading") {
+            Some(h) => match section_end(&text, h) {
+                Some(at) => insert_block(&text, at, &line, true),
+                None => {
+                    let h = if h.trim_start().starts_with('#') {
+                        h.trim().to_string()
+                    } else {
+                        format!("## {}", h.trim())
+                    };
+                    insert_block(&text, text.len(), &format!("{h}\n\n{line}"), false)
+                }
+            },
+            None => insert_block(&text, text.len(), &line, true),
+        };
+        // Verify the Tasks parser sees exactly one more task with this text.
+        let before = Note::parse(&text).tasks.len();
+        let after = Note::parse(&out);
+        let found = after
+            .tasks
+            .iter()
+            .any(|t| t.description.trim() == desc && t.due == due);
+        if after.tasks.len() != before + 1 || !found {
+            return Err("the task line would not parse as a task; nothing written".into());
+        }
+        self.write(&rel, &out)?;
+        Ok(format!("added task to {rel}: {line}"))
+    }
+
+    pub fn insert_drawing(&self, args: &Value) -> Out {
+        self.writable()?;
+        let rel = note_path(str_arg(args, "path")?)?;
+        let intent: Intent =
+            serde_json::from_value(args.get("intent").cloned().ok_or("`intent` is required")?)
+                .map_err(|e| format!("invalid `intent`: {e}"))?;
+        let scene =
+            layout::layout(&intent).map_err(|e| format!("cannot lay out the drawing: {e}"))?;
+        let json = serde_json::to_string(&scene).map_err(|e| e.to_string())?;
+        check_content(&json)?;
+        let text = self.read(&rel)?;
+        let cursor = match opt_str(args, "heading") {
+            Some(h) => Some(note_ops::heading_view_offset(&text, h).ok_or_else(|| {
+                format!("no heading \u{201c}{h}\u{201d} in {rel}; omit `heading` to add the drawing at the end")
+            })?),
+            None => None,
+        };
+        let (out, id) = note_ops::insert_drawing_with(&text, cursor, &json)
+            .ok_or("could not add the drawing (is the note's frontmatter valid YAML?)")?;
+        self.write(&rel, &out)?;
+        Ok(format!(
+            "added drawing `{id}` to {rel} ({} boxes, {} arrows); the user can open and edit it in Glyphdex",
+            intent.nodes.len(),
+            intent.edges.len()
+        ))
+    }
+
+    /// Dispatch by tool name.
+    pub fn call(&mut self, name: &str, args: &Value) -> Out {
+        match name {
+            "list_notes" => self.list_notes(args),
+            "read_note" => self.read_note(args),
+            "search_notes" => self.search_notes(args),
+            "create_note" => self.create_note(args),
+            "append_section" => self.append_section(args),
+            "add_task" => self.add_task(args),
+            "insert_drawing" => self.insert_drawing(args),
+            other => Err(format!("unknown tool `{other}`")),
+        }
+    }
+}
+
+/// The `tools/list` entries.
+pub fn definitions() -> Value {
+    let path = json!({"type": "string", "description": "Vault path of the note, e.g. `Projects/Plan` (`.md` optional)"});
+    let heading = |what: &str| json!({"type": "string", "description": format!("Heading such as `## Data flow` (or just `Data flow`). {what}")});
+    json!([
+        {
+            "name": "list_notes",
+            "description": "List notes in the Glyphdex vault, most recently changed first.",
+            "inputSchema": {"type": "object", "properties": {
+                "folder": {"type": "string", "description": "Only notes in this folder (vault path); omit for all"},
+                "limit": {"type": "integer", "minimum": 1, "description": "Default 200"}
+            }},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "read_note",
+            "description": "Read a note's markdown. Drawings appear as `{canvas: id}` lines; their data is left out.",
+            "inputSchema": {"type": "object", "properties": {"path": path}, "required": ["path"]},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "search_notes",
+            "description": "Full-text search across the vault (SQLite FTS5: plain words, \"exact phrase\", prefix*).",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20"}
+            }, "required": ["query"]},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "create_note",
+            "description": "Create a new markdown note. Fails if the note exists. Folders are created as needed. Use [[Note title]] for links and #tags inline.",
+            "inputSchema": {"type": "object", "properties": {
+                "path": path,
+                "content": {"type": "string", "description": "Markdown body (start with a `# Title` heading)"},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Frontmatter tags, without #"}
+            }, "required": ["path"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
+        },
+        {
+            "name": "append_section",
+            "description": "Add markdown to an existing note without changing what is there: at the end, at the end of a section, or as a new section.",
+            "inputSchema": {"type": "object", "properties": {
+                "path": path,
+                "content": {"type": "string", "description": "Markdown to add"},
+                "heading": heading("Append to the end of that section; it is created at the end of the note if missing.")
+            }, "required": ["path", "content"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
+        },
+        {
+            "name": "add_task",
+            "description": "Add a task (Obsidian Tasks format) to a note. Tasks with dates show on the Glyphdex Home and in the menu bar counts.",
+            "inputSchema": {"type": "object", "properties": {
+                "path": path,
+                "text": {"type": "string", "description": "One line, e.g. `Send the review to Marine`"},
+                "due": {"type": "string", "description": "YYYY-MM-DD"},
+                "scheduled": {"type": "string", "description": "YYYY-MM-DD"},
+                "priority": {"type": "string", "enum": ["highest", "high", "medium", "low", "lowest"]},
+                "heading": heading("Add it under that section (created if missing); default: end of the note.")
+            }, "required": ["path", "text"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
+        },
+        {
+            "name": "insert_drawing",
+            "description": "Add an editable drawing (boxes and arrows) to a note. Describe nodes and edges; Glyphdex lays them out. Prefer this over ASCII art or mermaid when the user wants a diagram they can edit.",
+            "inputSchema": {"type": "object", "properties": {
+                "path": path,
+                "intent": layout::intent_schema(),
+                "heading": heading("Put the drawing right under that heading; default: end of the note.")
+            }, "required": ["path", "intent"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
+        }
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tools(files: &[(&str, &str)]) -> (tempfile::TempDir, Tools) {
+        let d = tempfile::tempdir().unwrap();
+        for (p, t) in files {
+            let p = d.path().join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        }
+        let v = Vault::open(d.path()).unwrap();
+        (d, Tools::new(v, false))
+    }
+
+    fn read(d: &tempfile::TempDir, p: &str) -> String {
+        std::fs::read_to_string(d.path().join(p)).unwrap()
+    }
+
+    #[test]
+    fn paths_stay_inside_the_vault() {
+        assert_eq!(note_path("Area/Plan").unwrap(), "Area/Plan.md");
+        assert_eq!(note_path("./Plan.md").unwrap(), "Plan.md");
+        for bad in [
+            "",
+            "/etc/x",
+            "../x",
+            "a/../b",
+            ".obsidian/x",
+            "a/.git/x",
+            "a//b",
+            "c:x",
+        ] {
+            assert!(note_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_out_of_the_vault_are_refused() {
+        let (d, t) = tools(&[("a.md", "a\n")]);
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("out")).unwrap();
+        let r = t.create_note(&json!({"path": "out/evil", "content": "x"}));
+        assert!(r.unwrap_err().contains("outside"));
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn create_note_writes_tags_and_never_overwrites() {
+        let (d, t) = tools(&[("Old.md", "keep\n")]);
+        let r = t.create_note(&json!({"path": "Ideas/New idea", "content": "# New idea\n\nbody", "tags": ["#ai", "glyph"]}));
+        assert_eq!(r.unwrap(), "created Ideas/New idea.md");
+        assert_eq!(
+            read(&d, "Ideas/New idea.md"),
+            "---\ntags:\n  - ai\n  - glyph\n---\n# New idea\n\nbody\n"
+        );
+        let tags: Vec<String> = Note::parse(&read(&d, "Ideas/New idea.md"))
+            .tags
+            .iter()
+            .map(|t| t.name.clone())
+            .collect();
+        assert!(tags.contains(&"ai".to_string()), "{tags:?}");
+        assert!(
+            t.create_note(&json!({"path": "Old", "content": "x"}))
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert_eq!(read(&d, "Old.md"), "keep\n");
+        assert!(
+            t.create_note(&json!({"path": "T", "tags": ["two words"]}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn append_goes_to_the_end_of_the_named_section() {
+        let (d, t) = tools(&[(
+            "n.md",
+            "# N\n\n## A\n\none\n\n### A.1\n\ndeep\n\n## B\n\nbee\n",
+        )]);
+        t.append_section(&json!({"path": "n", "heading": "## A", "content": "two"}))
+            .unwrap();
+        assert_eq!(
+            read(&d, "n.md"),
+            "# N\n\n## A\n\none\n\n### A.1\n\ndeep\n\ntwo\n\n## B\n\nbee\n"
+        );
+        t.append_section(&json!({"path": "n", "heading": "C", "content": "sea"}))
+            .unwrap();
+        assert!(read(&d, "n.md").ends_with("bee\n\n## C\n\nsea\n"));
+        t.append_section(&json!({"path": "n", "content": "end"}))
+            .unwrap();
+        assert!(read(&d, "n.md").ends_with("sea\n\nend\n"));
+        assert!(
+            t.append_section(&json!({"path": "missing", "content": "x"}))
+                .unwrap_err()
+                .contains("no note")
+        );
+    }
+
+    #[test]
+    fn tasks_are_written_in_tasks_format_and_join_the_list() {
+        let (d, t) = tools(&[("n.md", "# N\n\n## Todo\n\n- [ ] first\n\n## Later\n")]);
+        let r = t.add_task(&json!({"path": "n", "text": "Ship it", "due": "2026-11-20", "priority": "high", "heading": "Todo"}));
+        assert!(r.unwrap().contains("- [ ] Ship it ⏫ 📅 2026-11-20"));
+        assert_eq!(
+            read(&d, "n.md"),
+            "# N\n\n## Todo\n\n- [ ] first\n- [ ] Ship it ⏫ 📅 2026-11-20\n\n## Later\n"
+        );
+        let task = Note::parse(&read(&d, "n.md"))
+            .tasks
+            .into_iter()
+            .find(|t| t.description == "Ship it")
+            .unwrap();
+        assert_eq!(task.due, NaiveDate::from_ymd_opt(2026, 11, 20));
+        assert!(
+            t.add_task(&json!({"path": "n", "text": "x", "due": "20/11/2026"}))
+                .is_err()
+        );
+        assert!(t.add_task(&json!({"path": "n", "text": "a\nb"})).is_err());
+    }
+
+    #[test]
+    fn drawings_are_laid_out_and_placed_under_the_heading() {
+        let (d, t) = tools(&[("n.md", "# N\n\n## Flow\n\ntext\n")]);
+        let intent = json!({
+            "nodes": [{"id": "gw", "label": "Gateway"}, {"id": "w", "label": "Worker", "color": "green"}],
+            "edges": [{"from": "gw", "to": "w", "label": "dispatch"}]
+        });
+        let r = t
+            .insert_drawing(&json!({"path": "n", "intent": intent, "heading": "Flow"}))
+            .unwrap();
+        assert!(r.contains("2 boxes, 1 arrows"), "{r}");
+        let text = read(&d, "n.md");
+        assert!(
+            text.contains("## Flow\n\n{canvas: drawing}\n\ntext"),
+            "{text}"
+        );
+        let payload = glyphdex_core::canvas_payload::read_payload(&text, "drawing").unwrap();
+        glyphdex_draw::schema::parse(&payload.to_string()).expect("a valid Excalidraw scene");
+        // Bad intents come back as messages the assistant can fix.
+        let bad =
+            json!({"nodes": [{"id": "a", "label": "A"}], "edges": [{"from": "a", "to": "zz"}]});
+        assert!(
+            t.insert_drawing(&json!({"path": "n", "intent": bad}))
+                .is_err()
+        );
+        assert!(
+            t.insert_drawing(&json!({"path": "n", "intent": intent, "heading": "Nope"}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn read_note_hides_drawing_data() {
+        let (_d, t) = tools(&[(
+            "n.md",
+            "---\ncanvases:\n  d: {\"type\":\"excalidraw\",\"elements\":[]}\n---\n# N\n\n{canvas: d}\n",
+        )]);
+        let r = t.read_note(&json!({"path": "n"})).unwrap();
+        assert!(r.contains("drawings (shown as {canvas: id} lines): d"));
+        assert!(!r.contains("excalidraw"), "{r}");
+    }
+
+    #[test]
+    fn search_and_list_find_notes() {
+        let (_d, mut t) = tools(&[
+            ("a.md", "# Alpha\n\nrunes and glyphs\n"),
+            ("Sub/b.md", "# Beta\n\nother\n"),
+        ]);
+        assert!(
+            t.search_notes(&json!({"query": "glyphs"}))
+                .unwrap()
+                .contains("a.md")
+        );
+        assert!(
+            t.search_notes(&json!({"query": "zebra"}))
+                .unwrap()
+                .contains("no notes match")
+        );
+        let l = t.list_notes(&json!({"folder": "Sub"})).unwrap();
+        assert!(
+            l.starts_with("1 notes in Sub") && l.contains("Sub/b.md"),
+            "{l}"
+        );
+    }
+
+    #[test]
+    fn read_only_refuses_every_write() {
+        let (d, _) = tools(&[("n.md", "n\n")]);
+        let mut t = Tools::new(Vault::open(d.path()).unwrap(), true);
+        for (name, args) in [
+            ("create_note", json!({"path": "x"})),
+            ("append_section", json!({"path": "n", "content": "x"})),
+            ("add_task", json!({"path": "n", "text": "x"})),
+            (
+                "insert_drawing",
+                json!({"path": "n", "intent": {"nodes": [{"id": "a", "label": "A"}]}}),
+            ),
+        ] {
+            assert!(
+                t.call(name, &args).unwrap_err().contains("read-only"),
+                "{name}"
+            );
+        }
+        assert!(t.call("read_note", &json!({"path": "n"})).is_ok());
+        assert_eq!(read(&d, "n.md"), "n\n");
+    }
+
+    #[test]
+    fn every_tool_has_a_schema() {
+        let defs = definitions();
+        let names: Vec<&str> = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 7);
+        for n in names {
+            let mut t = tools(&[]).1;
+            assert!(!t.call(n, &json!({})).unwrap_err().contains("unknown tool"));
+        }
+    }
+}

@@ -10,7 +10,7 @@ An agent does not poke at glyphdex internals. It produces glyphdex-format docume
 
 1. **File-drop (works day one).** The vault is plain files. An agent writes a `.md` into the vault folder; the file-watcher indexes it. The agent only needs the text format.
 2. **Authoring library/spec.** A published format spec plus a helper so an agent can emit prose, tasks with the date syntax, tags, wikilinks, and diagrams.
-3. **glyphdex-mcp (headline).** An MCP server exposing `create_note`, `append_section`, `search_notes`, `add_task`, `insert_diagram`, and `insert_drawing`. Reproduces the brainstorm then native-note loop from any MCP-capable assistant, no copy-paste. Post-MVP, but the format and watcher are designed so it is a thin layer, not a retrofit.
+3. **glyphdex-mcp (headline).** An MCP server exposing `create_note`, `append_section`, `search_notes`, `add_task`, `insert_diagram`, and `insert_drawing`. Reproduces the brainstorm then native-note loop from any MCP-capable assistant, no copy-paste. Built 2026-11-16 (`crates/glyphdex-mcp`, see its README): stdio JSON-RPC, tools `list_notes`, `read_note`, `search_notes`, `create_note`, `append_section`, `add_task`, `insert_drawing`; add-only, vault-confined, optional `--read-only`.
 
 ## Can an agent write a drawing? Yes, at the intent level.
 

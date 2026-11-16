@@ -1,0 +1,20 @@
+[package]
+name = "glyphdex-mcp"
+description = "glyphdex MCP server (stdio): lets an AI assistant create and edit notes, tasks and drawings in a vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "glyphdex-mcp"
+path = "src/main.rs"
+
+[dependencies]
+glyphdex-core = { path = "../glyphdex-core" }
+glyphdex-draw = { path = "../glyphdex-draw" }
+serde_json = "=1.0.154"
+chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
