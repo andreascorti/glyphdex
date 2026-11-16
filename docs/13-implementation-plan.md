@@ -42,6 +42,7 @@ Dependencies: `glyphdex-app` depends on `gpui-kit` (pins GPUI). `glyphdex-core` 
 - Acceptance: round-trip a note byte-faithfully; index a folder; query "notes linking to X" and "tasks due this week" from SQLite. All unit-tested headless.
 
 ### Phase 2: the inline canvas block (prove the keystone early)
+- BUILT 2026-11-16 (branch `phase-2-inline-canvas`, not merged): GPU scene painter mirroring the SVG renderer, and a `MarkdownPlugin` that renders `{canvas: id}` from the frontmatter payload inline. Headless paint log confirms the demo drawing paints; pixels not yet confirmed by the user. Real-vault drawings use Obsidian `.excalidraw.md`, so they need import (post-MVP) to show.
 - `glyphdex-draw`: scene model + read the Excalidraw element schema (rectangle, ellipse, line, arrow, text, image); render read-only to the screen.
 - `glyphdex-app`: a `MarkdownPlugin` that parses the `{canvas: id}` placeholder and renders the canvas entity inline in the document flow; confirm focus/event routing between editor text and the embedded canvas (the one integration detail flagged in ADR 0007).
 - Acceptance: open one of the user's real notes with an embedded diagram and SEE the diagram rendered inline, read-only. The "it is real" moment, and it validates the whole glyphdex premise.
@@ -58,6 +59,9 @@ Dependencies: `glyphdex-app` depends on `gpui-kit` (pins GPUI). `glyphdex-core` 
 - Acceptance: edit a diagram, save, reopen; export a note and open the SVG in a browser; diff glyphdex SVG against Excalidraw's own SVG for fidelity.
 
 ### Phase 5: the note app shell
+- PARTIAL 2026-11-16 (branch `phase-5-note-shell`, stacked on `phase-2-inline-canvas`): vault sidebar, edit/preview toggle with the gpui-component `Editor` (markdown source) and 700 ms debounced autosave, conflict refusal when the file changed on disk, flush on note switch, wikilink navigation (resolve by title, shallowest path wins), backlinks panel, FTS5 search in the sidebar, index cached in `~/Library/Caches/glyphdex/` (never inside the vault). 28 app tests, including 6 headless UI tests that type through the real window input path.
+- Not yet: live preview (ED1, the target), `[[` autocomplete, rename-updates-links, file watcher (external edits show on reopen only), command palette, crash-recovery snapshots, unified undo with canvas edits.
+- Findings: `EditorState::set_value` emits no `Change` event (so loading a note never dirties it, but tests must type through `simulate_input`). gpui-kit's own `test-support` feature fails to resolve (its weak `gpui-fast?/` features pull gpui-fast-web, whose exact pins conflict), so the app enables `test-support` on `gpui-pre` directly.
 - Editor behaviors (live preview is provided by gpui-component; wire glyphdex blocks, callouts, smart paste).
 - Links: `[[` autocomplete (Nucleo), navigation, unresolved-creates-note, backlinks panel, rename-updates-links.
 - Search: global FTS5 search UI + Nucleo quick-switcher; command palette.
