@@ -26,6 +26,7 @@ mod home;
 mod import;
 mod live_editor;
 mod live_preview;
+mod menubar_launch;
 mod palette;
 mod session;
 mod task_edit;
@@ -102,6 +103,7 @@ fn main() {
         Theme::sync_system_appearance(None, cx);
         theme::set_appearance(appearance, cx.window_appearance().into(), cx);
         app_menu::install(cx);
+        menubar_launch::ensure_running();
         // A launch from a link opens the link's vault instead of the demo.
         let first_link = queue.lock().ok().and_then(|q| q.first().cloned());
         let link_vault = first_link
