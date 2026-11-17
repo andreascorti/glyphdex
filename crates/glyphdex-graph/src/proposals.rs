@@ -308,6 +308,44 @@ impl ProposalStore {
         Ok(true)
     }
 
+    /// Adds many proposals with one lock, one read and one disk sync (a scan
+    /// adds hundreds, and a sync per line took close to a minute). The answer
+    /// has one flag per input, with the same meaning as `add`; duplicates inside
+    /// the batch count once.
+    pub fn add_many(&self, ps: &[Proposal]) -> io::Result<Vec<bool>> {
+        if ps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _lock = self.lock()?;
+        let loaded = self.load()?;
+        let rejected = self.rejected_pairs()?;
+        let mut known: HashSet<&str> = loaded
+            .proposals
+            .iter()
+            .filter(|e| e.status != Status::Rejected)
+            .map(|e| e.id.as_str())
+            .collect();
+        let mut out = Vec::with_capacity(ps.len());
+        let mut lines = String::new();
+        for p in ps {
+            if known.contains(p.id.as_str())
+                || rejected.contains(&(p.source.clone(), p.target.clone()))
+            {
+                out.push(false);
+                continue;
+            }
+            known.insert(p.id.as_str());
+            lines.push_str(&serde_json::to_string(p).map_err(io::Error::other)?);
+            lines.push('\n');
+            out.push(true);
+        }
+        if !lines.is_empty() {
+            // `append_line` adds the newline itself and repairs a missing one.
+            append_line(&self.proposals_path(), lines.trim_end_matches('\n'))?;
+        }
+        Ok(out)
+    }
+
     pub fn list(&self, f: &Filter) -> io::Result<Vec<Proposal>> {
         let mut v: Vec<Proposal> = self
             .load()?

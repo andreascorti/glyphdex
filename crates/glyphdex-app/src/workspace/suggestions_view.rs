@@ -247,11 +247,12 @@ impl Workspace {
             }
         }
         self.apply_note_text(new, window, cx);
+        self.graph_vault_changed(cx);
     }
 
     /// After a note other than the open one was written: the file list, the
     /// index, Home and the open note's backlinks follow.
-    fn sugg_after_disk_write(&mut self) {
+    fn sugg_after_disk_write(&mut self, cx: &mut Context<Self>) {
         if let Some(v) = self.vault.clone() {
             if let Some(ix) = self.index.as_mut()
                 && let Err(e) = ix.sync(&v)
@@ -263,6 +264,8 @@ impl Workspace {
         }
         self.refresh_home();
         self.refresh_note();
+        // The graph page and the local graph panel rebuild on their next draw.
+        self.graph_vault_changed(cx);
     }
 
     /// Accept one proposal. `Ok(true)`: the note changed; `Ok(false)`: it
@@ -317,7 +320,7 @@ impl Workspace {
                     vault
                         .write_atomic(&p.source, &updated)
                         .map_err(|e| e.to_string())?;
-                    self.sugg_after_disk_write();
+                    self.sugg_after_disk_write(cx);
                 }
                 self.sugg.applied.push(Applied {
                     id: p.id.clone(),
@@ -497,7 +500,7 @@ impl Workspace {
         } else {
             let vault = self.vault.clone().ok_or("No dex is open")?;
             suggestions::undo_on_disk(&vault, a)?;
-            self.sugg_after_disk_write();
+            self.sugg_after_disk_write(cx);
         }
         // Back in the queue.
         self.sugg_store()?

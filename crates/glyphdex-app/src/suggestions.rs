@@ -213,8 +213,8 @@ fn now() -> String {
 /// left to drop is what the store already knows.
 pub fn store_drafts(store: &ProposalStore, drafts: Vec<ProposalDraft>) -> io::Result<Summary> {
     let view = store.view()?;
-    let known: HashSet<&str> = view.proposals.iter().map(|p| p.id.as_str()).collect();
     let mut sum = Summary::default();
+    let mut batch: Vec<Proposal> = Vec::new();
     for d in drafts {
         let id = proposal_id(d.kind, &d.source, &d.target);
         if view
@@ -222,10 +222,8 @@ pub fn store_drafts(store: &ProposalStore, drafts: Vec<ProposalDraft>) -> io::Re
             .contains(&(d.source.clone(), d.target.clone()))
         {
             sum.rejected += 1;
-        } else if known.contains(id.as_str()) {
-            sum.duplicates += 1;
         } else {
-            let p = Proposal {
+            batch.push(Proposal {
                 id,
                 kind: d.kind,
                 source: d.source,
@@ -236,15 +234,18 @@ pub fn store_drafts(store: &ProposalStore, drafts: Vec<ProposalDraft>) -> io::Re
                 created_at: now(),
                 status: Status::Pending,
                 reason: d.reason,
-            };
-            if store.add(&p)? {
-                match p.kind {
-                    Kind::Related => sum.related += 1,
-                    _ => sum.mentions += 1,
-                }
-            } else {
-                sum.duplicates += 1;
-            }
+            });
+        }
+    }
+    // One lock and one disk sync for the whole run.
+    let added = store.add_many(&batch)?;
+    for (p, ok) in batch.iter().zip(added) {
+        if !ok {
+            sum.duplicates += 1;
+        } else if p.kind == Kind::Related {
+            sum.related += 1;
+        } else {
+            sum.mentions += 1;
         }
     }
     Ok(sum)

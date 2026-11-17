@@ -171,6 +171,47 @@ fn two_stores_adding_concurrently_lose_no_line() {
     assert_eq!(loaded.malformed, 0);
 }
 
+#[test]
+fn add_many_matches_add_one_by_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ProposalStore::open(dir.path()).unwrap();
+    assert!(s.add(&prop("old.md", 0.9)).unwrap());
+    s.set_status(
+        &proposal_id(Kind::Link, "a.md", "rej.md"),
+        Status::Rejected,
+        None,
+    )
+    .unwrap();
+    // Reject a pair that was never added: it must still be remembered.
+    assert!(s.add(&prop("rej.md", 0.9)).unwrap());
+    s.set_status(
+        &proposal_id(Kind::Link, "a.md", "rej.md"),
+        Status::Rejected,
+        None,
+    )
+    .unwrap();
+    let batch = vec![
+        prop("old.md", 0.9),
+        prop("new1.md", 0.9),
+        prop("new1.md", 0.9),
+        prop("rej.md", 0.9),
+        prop("new2.md", 0.9),
+    ];
+    let flags = s.add_many(&batch).unwrap();
+    assert_eq!(flags, vec![false, true, false, false, true]);
+    assert!(s.add_many(&[]).unwrap().is_empty());
+    let loaded = s.load().unwrap();
+    assert_eq!(loaded.malformed, 0);
+    let pending = loaded
+        .proposals
+        .iter()
+        .filter(|p| p.status == Status::Pending)
+        .count();
+    assert_eq!(pending, 3, "old, new1 and new2");
+    // A second identical batch adds nothing.
+    assert_eq!(s.add_many(&batch).unwrap(), vec![false; 5]);
+}
+
 fn setup() -> (tempfile::TempDir, glyphdex_core::Vault) {
     vault(&[
         (
