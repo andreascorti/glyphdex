@@ -29,10 +29,12 @@ pub enum Command {
     ToggleEdit,
     MarkVerified,
     NeedsReview,
+    ReviewSuggestions,
+    FindSuggestions,
 }
 
 impl Command {
-    pub const ALL: [Command; 13] = [
+    pub const ALL: [Command; 15] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -46,6 +48,8 @@ impl Command {
         Command::ImportObsidian,
         Command::MarkVerified,
         Command::NeedsReview,
+        Command::ReviewSuggestions,
+        Command::FindSuggestions,
     ];
 
     pub fn label(self) -> &'static str {
@@ -63,6 +67,8 @@ impl Command {
             Command::ToggleEdit => "Toggle edit / preview",
             Command::MarkVerified => "Mark as verified",
             Command::NeedsReview => "Needs review",
+            Command::ReviewSuggestions => "Review suggestions",
+            Command::FindSuggestions => "Find suggestions",
         }
     }
 
@@ -80,7 +86,9 @@ impl Command {
             | Command::ExportConfluence
             | Command::ExportOkf
             | Command::MarkVerified
-            | Command::NeedsReview => "",
+            | Command::NeedsReview
+            | Command::ReviewSuggestions
+            | Command::FindSuggestions => "",
         }
     }
 }

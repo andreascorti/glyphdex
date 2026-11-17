@@ -29,6 +29,7 @@ mod live_preview;
 mod menubar_launch;
 mod palette;
 mod session;
+mod suggestions;
 mod task_edit;
 mod theme;
 mod tree_nav;

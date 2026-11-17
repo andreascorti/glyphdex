@@ -383,7 +383,12 @@ impl Workspace {
 
     /// Replace the open note's text as one undo step in the editor that is
     /// showing it, then save it through the session like any other edit.
-    fn apply_note_text(&mut self, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_note_text(
+        &mut self,
+        new: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let old_view = glyphdex_core::edit_view::split(&self.session.text).0;
         let (new_view, hidden) = glyphdex_core::edit_view::split(new);
         self.hidden = hidden;
