@@ -32,7 +32,9 @@ use crate::{
     canvas_plugin::{CanvasPlugin, Scenes, load_scenes},
     edit_view::{self, Hidden},
     export::{self, Format},
-    home, links, note_ops,
+    home, links,
+    live_editor::{self, LiveEditor, LiveEvent},
+    note_ops,
     session::{SaveState, Session},
     task_edit,
 };
@@ -80,6 +82,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-p", OpenPalette, None),
         KeyBinding::new("cmd-shift-o", OpenDex, None),
     ]);
+    live_editor::bind_keys(cx);
 }
 
 /// The status line after a move or rename: what happened, how many other
@@ -222,6 +225,11 @@ pub struct Workspace {
     /// The block being edited in Live preview, and its text area.
     live: Option<live_view::LiveEdit>,
     live_state: Entity<TextareaState>,
+    /// The live preview editor (ADR 0009) and the note text it last held.
+    live_editor: Entity<LiveEditor>,
+    /// What smart completion offers (ADR 0010), shared by the editors.
+    completion: std::rc::Rc<crate::completion::Shared>,
+    live_synced: String,
     search: Entity<InputState>,
     results: Vec<SearchHit>,
     query: String,
@@ -310,6 +318,18 @@ impl Workspace {
                 .soft_wrap(true)
         });
         let live_state = live_view::new_state(window, cx);
+        let live_editor = cx.new(LiveEditor::new);
+        let completion = crate::completion::Shared::new();
+        live_editor.update(cx, |e, _| e.set_completion(completion.clone()));
+        editor.update(cx, |e, _| {
+            e.lsp_mut().completion_provider =
+                Some(std::rc::Rc::new(crate::completion::SourceProvider {
+                    shared: completion.clone(),
+                }));
+            e.lsp_mut().set_completion_highlighter(std::rc::Rc::new(
+                gpui_kit::component::input::highlight_characters,
+            ));
+        });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
         let folder_input = cx.new(|cx| InputState::new(window, cx));
@@ -317,6 +337,19 @@ impl Workspace {
 
         let subscriptions = vec![
             live_view::subscribe(&live_state, window, cx),
+            cx.subscribe_in(
+                &live_editor,
+                window,
+                |this: &mut Workspace, _, event: &LiveEvent, window, cx| match event {
+                    LiveEvent::Changed => this.on_live_editor_changed(cx),
+                    LiveEvent::Leave => this.toggle_mode(window, cx),
+                    LiveEvent::OpenLink(t) => this.open_live_link(t, window, cx),
+                    LiveEvent::OpenDrawing(id) => this.open_canvas(id, window, cx),
+                    LiveEvent::DeleteDrawing(id) => {
+                        this.confirm_delete_drawing(id.clone(), window, cx)
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &folder_input,
                 window,
@@ -410,6 +443,9 @@ impl Workspace {
             editor,
             live: None,
             live_state,
+            live_editor,
+            completion,
+            live_synced: String::new(),
             search,
             results: Vec::new(),
             query: String::new(),
@@ -440,7 +476,9 @@ impl Workspace {
         if !cfg!(test) {
             ws.config_path = glyphdex_core::config::default_path();
             ws.config = glyphdex_core::config::Config::load();
+            ws.completion.set_enabled(ws.config.autocomplete);
         }
+        ws.sync_completion_index();
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
         window.focus(&ws.focus, cx);
         ws.refresh_home();
@@ -485,6 +523,8 @@ impl Workspace {
         self.refresh_note();
         if self.live_enabled() {
             self.live_enter(None, window, cx);
+        } else if self.live_editor_enabled() {
+            self.live_editor_enter(None, window, cx);
         }
         cx.notify();
     }
@@ -493,6 +533,7 @@ impl Workspace {
         self.generation += 1;
         let rel = self.session.rel.clone().unwrap_or_else(|| "demo".into());
         self.note = load_note(&rel, &self.session.text, self.generation);
+        self.completion.set_current(self.session.rel.clone());
         self.backlinks = match (&self.index, &self.session.rel) {
             (Some(ix), Some(rel)) => ix.backlinks(rel).unwrap_or_default(),
             _ => Vec::new(),
@@ -504,6 +545,21 @@ impl Workspace {
         if let Some(ix) = &self.index {
             self.tasks = ix.tasks().unwrap_or_default();
         }
+        self.sync_completion_index();
+    }
+
+    /// The dex snapshot behind smart completion follows the notes and tags.
+    fn sync_completion_index(&mut self) {
+        let tags = self
+            .index
+            .as_ref()
+            .and_then(|ix| ix.all_tags().ok())
+            .unwrap_or_default();
+        let root = self.vault.as_ref().map(|v| v.root().to_path_buf());
+        self.completion
+            .index
+            .borrow_mut()
+            .set_dex(root, &self.files, tags);
     }
 
     fn set_home_filter(&mut self, b: Bucket, cx: &mut Context<Self>) {
@@ -608,12 +664,14 @@ impl Workspace {
         match self.mode {
             Mode::Preview => {
                 self.mode = Mode::Edit;
-                if self.config.edit_mode == EditMode::Live {
-                    self.live_enter(None, window, cx);
-                } else {
-                    self.sync_source_editor(window, cx);
-                    let handle = self.editor.read(cx).focus_handle(cx);
-                    window.focus(&handle, cx);
+                match self.config.edit_mode {
+                    EditMode::Blocks => self.live_enter(None, window, cx),
+                    EditMode::Live => self.live_editor_enter(None, window, cx),
+                    EditMode::Source => {
+                        self.sync_source_editor(window, cx);
+                        let handle = self.editor.read(cx).focus_handle(cx);
+                        window.focus(&handle, cx);
+                    }
                 }
             }
             Mode::Edit => {
@@ -1076,7 +1134,8 @@ impl Workspace {
             return;
         }
         let cursor = match (self.mode, self.config.edit_mode) {
-            (Mode::Edit, EditMode::Live) => self.live_caret_in_view(cx),
+            (Mode::Edit, EditMode::Blocks) => self.live_caret_in_view(cx),
+            (Mode::Edit, EditMode::Live) => Some(self.live_editor.read(cx).caret()),
             (Mode::Edit, EditMode::Source) => Some(self.editor.read(cx).cursor()),
             _ => None,
         };
@@ -1100,6 +1159,7 @@ impl Workspace {
 
     /// Files, tree, index and Home after the vault changed on disk.
     fn rescan_vault(&mut self, vault: &Vault) {
+        self.completion.index.borrow_mut().invalidate_attachments();
         self.files = sorted_files(vault);
         self.tree = vault.file_tree().ok();
         if let Some(ix) = self.index.as_mut()
@@ -1547,7 +1607,7 @@ impl Workspace {
                                 })),
                         )
                         .when(self.mode == Mode::Edit, |d| {
-                            let live = self.config.edit_mode == EditMode::Live;
+                            let mode = self.config.edit_mode;
                             let flavour = |id: &'static str,
                                            label: &'static str,
                                            on: bool,
@@ -1564,10 +1624,23 @@ impl Workspace {
                                     .child(flavour(
                                         "edit-source",
                                         "Source",
-                                        !live,
+                                        mode == EditMode::Source,
                                         EditMode::Source,
                                     ))
-                                    .child(flavour("edit-live", "Live", live, EditMode::Live)),
+                                    .child(flavour(
+                                        "edit-live",
+                                        "Live",
+                                        mode == EditMode::Live,
+                                        EditMode::Live,
+                                    ))
+                                    .when(mode == EditMode::Blocks, |d| {
+                                        d.child(flavour(
+                                            "edit-blocks",
+                                            "Blocks",
+                                            true,
+                                            EditMode::Blocks,
+                                        ))
+                                    }),
                             )
                         })
                         .child(
@@ -1617,6 +1690,9 @@ impl Workspace {
                 self.live_enter(None, window, cx);
             }
             let h = self.live_state.read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+        } else if self.live_editor_enabled() {
+            let h = self.live_editor.read(cx).focus_handle(cx);
             window.focus(&h, cx);
         } else {
             let h = self.editor.read(cx).focus_handle(cx);
@@ -1707,11 +1783,26 @@ impl Workspace {
             .child(col)
     }
 
-    fn render_editor(&self) -> impl IntoElement {
+    fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::input::Enter;
         div()
             .flex_1()
             .min_h_0()
             .p_4()
+            // The completion menu of the component leaves Enter marked as
+            // not handled, so the key would also insert a line break after
+            // accepting. Route Enter to the open menu here and stop it.
+            .capture_action(cx.listener(|this, a: &Enter, window, cx| {
+                if Enter::is_primary(a) && this.editor.read(cx).completion_menu_state().open {
+                    let a = a.clone();
+                    let taken = this
+                        .editor
+                        .update(cx, |e, cx| e.route_overlay_action(Box::new(a), window, cx));
+                    if taken {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .child(Editor::new(&self.editor).bordered(false).h(relative(1.0)))
     }
 }
@@ -1719,6 +1810,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.live_check(cx);
+        self.live_editor_check(cx);
         let theme = cx.theme().clone();
         let palette = self.render_palette(cx);
         let body = match (self.view, self.mode) {
@@ -1732,7 +1824,7 @@ impl Render for Workspace {
                 .child(self.render_title(cx))
                 .child(self.render_preview(cx))
                 .into_any_element(),
-            (View::Note, Mode::Edit) if self.config.edit_mode == EditMode::Live => div()
+            (View::Note, Mode::Edit) if self.config.edit_mode == EditMode::Blocks => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -1740,13 +1832,21 @@ impl Render for Workspace {
                 .child(self.render_title(cx))
                 .child(self.render_live(cx))
                 .into_any_element(),
+            (View::Note, Mode::Edit) if self.config.edit_mode == EditMode::Live => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.render_title(cx))
+                .child(div().flex_1().min_h_0().child(self.live_editor.clone()))
+                .into_any_element(),
             (View::Note, Mode::Edit) => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
                 .child(self.render_title(cx))
-                .child(self.render_editor())
+                .child(self.render_editor(cx))
                 .into_any_element(),
             (View::Canvas, _) => match &self.canvas {
                 Some((_, editor, _)) => div()
@@ -3031,18 +3131,22 @@ mod ui_tests {
         cx.run_until_parked();
     }
 
+    /// A note open in the block editor (the old Live flavour, ADR 0008).
     fn open_live(cx: &mut TestAppContext, name: &str, note: &str) -> Fixture {
         let f = setup(cx, name, &[("n.md", note)]);
-        with_ws(cx, &f, |ws, window, cx| ws.open(0, window, cx));
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.config.edit_mode = EditMode::Blocks;
+            ws.open(0, window, cx)
+        });
         cx.run_until_parked();
         f
     }
 
     #[gpui_kit::test]
-    fn live_preview_is_the_default_flavour_and_edits_one_block(cx: &mut TestAppContext) {
+    fn the_block_editor_edits_one_block(cx: &mut TestAppContext) {
         let f = open_live(cx, "live1", LIVE_NOTE);
         with_ws(cx, &f, |ws, _, _| {
-            assert_eq!(ws.config.edit_mode, EditMode::Live);
+            assert_eq!(ws.config.edit_mode, EditMode::Blocks);
         });
         type_text(cx, &f, "");
         // Entering Edit puts the caret at the start of the first block.
@@ -3114,7 +3218,7 @@ mod ui_tests {
         });
         cx.run_until_parked();
         with_ws(cx, &f, |ws, window, cx| {
-            ws.set_edit_mode(EditMode::Live, window, cx)
+            ws.set_edit_mode(EditMode::Blocks, window, cx)
         });
         cx.run_until_parked();
         with_ws(cx, &f, |ws, window, cx| ws.toggle_mode(window, cx));
@@ -3153,7 +3257,7 @@ mod ui_tests {
         cx.simulate_input(f.window, "Y");
         cx.run_until_parked();
         with_ws(cx, &f, |ws, window, cx| {
-            ws.set_edit_mode(EditMode::Live, window, cx)
+            ws.set_edit_mode(EditMode::Blocks, window, cx)
         });
         cx.run_until_parked();
         assert_eq!(live_text(cx, &f).as_deref(), Some("first XY**bold** para"));
@@ -3263,6 +3367,1562 @@ mod ui_tests {
             "{saved}"
         );
         assert_eq!(box_x(&saved), 40.0, "the text edit kept the edited drawing");
+    }
+
+    // ----- the live editor (ADR 0009) ---------------------------------------
+
+    const EDIT_NOTE: &str = "---\ntitle: T\ncanvases:\n  d: {\"elements\":[]}\n---\n# Title\n\nfirst **bold** para\n\n- [ ] task\n\nlast é line\n";
+
+    /// A note open in the live editor (the default flavour), in Edit mode.
+    fn open_editor(cx: &mut TestAppContext, name: &str, note: &str) -> Fixture {
+        let f = setup(cx, name, &[("n.md", note)]);
+        with_ws(cx, &f, |ws, window, cx| {
+            assert_eq!(ws.config.edit_mode, EditMode::Live, "the default flavour");
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        f
+    }
+
+    fn editor_text(cx: &mut TestAppContext, f: &Fixture) -> String {
+        with_ws(cx, f, |ws, _, cx| {
+            ws.live_editor.read(cx).text().to_string()
+        })
+    }
+
+    fn editor_caret(cx: &mut TestAppContext, f: &Fixture) -> usize {
+        with_ws(cx, f, |ws, _, cx| ws.live_editor.read(cx).caret())
+    }
+
+    fn saved(f: &Fixture) -> String {
+        fs::read_to_string(f.dir.join("n.md")).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_types_through_the_input_path_and_saves_exact_bytes(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le1", EDIT_NOTE);
+        // The editor shows the note without the drawing payload.
+        let shown = editor_text(cx, &f);
+        assert!(!shown.contains("elements"), "{shown}");
+        assert!(
+            shown.starts_with("---\ntitle: T\n---\n# Title\n"),
+            "{shown}"
+        );
+        // Type at the very start of the body, then edit mid-note with keys.
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "end");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "next ");
+        cx.simulate_keystrokes(f.window, "backspace");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(
+            saved(&f),
+            format!("{}end\nnext", EDIT_NOTE),
+            "typing, Enter and Backspace give exactly these bytes, payload intact"
+        );
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.state, SaveState::Saved)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_deletes_and_replaces_by_grapheme_word_and_selection(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le2", "one two three\nsecond é\n");
+        cx.simulate_keystrokes(f.window, "alt-right alt-right");
+        cx.simulate_input(f.window, "2");
+        assert_eq!(editor_text(cx, &f), "one two2 three\nsecond é\n");
+        cx.simulate_keystrokes(f.window, "alt-backspace");
+        assert_eq!(editor_text(cx, &f), "one  three\nsecond é\n");
+        // Select the first line with shift+cmd-right from its start.
+        cx.simulate_keystrokes(f.window, "cmd-left shift-cmd-right");
+        cx.simulate_input(f.window, "A");
+        assert_eq!(editor_text(cx, &f), "A\nsecond é\n");
+        // `é` is one grapheme: one backspace removes it whole.
+        cx.simulate_keystrokes(f.window, "cmd-down up cmd-right backspace");
+        assert_eq!(editor_text(cx, &f), "A\nsecond \n");
+        cx.simulate_keystrokes(f.window, "cmd-a");
+        cx.simulate_input(f.window, "Z");
+        assert_eq!(editor_text(cx, &f), "Z");
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "Z");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_undo_groups_typing_and_redo_restores(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le3", "base\n");
+        cx.simulate_input(f.window, "abc");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "def");
+        assert_eq!(editor_text(cx, &f), "abc\ndefbase\n");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "abc\nbase\n", "typing is one group");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "abcbase\n", "Enter is its own group");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "base\n");
+        cx.simulate_keystrokes(f.window, "cmd-shift-z");
+        assert_eq!(editor_text(cx, &f), "abcbase\n");
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "abcbase\n");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_copy_cut_paste_use_plain_text(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le4", "alpha beta\n");
+        cx.simulate_keystrokes(f.window, "shift-alt-right cmd-c");
+        cx.simulate_keystrokes(f.window, "cmd-down cmd-v");
+        assert_eq!(editor_text(cx, &f), "alpha beta\nalpha");
+        cx.simulate_keystrokes(f.window, "shift-alt-left cmd-x");
+        assert_eq!(editor_text(cx, &f), "alpha beta\n");
+        cx.simulate_keystrokes(f.window, "cmd-v");
+        assert_eq!(editor_text(cx, &f), "alpha beta\nalpha");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_ime_composition_has_no_offset_drift(cx: &mut TestAppContext) {
+        // Hidden markers (`# `, `**`) sit before and after the caret line.
+        let f = open_editor(cx, "le5", "# Head\n\nsome **bold** é\n\n**tail**\n");
+        let at = "# Head\n\nsome **bold** é".len();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.live_editor.update(cx, |ed, cx| {
+                ed.set_caret_for_test(at, cx);
+                // The platform composes 'ni' -> 'に' -> '日本'.
+                ed.replace_and_mark_text_in_range(None, "n", Some(1..1), window, cx);
+                let m = ed.marked_text_range(window, cx).expect("marked");
+                assert_eq!(m.end - m.start, 1);
+                ed.replace_and_mark_text_in_range(Some(m), "に", Some(1..1), window, cx);
+                let m = ed.marked_text_range(window, cx).expect("marked");
+                ed.replace_and_mark_text_in_range(Some(m), "日本", Some(2..2), window, cx);
+                let m = ed.marked_text_range(window, cx).expect("marked");
+                assert_eq!(m.len(), 2, "two UTF-16 units");
+                // The UTF-16 range of the composition is right after `é`.
+                let before: usize = "# Head\n\nsome **bold** é".encode_utf16().count();
+                assert_eq!(m.start, before);
+                ed.replace_text_in_range(Some(m), "日本", window, cx);
+                assert!(ed.marked_text_range(window, cx).is_none());
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            editor_text(cx, &f),
+            "# Head\n\nsome **bold** é日本\n\n**tail**\n"
+        );
+        assert_eq!(editor_caret(cx, &f), at + "日本".len());
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "# Head\n\nsome **bold** é日本\n\n**tail**\n");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_vertical_moves_never_land_inside_hidden_syntax(cx: &mut TestAppContext) {
+        let f = open_editor(
+            cx,
+            "le6",
+            "# Head\n\nsome **bold** text\n- [ ] item\nlast\n",
+        );
+        cx.simulate_keystrokes(f.window, "cmd-right");
+        let text = editor_text(cx, &f);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            cx.simulate_keystrokes(f.window, "down");
+            seen.push(editor_caret(cx, &f));
+        }
+        for c in &seen {
+            assert!(text.is_char_boundary(*c), "{c}");
+            // Never between the two stars of `**`, nor inside `- [ ]`.
+            let inside = |needle: &str| {
+                let s = text.find(needle).unwrap();
+                *c > s && *c < s + needle.len()
+            };
+            assert!(!inside("**bold**") || *c >= text.find("**bold**").unwrap() + 2);
+            assert!(!inside("- [ ] "), "caret {c} inside the task marker");
+        }
+        assert_eq!(
+            *seen.last().unwrap(),
+            text.len(),
+            "Down on the last line goes to the end"
+        );
+        for _ in 0..8 {
+            cx.simulate_keystrokes(f.window, "up");
+        }
+        assert_eq!(
+            editor_caret(cx, &f),
+            0,
+            "Up on the first line goes to the start"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_open_close_and_flavour_switches_write_nothing(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le7", EDIT_NOTE);
+        for mode in [
+            EditMode::Source,
+            EditMode::Blocks,
+            EditMode::Live,
+            EditMode::Source,
+            EditMode::Live,
+        ] {
+            with_ws(cx, &f, |ws, window, cx| ws.set_edit_mode(mode, window, cx));
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes(f.window, "left right escape");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), EDIT_NOTE);
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.state, SaveState::Clean);
+            assert_eq!(ws.mode, Mode::Preview, "Escape leaves to Preview");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_keeps_text_and_caret_across_flavours(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le8", EDIT_NOTE);
+        cx.simulate_keystrokes(f.window, "cmd-down up");
+        let want = with_ws(cx, &f, |ws, _, cx| {
+            let e = ws.live_editor.read(cx);
+            e.text()[..e.caret()].to_string()
+        });
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Source, window, cx)
+        });
+        cx.run_until_parked();
+        let in_source = with_ws(cx, &f, |ws, _, cx| {
+            let v = ws.editor.read(cx).value().to_string();
+            v[..ws.editor.read(cx).cursor()].to_string()
+        });
+        assert_eq!(in_source, want, "same text before the caret in Source");
+        cx.simulate_input(f.window, "S");
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.set_edit_mode(EditMode::Live, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            editor_text(cx, &f).contains("S"),
+            "Source edit shows in Live"
+        );
+        cx.simulate_input(f.window, "L");
+        after_autosave_delay(cx);
+        let out = saved(&f);
+        assert!(
+            out.contains("canvases:\n  d: {\"elements\":[]}"),
+            "payload kept"
+        );
+        assert!(out.contains("SL"), "{out}");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_follows_the_note_when_it_changes_under_it(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le9", "one\ntwo\n");
+        cx.simulate_keystrokes(f.window, "down");
+        let caret = editor_caret(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.session.set_text("one\nTWO\nthree\n");
+            cx.notify();
+            let _ = window;
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "left");
+        assert_eq!(editor_text(cx, &f), "one\nTWO\nthree\n");
+        assert_eq!(editor_caret(cx, &f), caret - 1);
+    }
+
+    /// Per-keystroke cost of the live editor (typing through the input path,
+    /// layout and paint of the test window). Run in debug on purpose:
+    /// `PERF_SOURCE=1` runs the same loop in the Source editor for comparison.
+    /// `GLYPHDEX_PERF_FILE=<note> cargo test -p glyphdex-app -- --ignored --nocapture perf_live`
+    #[gpui_kit::test]
+    #[ignore]
+    fn perf_live_editor_keystroke(cx: &mut TestAppContext) {
+        let synthetic: String = (0..1700)
+            .map(|i| match i % 6 {
+                0 => format!("## Heading {i}\n"),
+                1 => format!("Some **bold** and *italic* text with a [[link|alias]] number {i}, long enough to wrap onto a second row when the pane is narrow.\n"),
+                2 => format!("- [ ] task {i} #tag\n"),
+                3 => "\n".to_string(),
+                4 => format!("> quote {i}\n"),
+                _ => format!("1. item {i}\n"),
+            })
+            .collect();
+        let table: String = std::iter::once("| name | role | score |\n|:--|:-:|--:|\n".to_string())
+            .chain((0..400).map(|i| format!("| row {i} | **bold** `c` [[l]] | {i} |\n")))
+            .collect();
+        let code: String = std::iter::once("```rust\n".to_string())
+            .chain((0..800).map(|i| format!("    let value_{i}: u32 = {i}; // comment {i}\n")))
+            .chain(["```\n".to_string()])
+            .collect();
+        let blocks = format!(
+            "intro paragraph\n\n{table}\n> [!note] A callout\n> with a body\n\n{code}\nthe paragraph typed in\n"
+        );
+        let mut notes = vec![
+            ("syn.md".to_string(), synthetic),
+            ("blocks.md".to_string(), blocks.clone()),
+        ];
+        if let Some(p) = std::env::var_os("GLYPHDEX_PERF_FILE") {
+            notes.push(("real.md".into(), fs::read_to_string(p).expect("perf file")));
+        }
+        // `PERF_POPUP=1`: 700 more notes in the dex and, after the plain loop,
+        // a loop with the completion popup open (typing and deleting a letter
+        // in `[[no`).
+        let popup_mode = std::env::var_os("PERF_POPUP").is_some();
+        let extra: Vec<(String, String)> = if popup_mode {
+            (0..700)
+                .map(|i| {
+                    (
+                        format!("Folder {}/note {i} about things.md", i % 20),
+                        "x\n".into(),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (name, text) in notes {
+            let mut files: Vec<(&str, &str)> = vec![(name.as_str(), text.as_str())];
+            files.extend(extra.iter().map(|(n, t)| (n.as_str(), t.as_str())));
+            let f = setup(cx, "perf", &files);
+            with_ws(cx, &f, |ws, window, cx| {
+                if std::env::var_os("PERF_SOURCE").is_some() {
+                    ws.config.edit_mode = EditMode::Source;
+                }
+                let at = ws.files.iter().position(|f| f.rel == name).expect("note");
+                ws.open(at, window, cx);
+                ws.toggle_mode(window, cx);
+            });
+            cx.run_until_parked();
+            // Middle of the note, so scrolling and caret lines are real. The
+            // blocks note is typed in at its last paragraph, below a table and
+            // a 800-line code block (both drawn).
+            if name == "blocks.md" {
+                cx.simulate_keystrokes(f.window, "cmd-down up end");
+            } else {
+                cx.simulate_keystrokes(f.window, "down down down down down down down down");
+            }
+            cx.run_until_parked();
+            // Steady state: the first frames after opening measure the lines
+            // off screen (a 2 ms budget per frame); typing comes after that.
+            if std::env::var_os("PERF_SOURCE").is_none() {
+                for _ in 0..2000 {
+                    if with_ws(cx, &f, |ws, _, cx| ws.live_editor.read(cx).measured()) {
+                        break;
+                    }
+                    cx.update_window(f.window, |_, window, _| window.refresh())
+                        .unwrap();
+                    cx.run_until_parked();
+                }
+            }
+            let n = 40;
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                cx.simulate_input(f.window, "x");
+                cx.run_until_parked();
+            }
+            let per = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            eprintln!(
+                "PERF {name}: {} KB, {per:.2} ms per keystroke",
+                text.len() / 1024
+            );
+            if popup_mode {
+                cx.simulate_keystrokes(f.window, "enter");
+                // Without a popup: the same letter and Backspace in prose.
+                cx.simulate_input(f.window, "no");
+                let t = std::time::Instant::now();
+                for _ in 0..n / 2 {
+                    cx.simulate_input(f.window, "t");
+                    cx.run_until_parked();
+                    cx.simulate_keystrokes(f.window, "backspace");
+                    cx.run_until_parked();
+                }
+                let base = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                eprintln!("PERF-NOPOPUP {name}: {base:.2} ms per keystroke (letter + Backspace)");
+                cx.simulate_keystrokes(f.window, "backspace backspace");
+                cx.simulate_input(f.window, "[[no");
+                cx.run_until_parked();
+                let open = popup(cx, &f).is_some();
+                let t = std::time::Instant::now();
+                for _ in 0..n / 2 {
+                    cx.simulate_input(f.window, "t");
+                    cx.run_until_parked();
+                    cx.simulate_keystrokes(f.window, "backspace");
+                    cx.run_until_parked();
+                }
+                let per = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                eprintln!(
+                    "PERF-POPUP {name}: popup open={open}, {per:.2} ms per keystroke (700 notes)"
+                );
+            }
+        }
+    }
+
+    // ----- the live editor, phase 2 -----------------------------------------
+
+    fn draw(cx: &mut TestAppContext, f: &Fixture) {
+        cx.update_window(f.window, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn live_editor(cx: &mut TestAppContext, f: &Fixture) -> Entity<LiveEditor> {
+        with_ws(cx, f, |ws, _, _| ws.live_editor.clone())
+    }
+
+    /// Open `note` in the live editor with the caret at the end (so every
+    /// line before it is rendered) and drawn once.
+    fn open_drawn(cx: &mut TestAppContext, name: &str, files: &[(&str, &str)]) -> Fixture {
+        let f = setup(cx, name, files);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        draw(cx, &f);
+        draw(cx, &f);
+        f
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_enter_tab_and_backspace_follow_the_list(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "le10", &[("n.md", "- one\n")]);
+        cx.simulate_keystrokes(f.window, "up end enter");
+        cx.simulate_input(f.window, "two");
+        cx.simulate_keystrokes(f.window, "tab enter");
+        cx.simulate_input(f.window, "deep");
+        assert_eq!(editor_text(cx, &f), "- one\n  - two\n  - deep\n");
+        // Shift+Tab outdents; Enter on an empty item ends the list.
+        cx.simulate_keystrokes(f.window, "shift-tab enter enter");
+        cx.simulate_input(f.window, "para");
+        assert_eq!(editor_text(cx, &f), "- one\n  - two\n- deep\npara\n");
+        // Backspace right after a marker removes it; one undo puts it back.
+        cx.simulate_keystrokes(f.window, "up home right right backspace");
+        assert_eq!(editor_text(cx, &f), "- one\n  - two\ndeep\npara\n");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "- one\n  - two\n- deep\npara\n");
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "- one\n  - two\n- deep\npara\n");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_numbers_tasks_and_quotes_continue(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "le11", &[("n.md", "1. a\n- [x] t\n> q\n")]);
+        cx.simulate_keystrokes(f.window, "cmd-up end enter");
+        cx.simulate_input(f.window, "b");
+        cx.simulate_keystrokes(f.window, "down end enter");
+        cx.simulate_input(f.window, "u");
+        cx.simulate_keystrokes(f.window, "down end enter");
+        cx.simulate_input(f.window, "r");
+        assert_eq!(
+            editor_text(cx, &f),
+            "1. a\n2. b\n- [x] t\n- [ ] u\n> q\n> r\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_enter_keeps_a_crlf_file_crlf(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "le12", &[("n.md", "- one\r\nplain\r\n")]);
+        cx.simulate_keystrokes(f.window, "cmd-up end enter");
+        cx.simulate_input(f.window, "two");
+        cx.simulate_keystrokes(f.window, "down end enter");
+        cx.simulate_input(f.window, "x");
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "- one\r\n- two\r\nplain\r\nx\r\n");
+    }
+
+    #[gpui_kit::test]
+    fn clicking_a_rendered_checkbox_toggles_the_task_like_the_preview(cx: &mut TestAppContext) {
+        let note = "intro\n- [ ] one\n- plain bullet\n- [x] two \u{2705} 2020-01-01\n\nend\n";
+        let f = open_drawn(cx, "le13", &[("n.md", note)]);
+        let ed = live_editor(cx, &f);
+        let caret = cx.update(|cx| ed.read(cx).caret());
+        let click = |cx: &mut TestAppContext, at: Point<Pixels>| {
+            let mut v = VisualTestContext::from_window(f.window, cx);
+            v.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            v.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+        };
+        // Tick the first task: [x] and today's done date, caret untouched.
+        let p = cx
+            .update(|cx| ed.read(cx).checkbox_point_for_test(1))
+            .expect("checkbox drawn");
+        click(cx, p);
+        let today = Local::now().date_naive();
+        assert_eq!(
+            editor_text(cx, &f),
+            note.replace("- [ ] one", &format!("- [x] one \u{2705} {today}"))
+        );
+        let moved = cx.update(|cx| ed.read(cx).caret());
+        assert_eq!(
+            moved,
+            caret + format!(" \u{2705} {today}").len(),
+            "the caret keeps its place in the text"
+        );
+        // One undo step puts it back.
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), note);
+        // Unticking the other one removes its done date.
+        draw(cx, &f);
+        let p = cx
+            .update(|cx| ed.read(cx).checkbox_point_for_test(3))
+            .expect("checkbox drawn");
+        click(cx, p);
+        assert_eq!(
+            editor_text(cx, &f),
+            note.replace("- [x] two \u{2705} 2020-01-01", "- [ ] two")
+        );
+        after_autosave_delay(cx);
+        assert_eq!(
+            saved(&f),
+            note.replace("- [x] two \u{2705} 2020-01-01", "- [ ] two")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_bullet_is_not_clickable_and_a_click_on_it_places_the_caret(cx: &mut TestAppContext) {
+        let note = "intro\n- plain bullet\n\nend\n";
+        let f = open_drawn(cx, "le14", &[("n.md", note)]);
+        let ed = live_editor(cx, &f);
+        let at = note.find("plain").unwrap();
+        let p = cx
+            .update(|cx| ed.read(cx).point_for_test(at))
+            .expect("drawn");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_down(p, MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_up(p, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(editor_text(cx, &f), note);
+        let caret = cx.update(|cx| ed.read(cx).caret());
+        assert!(
+            caret >= at - 2 && caret <= at + 3,
+            "caret {caret} near the text"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn cmd_click_opens_a_wikilink_and_a_plain_click_only_places_the_caret(cx: &mut TestAppContext) {
+        let a = "see [[b]] and [[Missing]] and [web](https://example.com/x)\n\nend\n";
+        let f = open_drawn(cx, "le15", &[("a.md", a), ("b.md", "the b note\n")]);
+        let ed = live_editor(cx, &f);
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<LiveEvent>::new()));
+        let _sub = cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(&ed, move |_, e: &LiveEvent, _| {
+                events.borrow_mut().push(e.clone())
+            })
+        });
+        let at_b = a.find("[[b]]").unwrap() + 2;
+        let p = cx
+            .update(|cx| ed.read(cx).point_for_test(at_b))
+            .expect("drawn");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        // Plain click: caret only.
+        v.simulate_mouse_down(p, MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_up(p, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.rel.as_deref(), Some("a.md"))
+        });
+        // Cmd+click on the web link: an event with the address.
+        draw(cx, &f);
+        let at_w = a.find("web]").unwrap();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        draw(cx, &f);
+        let pw = cx
+            .update(|cx| ed.read(cx).point_for_test(at_w))
+            .expect("drawn");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_down(pw, MouseButton::Left, Modifiers::command());
+        v.simulate_mouse_up(pw, MouseButton::Left, Modifiers::command());
+        cx.run_until_parked();
+        assert_eq!(
+            events.borrow().last(),
+            Some(&LiveEvent::OpenLink(
+                glyphdex_live::markdown::LinkTarget::Url("https://example.com/x".into())
+            ))
+        );
+        // Cmd+click on the wikilink opens that note.
+        draw(cx, &f);
+        let pb = cx
+            .update(|cx| ed.read(cx).point_for_test(at_b))
+            .expect("drawn");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_down(pb, MouseButton::Left, Modifiers::command());
+        v.simulate_mouse_up(pb, MouseButton::Left, Modifiers::command());
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(
+                ws.session.rel.as_deref(),
+                Some("b.md"),
+                "the wikilink opened its note"
+            )
+        });
+        assert_eq!(editor_text(cx, &f), "the b note\n");
+    }
+
+    #[gpui_kit::test]
+    fn the_pointer_is_a_hand_over_a_link_only_while_cmd_is_held(cx: &mut TestAppContext) {
+        let a = "see [[b]] and plain\n\nend\n";
+        let f = open_drawn(cx, "le22", &[("a.md", a), ("b.md", "b\n")]);
+        let ed = live_editor(cx, &f);
+        let on_link = cx
+            .update(|cx| ed.read(cx).point_for_test(a.find("[[b]]").unwrap() + 2))
+            .expect("drawn");
+        let off_link = cx
+            .update(|cx| ed.read(cx).point_for_test(a.find("plain").unwrap()))
+            .expect("drawn");
+        let hover = |cx: &mut TestAppContext| cx.update(|cx| ed.read(cx).link_hover_for_test());
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_move(on_link, None, Modifiers::default());
+        assert!(!hover(cx), "no Cmd: the I-beam");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_move(on_link, None, Modifiers::command());
+        assert!(hover(cx), "Cmd over a link: the hand");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_move(off_link, None, Modifiers::command());
+        assert!(!hover(cx), "Cmd over plain text: the I-beam");
+    }
+
+    #[gpui_kit::test]
+    fn a_wrapped_list_item_hangs_its_text(cx: &mut TestAppContext) {
+        let long = "word ".repeat(120);
+        let note = format!("intro\n\n- {long}\n1. {long}\n- [ ] {long}\n\nend\n");
+        let f = open_drawn(cx, "le16", &[("n.md", &note)]);
+        let ed = live_editor(cx, &f);
+        for li in [2, 3, 4] {
+            let (indent, start, inside, left, rows) = cx
+                .update(|cx| ed.read(cx).hang_probe_for_test(li))
+                .expect("line drawn and wrapped");
+            assert!(rows >= 2, "line {li} wraps");
+            assert!(
+                f32::from(indent) > 4.0,
+                "line {li} has a marker width: {indent:?}"
+            );
+            assert_eq!(
+                inside, start,
+                "line {li}: the text of the wrapped row starts at the indent"
+            );
+            assert_eq!(
+                left, start,
+                "line {li}: left of the indent is the row start"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn inline_markers_hide_across_a_line_break_in_the_live_editor(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "le17", &[("n.md", "a **bold\nstill** b\n\nend\n")]);
+        let ed = live_editor(cx, &f);
+        let shown = cx.update(|cx| ed.read(cx).shown_lines_for_test());
+        assert_eq!(shown[..2], ["a bold".to_string(), "still b".to_string()]);
+    }
+
+    #[gpui_kit::test]
+    fn page_keys_move_by_a_viewport_and_keep_the_caret_in_view(cx: &mut TestAppContext) {
+        let note: String = (0..300).map(|i| format!("line {i}\n")).collect();
+        let f = open_drawn(cx, "le18", &[("n.md", &note)]);
+        let ed = live_editor(cx, &f);
+        cx.simulate_keystrokes(f.window, "cmd-up");
+        draw(cx, &f);
+        cx.simulate_keystrokes(f.window, "pagedown");
+        draw(cx, &f);
+        let first = cx.update(|cx| ed.read(cx).caret());
+        let line = note[..first].matches('\n').count();
+        assert!((8..120).contains(&line), "one page down is line {line}");
+        assert!(
+            cx.update(|cx| ed.read(cx).scroll_for_test()) > px(0.0),
+            "the view followed"
+        );
+        cx.simulate_keystrokes(f.window, "pagedown pageup");
+        draw(cx, &f);
+        let back = cx.update(|cx| ed.read(cx).caret());
+        assert_eq!(back, first, "page up undoes page down");
+        cx.simulate_keystrokes(f.window, "shift-pagedown");
+        let sel = cx.update(|cx| ed.read(cx).selection_for_test());
+        assert!(sel.anchor == first && sel.head > first);
+    }
+
+    #[gpui_kit::test]
+    fn dragging_past_the_bottom_edge_scrolls_and_extends_the_selection(cx: &mut TestAppContext) {
+        let note: String = (0..300).map(|i| format!("line {i}\n")).collect();
+        let f = open_drawn(cx, "le19", &[("n.md", &note)]);
+        let ed = live_editor(cx, &f);
+        cx.simulate_keystrokes(f.window, "cmd-up");
+        draw(cx, &f);
+        let b = cx
+            .update(|cx| ed.read(cx).bounds_for_test())
+            .expect("bounds");
+        let start = cx
+            .update(|cx| ed.read(cx).point_for_test(0))
+            .expect("drawn");
+        let outside = point(start.x + px(20.0), b.bottom() + px(30.0));
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_move(outside, MouseButton::Left, Modifiers::default());
+        for _ in 0..30 {
+            draw(cx, &f);
+        }
+        let scrolled = cx.update(|cx| ed.read(cx).scroll_for_test());
+        assert!(
+            scrolled > px(100.0),
+            "the view scrolled by itself: {scrolled:?}"
+        );
+        let sel = cx.update(|cx| ed.read(cx).selection_for_test());
+        let lines = note[..sel.head].matches('\n').count();
+        assert!(lines > 10, "the selection follows the scroll: line {lines}");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    }
+
+    #[gpui_kit::test]
+    fn the_caret_blinks_when_idle_and_is_solid_after_input(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "le20", &[("n.md", "text\n")]);
+        let ed = live_editor(cx, &f);
+        assert!(cx.update(|cx| ed.read(cx).caret_visible()));
+        // An inactive window does not blink (the caret is not drawn there).
+        for _ in 0..4 {
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            assert!(cx.update(|cx| ed.read(cx).caret_visible()));
+        }
+        cx.update_window(f.window, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        // Idle: it toggles every 500 ms.
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..6 {
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            seen.insert(cx.update(|cx| ed.read(cx).caret_visible()));
+        }
+        assert_eq!(seen.len(), 2, "it was both on and off while idle");
+        // Typing makes it solid, and it stays so while keys keep coming.
+        cx.simulate_input(f.window, "x");
+        assert!(cx.update(|cx| ed.read(cx).caret_visible()));
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| ed.read(cx).caret_visible()),
+            "solid right after typing"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_typing_in_a_big_note_keeps_the_rest_intact(cx: &mut TestAppContext) {
+        // The slot bookkeeping after an edit must not scramble other lines:
+        // type in the middle of a long note and compare the drawn lines with
+        // a fresh editor on the same text.
+        let note: String = (0..200)
+            .map(|i| match i % 4 {
+                0 => format!("## H{i}\n"),
+                1 => format!("para **b{i}** and [[l{i}]]\ncontinued *i{i}*\n"),
+                2 => format!("- [ ] t{i}\n"),
+                _ => "\n".into(),
+            })
+            .collect();
+        let f = open_drawn(cx, "le21", &[("n.md", &note)]);
+        let ed = live_editor(cx, &f);
+        cx.simulate_keystrokes(f.window, "cmd-up");
+        for _ in 0..40 {
+            cx.simulate_keystrokes(f.window, "down");
+        }
+        cx.simulate_input(f.window, "ZZ");
+        cx.simulate_keystrokes(f.window, "enter backspace");
+        for _ in 0..4 {
+            draw(cx, &f);
+        }
+        let live = cx.update(|cx| ed.read(cx).shown_lines_for_test());
+        let text = editor_text(cx, &f);
+        // A fresh Workspace on the final text shows the same lines.
+        let g = open_drawn(cx, "le21b", &[("n.md", &text)]);
+        let ed2 = live_editor(cx, &g);
+        cx.simulate_keystrokes(g.window, "cmd-up");
+        for _ in 0..40 {
+            cx.simulate_keystrokes(g.window, "down");
+        }
+        for _ in 0..4 {
+            draw(cx, &g);
+        }
+        let fresh = cx.update(|cx| ed2.read(cx).shown_lines_for_test());
+        // The last row may differ (the two scrolled by a few pixels).
+        let k = live.len().min(fresh.len()) - 1;
+        assert!(k > 20);
+        assert_eq!(live[..k], fresh[..k]);
+    }
+
+    /// Every note of a vault opens in the live editor without being touched:
+    /// the editor text, joined with the hidden payload, is the file; nothing
+    /// is marked edited or written; drawing and analysing every line does not
+    /// panic. Run on a COPY of a vault:
+    /// `GLYPHDEX_VAULT=/path cargo test -p glyphdex-app -- --ignored every_real_note_opens_unchanged`
+    #[gpui_kit::test]
+    #[ignore]
+    fn every_real_note_opens_unchanged_in_the_live_editor(cx: &mut TestAppContext) {
+        let Some(root) = std::env::var_os("GLYPHDEX_VAULT") else {
+            return;
+        };
+        let vault = Vault::open(&root).expect("open vault");
+        let n = sorted_files(&vault).len();
+        assert!(n > 0);
+        cx.update(gpui_kit::init);
+        cx.update(bind_keys);
+        let (window, ws) = cx.update(|cx| {
+            let mut ws = None;
+            let w = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let e = cx.new(|cx| Workspace::new(Some(vault), None, false, window, cx));
+                ws = Some(e.clone());
+                e
+            })
+            .expect("open test window");
+            (w.0, ws.expect("workspace built"))
+        });
+        let f = Fixture {
+            dir: std::env::temp_dir().join("glyphdex-unused"),
+            window,
+            ws,
+        };
+        for i in 0..n {
+            let (rel, disk) = with_ws(cx, &f, |ws, window, cx| {
+                ws.open(i, window, cx);
+                ws.toggle_mode(window, cx);
+                let rel = ws.session.rel.clone().expect("a file");
+                let disk = ws.vault.as_ref().unwrap().read(&rel).unwrap();
+                (rel, disk)
+            });
+            cx.run_until_parked();
+            for _ in 0..3 {
+                draw(cx, &f);
+            }
+            // Move through the note, so lines turn raw and rendered.
+            cx.simulate_keystrokes(f.window, "pagedown pagedown cmd-down cmd-up");
+            draw(cx, &f);
+            with_ws(cx, &f, |ws, _, cx| {
+                let view = ws.live_editor.read(cx).text().to_string();
+                assert_eq!(
+                    edit_view::join(&view, ws.hidden.as_ref()),
+                    disk,
+                    "{rel}: the editor text is not the file"
+                );
+                assert_eq!(ws.session.text, disk, "{rel}: the session changed");
+                assert_eq!(ws.session.state, SaveState::Clean, "{rel}");
+            });
+        }
+        eprintln!("live editor opened {n} notes unchanged");
+    }
+
+    // ----- the live editor, phase 3 (blocks) --------------------------------
+
+    const BLOCK_NOTE: &str = "intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 1;\nlet y = 2;\n```\n\n> [!note] T\n> body\n\nlast\n";
+
+    fn caret_line(cx: &mut TestAppContext, f: &Fixture) -> usize {
+        let (text, caret) = with_ws(cx, f, |ws, _, cx| {
+            let e = ws.live_editor.read(cx);
+            (e.text().to_string(), e.caret())
+        });
+        text[..caret].matches('\n').count()
+    }
+
+    fn kinds(cx: &mut TestAppContext, f: &Fixture) -> Vec<(usize, &'static str)> {
+        let ed = live_editor(cx, f);
+        cx.update(|cx| ed.read(cx).lines_for_test())
+            .into_iter()
+            .map(|(i, k, _, _)| (i, k))
+            .collect()
+    }
+
+    fn kind_of(cx: &mut TestAppContext, f: &Fixture, line: usize) -> &'static str {
+        kinds(cx, f)
+            .into_iter()
+            .find(|(i, _)| *i == line)
+            .map_or("offscreen", |(_, k)| k)
+    }
+
+    #[gpui_kit::test]
+    fn blocks_render_when_the_caret_is_outside_and_flip_raw_when_it_enters(
+        cx: &mut TestAppContext,
+    ) {
+        let f = open_drawn(cx, "bl1", &[("n.md", BLOCK_NOTE)]);
+        // Caret at the end: the table, the code and the callout are drawn.
+        for (line, want) in [
+            (2, "block"),
+            (3, "member"),
+            (4, "member"),
+            (6, "block"),
+            (7, "member"),
+            (9, "member"),
+            (11, "block"),
+            (12, "member"),
+            (14, "text"),
+        ] {
+            assert_eq!(
+                kind_of(cx, &f, line),
+                want,
+                "line {line} with the caret at the end"
+            );
+        }
+        // Down from the blank line above the table enters it at its header.
+        cx.simulate_keystrokes(f.window, "cmd-up down down");
+        draw(cx, &f);
+        assert_eq!(caret_line(cx, &f), 2);
+        for line in 2..=4 {
+            assert_eq!(
+                kind_of(cx, &f, line),
+                "text",
+                "the table is raw at line {line}"
+            );
+        }
+        assert_eq!(kind_of(cx, &f, 6), "block", "the other blocks stay drawn");
+        // Moving through it stays inside, then leaves and it is drawn again.
+        cx.simulate_keystrokes(f.window, "down down");
+        assert_eq!(caret_line(cx, &f), 4);
+        cx.simulate_keystrokes(f.window, "down");
+        draw(cx, &f);
+        assert_eq!(caret_line(cx, &f), 5);
+        assert_eq!(kind_of(cx, &f, 2), "block");
+        // Down into the code lands on its first code line, not on the fence.
+        cx.simulate_keystrokes(f.window, "down");
+        draw(cx, &f);
+        assert_eq!(caret_line(cx, &f), 7);
+        assert_eq!(
+            kind_of(cx, &f, 6),
+            "text",
+            "the fences show while the caret is inside"
+        );
+        // Up into the callout from below lands on its last line.
+        cx.simulate_keystrokes(f.window, "cmd-down up up up");
+        draw(cx, &f);
+        assert_eq!(caret_line(cx, &f), 12);
+        assert_eq!(kind_of(cx, &f, 11), "text");
+        // Up into the code from below lands on its last code line.
+        cx.simulate_keystrokes(
+            f.window,
+            "cmd-up down down down down down down down down down",
+        );
+        assert_eq!(caret_line(cx, &f), 10);
+        cx.simulate_keystrokes(f.window, "up");
+        assert_eq!(caret_line(cx, &f), 8);
+        // None of this was an edit.
+        assert_eq!(editor_text(cx, &f), BLOCK_NOTE);
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), BLOCK_NOTE);
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.state, SaveState::Clean)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn clicking_a_rendered_block_puts_the_caret_in_it_and_shows_its_source(
+        cx: &mut TestAppContext,
+    ) {
+        let f = open_drawn(cx, "bl2", &[("n.md", BLOCK_NOTE)]);
+        let ed = live_editor(cx, &f);
+        let p = cx
+            .update(|cx| ed.read(cx).block_point_for_test(6))
+            .expect("code drawn");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_down(p, MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_up(p, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx, &f);
+        let line = caret_line(cx, &f);
+        assert!(
+            (7..=8).contains(&line),
+            "the caret is on a code line: {line}"
+        );
+        assert_eq!(kind_of(cx, &f, 6), "text", "the code block is raw now");
+        assert_eq!(editor_text(cx, &f), BLOCK_NOTE);
+        // Select all: every block is raw, and copying gives the whole text.
+        cx.simulate_keystrokes(f.window, "cmd-a cmd-c");
+        draw(cx, &f);
+        for line in [2, 6, 11] {
+            assert_eq!(
+                kind_of(cx, &f, line),
+                "text",
+                "line {line} under a selection"
+            );
+        }
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(BLOCK_NOTE)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn typing_below_a_table_saves_exact_bytes(cx: &mut TestAppContext) {
+        let note = "| a | b |\n|---|---|\n| 1 | 2 |\n\npara\n";
+        let f = open_drawn(cx, "bl3", &[("n.md", note)]);
+        cx.simulate_keystrokes(f.window, "cmd-down up end");
+        cx.simulate_input(f.window, "!");
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), "| a | b |\n|---|---|\n| 1 | 2 |\n\npara!\n");
+        // The table was never reformatted.
+        assert_eq!(kind_of(cx, &f, 0), "block");
+    }
+
+    #[gpui_kit::test]
+    fn tab_moves_between_table_cells_and_format_table_is_only_on_request(cx: &mut TestAppContext) {
+        let note = "| a | b |\n|---|---|\n| 1 | 2 |\n\nend\n";
+        let f = open_drawn(cx, "bl4", &[("n.md", note)]);
+        cx.simulate_keystrokes(f.window, "cmd-up");
+        assert_eq!(editor_caret(cx, &f), 0);
+        cx.simulate_keystrokes(f.window, "tab");
+        assert_eq!(editor_caret(cx, &f), 6, "from a to b");
+        cx.simulate_keystrokes(f.window, "tab");
+        assert_eq!(
+            editor_caret(cx, &f),
+            note.find('1').unwrap(),
+            "to the next row, over the delimiter"
+        );
+        cx.simulate_keystrokes(f.window, "shift-tab");
+        assert_eq!(editor_caret(cx, &f), 6);
+        // Typing in a cell does not reformat the table.
+        cx.simulate_input(f.window, "long");
+        assert_eq!(
+            editor_text(cx, &f),
+            "| a | longb |\n|---|---|\n| 1 | 2 |\n\nend\n"
+        );
+        // On request: Cmd+Alt+F pads the pipes; one undo step.
+        cx.simulate_keystrokes(f.window, "cmd-alt-f");
+        assert_eq!(
+            editor_text(cx, &f),
+            "| a   | longb |\n| --- | ----- |\n| 1   | 2     |\n\nend\n"
+        );
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(
+            editor_text(cx, &f),
+            "| a | longb |\n|---|---|\n| 1 | 2 |\n\nend\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_foldable_callout_folds_and_unfolds_on_a_click_on_its_title(cx: &mut TestAppContext) {
+        let note = "> [!note]- Folded\n> line one\n> line two\n\nend\n";
+        let f = open_drawn(cx, "bl5", &[("n.md", note)]);
+        let ed = live_editor(cx, &f);
+        let height = |cx: &mut TestAppContext| {
+            cx.update(|cx| ed.read(cx).lines_for_test())
+                .into_iter()
+                .find(|(i, _, _, _)| *i == 0)
+                .map(|(_, _, t, h)| (t, h))
+                .unwrap()
+        };
+        let (top, folded_h) = height(cx);
+        let click_title = |cx: &mut TestAppContext, top: Pixels| {
+            let p = cx.update(|cx| ed.read(cx).block_point_for_test(0)).unwrap();
+            let at = point(p.x, top + px(16.0));
+            let mut v = VisualTestContext::from_window(f.window, cx);
+            v.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            v.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            draw(cx, &f);
+        };
+        click_title(cx, top);
+        let (top, open_h) = height(cx);
+        assert!(
+            open_h > folded_h + px(20.0),
+            "unfolded is taller: {open_h:?} vs {folded_h:?}"
+        );
+        assert_eq!(
+            kind_of(cx, &f, 0),
+            "block",
+            "a click on the title is not a caret move"
+        );
+        click_title(cx, top);
+        assert_eq!(height(cx).1, folded_h, "folded again");
+        assert_eq!(editor_text(cx, &f), note, "folding never changes the text");
+    }
+
+    #[gpui_kit::test]
+    fn the_copy_button_of_a_code_block_copies_its_code(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "bl6", &[("n.md", BLOCK_NOTE)]);
+        let ed = live_editor(cx, &f);
+        let p = cx.update(|cx| ed.read(cx).block_point_for_test(6)).unwrap();
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_move(p, None, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx, &f);
+        let hot = cx.update(|cx| ed.read(cx).hot_for_test());
+        assert_eq!(hot.len(), 1, "the copy button shows on hover");
+        let c = hot[0].center();
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_down(c, MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_up(c, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("let x = 1;\nlet y = 2;")
+        );
+        assert_eq!(
+            kind_of(cx, &f, 6),
+            "block",
+            "the button click did not enter the block"
+        );
+    }
+
+    fn drawing_note() -> &'static str {
+        DRAWING_NOTE
+    }
+
+    #[gpui_kit::test]
+    fn a_drawing_is_stepped_over_and_deleting_it_asks_first(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "bl7", &[("n.md", drawing_note())]);
+        // The editor shows the drawing, not the payload or the placeholder.
+        assert_eq!(kind_of(cx, &f, 3), "canvas");
+        assert!(!editor_text(cx, &f).contains("elements"));
+        // Down and Right step over it; so do Up and Left.
+        cx.simulate_keystrokes(f.window, "cmd-up down down");
+        assert_eq!(caret_line(cx, &f), 2);
+        cx.simulate_keystrokes(f.window, "end right");
+        assert_eq!(caret_line(cx, &f), 4, "Right steps over the drawing");
+        cx.simulate_keystrokes(f.window, "left");
+        assert_eq!(caret_line(cx, &f), 2, "Left steps back over it");
+        cx.simulate_keystrokes(f.window, "down");
+        assert_eq!(caret_line(cx, &f), 4, "Down steps over it");
+        cx.simulate_keystrokes(f.window, "up");
+        assert_eq!(caret_line(cx, &f), 2, "Up steps over it");
+        assert_eq!(kind_of(cx, &f, 3), "canvas", "the caret never entered it");
+        // Backspace right after it asks; Cancel keeps everything.
+        cx.simulate_keystrokes(f.window, "down backspace");
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        assert_eq!(saved(&f), drawing_note(), "cancelled: nothing changed");
+        // Delete (the key) right before it asks too, and Delete removes it.
+        cx.simulate_keystrokes(f.window, "up end delete");
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        after_autosave_delay(cx);
+        let out = saved(&f);
+        assert!(
+            !out.contains("canvases") && !out.contains("{canvas: d}"),
+            "{out}"
+        );
+        assert!(out.contains("prose") && out.contains("title: D"), "{out}");
+        let ed = live_editor(cx, &f);
+        assert!(
+            !cx.update(|cx| ed.read(cx).text().to_string())
+                .contains("{canvas")
+        );
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.state, SaveState::Saved)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn edit_drawing_opens_the_canvas_from_its_button_and_a_double_click(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "bl8", &[("n.md", drawing_note())]);
+        let ed = live_editor(cx, &f);
+        let hot = cx.update(|cx| ed.read(cx).hot_for_test());
+        assert_eq!(hot.len(), 1, "the drawing's buttons");
+        // The first button is "Edit drawing".
+        let at = point(hot[0].left() + px(20.0), hot[0].center().y);
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.view, View::Canvas, "the button opened it")
+        });
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.close_canvas(window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        draw(cx, &f);
+        // A double click on the drawing itself.
+        let p = cx
+            .update(|cx| ed.read(cx).block_point_for_test(3))
+            .expect("drawn");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_event(MouseDownEvent {
+            position: p,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.view, View::Canvas, "the double click opened it")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn images_are_found_by_name_across_folders_and_drawn_at_their_width(cx: &mut TestAppContext) {
+        let note = "![[icon.png|100]]\n\nend\n![[nope.png]]\n\n![[Other note]]\n";
+        let f = setup(cx, "bl9", &[("notes/n.md", note)]);
+        fs::create_dir_all(f.dir.join("assets/deep")).unwrap();
+        fs::write(f.dir.join("assets/deep/icon.png"), BRAND_ICON_PNG).unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        let ed = live_editor(cx, &f);
+        // The file loads in the background; draw until it is there.
+        for _ in 0..200 {
+            draw(cx, &f);
+            if cx.update(|cx| ed.read(cx).image_size_for_test(0)).is_some() {
+                break;
+            }
+            cx.executor().advance_clock(Duration::from_millis(20));
+        }
+        let size = cx
+            .update(|cx| ed.read(cx).image_size_for_test(0))
+            .expect("the image was drawn");
+        assert_eq!(f32::from(size.width), 100.0, "|100 is honoured");
+        assert_eq!(f32::from(size.height), 100.0, "the icon is square");
+        // A missing file and a note embed are muted text lines.
+        assert_eq!(kind_of(cx, &f, 3), "text");
+        assert_eq!(kind_of(cx, &f, 5), "text");
+        // The caret on the line shows the source.
+        cx.simulate_keystrokes(f.window, "cmd-up");
+        draw(cx, &f);
+        assert_eq!(kind_of(cx, &f, 0), "text");
+        assert_eq!(editor_text(cx, &f), note);
+        after_autosave_delay(cx);
+        assert_eq!(fs::read_to_string(f.dir.join("notes/n.md")).unwrap(), note);
+    }
+
+    // ----- smart completion (ADR 0010) ----------------------------------------
+
+    fn saved_a(f: &Fixture) -> String {
+        fs::read_to_string(f.dir.join("a.md")).unwrap()
+    }
+
+    fn popup(cx: &mut TestAppContext, f: &Fixture) -> Option<(Vec<String>, usize)> {
+        let ed = live_editor(cx, f);
+        cx.update(|cx| ed.read(cx).popup_for_test())
+    }
+
+    fn popup_first(cx: &mut TestAppContext, f: &Fixture) -> Option<String> {
+        popup(cx, f).and_then(|(items, _)| items.first().cloned())
+    }
+
+    const DEX: [(&str, &str); 4] = [
+        ("a.md", "start\n"),
+        (
+            "Project plan.md",
+            "# Goals\n## Risks and issues\ntext #roadmap #roadmap/q1\n",
+        ),
+        ("Weekly project review.md", "x #tagone\n"),
+        ("Unrelated.md", "y #tagone #tagtwo\n"),
+    ];
+
+    #[gpui_kit::test]
+    fn typing_wikilink_brackets_offers_notes_and_enter_inserts_the_closed_link(
+        cx: &mut TestAppContext,
+    ) {
+        let f = open_drawn(cx, "ac1", &DEX);
+        cx.simulate_input(f.window, "[[proj");
+        draw(cx, &f);
+        let (items, sel) = popup(cx, &f).expect("the popup opened");
+        assert_eq!(items, ["Project plan", "Weekly project review"]);
+        assert_eq!(sel, 0);
+        // Enter takes the first one: `[[Project plan]]`, the caret after the brackets.
+        cx.simulate_keystrokes(f.window, "enter");
+        let text = editor_text(cx, &f);
+        assert_eq!(text, "start\n[[Project plan]]");
+        assert_eq!(editor_caret(cx, &f), text.len(), "caret after ]]");
+        assert!(popup(cx, &f).is_none(), "the popup closed");
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), "start\n[[Project plan]]", "exact bytes");
+        // One undo gives back what was typed.
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "start\n[[proj");
+        assert!(popup(cx, &f).is_none(), "undo does not open the popup");
+    }
+
+    #[gpui_kit::test]
+    fn down_selects_and_a_closing_bracket_that_exists_is_not_doubled(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "ac2", &DEX);
+        cx.simulate_input(f.window, "[[proj]]");
+        cx.simulate_keystrokes(f.window, "left left");
+        draw(cx, &f);
+        assert!(popup(cx, &f).is_none(), "moving the caret does not open it");
+        cx.simulate_input(f.window, "e");
+        let (items, _) = popup(cx, &f).expect("typing inside brackets opens it");
+        assert_eq!(items[0], "Project plan");
+        cx.simulate_keystrokes(f.window, "down");
+        assert_eq!(popup(cx, &f).unwrap().1, 1);
+        cx.simulate_keystrokes(f.window, "enter");
+        assert_eq!(editor_text(cx, &f), "start\n[[Weekly project review]]");
+        assert_eq!(
+            editor_caret(cx, &f),
+            "start\n[[Weekly project review]]".len()
+        );
+        // Tab accepts too; up wraps.
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "[[proj");
+        cx.simulate_keystrokes(f.window, "up");
+        assert_eq!(
+            popup(cx, &f).unwrap().1,
+            1,
+            "up from the first wraps to the last"
+        );
+        cx.simulate_keystrokes(f.window, "tab");
+        assert!(editor_text(cx, &f).ends_with("[[Weekly project review]]"));
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_without_a_change_and_a_closing_bracket_ends_the_context(
+        cx: &mut TestAppContext,
+    ) {
+        let f = open_drawn(cx, "ac3", &DEX);
+        cx.simulate_input(f.window, "[[proj");
+        assert!(popup(cx, &f).is_some());
+        cx.simulate_keystrokes(f.window, "escape");
+        assert!(popup(cx, &f).is_none());
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.mode, Mode::Edit, "Esc closed the popup only")
+        });
+        assert_eq!(editor_text(cx, &f), "start\n[[proj");
+        // It stays closed while typing in the same link ...
+        cx.simulate_input(f.window, "e");
+        assert!(popup(cx, &f).is_none(), "dismissed for this link");
+        // ... and Esc without a popup leaves editing, as before.
+        cx.simulate_keystrokes(f.window, "escape");
+        with_ws(cx, &f, |ws, _, _| assert_eq!(ws.mode, Mode::Preview));
+        // A closing bracket ends it.
+        with_ws(cx, &f, |ws, window, cx| ws.toggle_mode(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "\n[[proj");
+        assert!(popup(cx, &f).is_some());
+        cx.simulate_input(f.window, "]");
+        assert!(popup(cx, &f).is_none());
+        // Backspace past the trigger closes it.
+        cx.simulate_input(f.window, "\n[[p");
+        assert!(popup(cx, &f).is_some());
+        cx.simulate_keystrokes(f.window, "backspace backspace backspace");
+        assert!(popup(cx, &f).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn headings_tags_embeds_callouts_languages_and_dates_each_have_a_popup(
+        cx: &mut TestAppContext,
+    ) {
+        let f = setup(cx, "ac4", &DEX);
+        fs::write(f.dir.join("shot.png"), BRAND_ICON_PNG).unwrap();
+        fs::create_dir_all(f.dir.join("assets")).unwrap();
+        fs::write(f.dir.join("assets/diagram.png"), BRAND_ICON_PNG).unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        let ed = live_editor(cx, &f);
+        let reset = |cx: &mut TestAppContext| {
+            // Clear the line: a fresh context each time.
+            cx.simulate_keystrokes(f.window, "shift-cmd-left backspace");
+        };
+        let _ = &ed;
+        // Tags: those already used, by count.
+        cx.simulate_input(f.window, "#ta");
+        let (items, _) = popup(cx, &f).expect("tag popup");
+        assert_eq!(items, ["tagone", "tagtwo"], "most used first");
+        cx.simulate_keystrokes(f.window, "enter");
+        assert_eq!(editor_text(cx, &f), "start\n#tagone");
+        // Not for a heading marker or an issue number.
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "# Head");
+        assert!(popup(cx, &f).is_none());
+        cx.simulate_input(f.window, " #1");
+        assert!(popup(cx, &f).is_none());
+        reset(cx);
+        // Headings of another note (read in the background).
+        cx.simulate_input(f.window, "[[Project plan#");
+        let mut got = None;
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(70));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+            got = popup(cx, &f);
+            if got.as_ref().is_some_and(|(items, _)| !items.is_empty()) {
+                break;
+            }
+        }
+        let (items, _) = got.expect("heading popup after the read");
+        assert_eq!(items, ["Goals", "Risks and issues"]);
+        cx.simulate_input(f.window, "ris");
+        cx.simulate_keystrokes(f.window, "enter");
+        assert!(editor_text(cx, &f).ends_with("[[Project plan#Risks and issues]]"));
+        cx.simulate_keystrokes(f.window, "enter");
+        // Headings of the current note.
+        cx.simulate_input(f.window, "# Mine\n[[#");
+        assert_eq!(popup_first(cx, &f).as_deref(), Some("Mine"));
+        cx.simulate_keystrokes(f.window, "escape");
+        reset(cx);
+        // Embeds: images first, the shortest name that is unambiguous.
+        cx.simulate_input(f.window, "![[");
+        let (items, _) = popup(cx, &f).expect("embed popup");
+        assert!(
+            items[..2].contains(&"shot.png".to_string())
+                && items[..2].contains(&"diagram.png".to_string()),
+            "{items:?}"
+        );
+        cx.simulate_input(f.window, "diag");
+        cx.simulate_keystrokes(f.window, "enter");
+        assert!(
+            editor_text(cx, &f).ends_with("![[diagram.png]]"),
+            "{}",
+            editor_text(cx, &f)
+        );
+        cx.simulate_keystrokes(f.window, "enter");
+        // Callout types.
+        cx.simulate_input(f.window, "> [!wa");
+        assert_eq!(popup_first(cx, &f).as_deref(), Some("warning"));
+        cx.simulate_keystrokes(f.window, "enter");
+        assert!(editor_text(cx, &f).ends_with("> [!warning]"));
+        cx.simulate_keystrokes(f.window, "enter enter");
+        // Code fence languages.
+        cx.simulate_input(f.window, "```ru");
+        assert_eq!(popup_first(cx, &f).as_deref(), Some("rust"));
+        cx.simulate_keystrokes(f.window, "enter");
+        assert!(editor_text(cx, &f).ends_with("```rust"));
+        // Nothing inside the code block that follows.
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "[[proj #ta > [!wa");
+        assert!(popup(cx, &f).is_none(), "no popup inside fenced code");
+    }
+
+    #[gpui_kit::test]
+    fn the_date_popup_offers_today_tomorrow_and_filters_by_digits(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "ac5", &[("a.md", "- [ ] write\n")]);
+        cx.simulate_keystrokes(f.window, "cmd-up end");
+        cx.simulate_input(f.window, " 📅");
+        let (items, _) = popup(cx, &f).expect("date popup");
+        assert_eq!(
+            items,
+            [
+                "Today",
+                "Tomorrow",
+                "Next Monday",
+                "In a week",
+                "In a month"
+            ]
+        );
+        cx.simulate_keystrokes(f.window, "down enter");
+        let tomorrow = (Local::now().date_naive() + chrono::Days::new(1)).format("%Y-%m-%d");
+        assert_eq!(editor_text(cx, &f), format!("- [ ] write 📅 {tomorrow}\n"));
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), format!("- [ ] write 📅 {tomorrow}\n"));
+        // Typing digits filters.
+        cx.simulate_keystrokes(f.window, "end");
+        cx.simulate_input(f.window, " ⏳ ");
+        assert!(popup(cx, &f).is_some());
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        cx.simulate_input(f.window, &today[..7]);
+        let (items, _) = popup(cx, &f).expect("filtered");
+        assert!(items.contains(&"Today".to_string()), "{items:?}");
+        // Not on a line that is not a task.
+        cx.simulate_keystrokes(f.window, "escape end enter enter");
+        cx.simulate_input(f.window, "plain 📅");
+        assert!(popup(cx, &f).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn autocomplete_off_means_no_popup_anywhere(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "ac6", &DEX);
+        with_ws(cx, &f, |ws, _, cx| ws.set_autocomplete(false, cx));
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(!ws.config.autocomplete && !ws.completion.enabled());
+            assert!(ws.config_path.is_none(), "tests never write real settings");
+        });
+        cx.simulate_input(f.window, "[[proj #ta");
+        assert!(popup(cx, &f).is_none());
+        cx.simulate_keystrokes(f.window, "enter");
+        assert_eq!(
+            editor_text(cx, &f),
+            "start\n[[proj #ta\n",
+            "Enter is a plain Enter"
+        );
+        with_ws(cx, &f, |ws, _, cx| ws.set_autocomplete(true, cx));
+        cx.simulate_input(f.window, "[[proj");
+        assert!(popup(cx, &f).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn frontmatter_tags_complete_in_the_list(cx: &mut TestAppContext) {
+        let f = open_drawn(
+            cx,
+            "ac7",
+            &[("a.md", "---\ntags:\n  - \n---\nbody\n"), DEX[2], DEX[3]],
+        );
+        cx.simulate_keystrokes(f.window, "cmd-up down down end");
+        cx.simulate_input(f.window, "tag");
+        assert_eq!(
+            popup(cx, &f).map(|p| p.0),
+            Some(vec!["tagone".to_string(), "tagtwo".to_string()])
+        );
+        cx.simulate_keystrokes(f.window, "down enter");
+        assert_eq!(editor_text(cx, &f), "---\ntags:\n  - tagtwo\n---\nbody\n");
+    }
+
+    #[gpui_kit::test]
+    fn typing_then_undoing_everything_returns_the_original_bytes(cx: &mut TestAppContext) {
+        let original = "start\n";
+        let f = open_drawn(cx, "ac8", &DEX);
+        cx.simulate_input(f.window, "[[proj");
+        cx.simulate_keystrokes(f.window, "enter enter");
+        cx.simulate_input(f.window, "#ta");
+        cx.simulate_keystrokes(f.window, "enter enter");
+        cx.simulate_input(f.window, "- [ ] t 📅");
+        cx.simulate_keystrokes(f.window, "down enter enter");
+        cx.simulate_input(f.window, "> [!no");
+        cx.simulate_keystrokes(f.window, "enter");
+        assert_ne!(editor_text(cx, &f), original);
+        for _ in 0..60 {
+            cx.simulate_keystrokes(f.window, "cmd-z");
+        }
+        assert_eq!(editor_text(cx, &f), original);
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), original, "the file is what it was");
+        // Opening and closing notes still writes nothing.
+        with_ws(cx, &f, |ws, window, cx| ws.toggle_mode(window, cx));
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), original);
+    }
+
+    #[gpui_kit::test]
+    fn the_source_editor_completes_wikilinks_through_the_completion_provider(
+        cx: &mut TestAppContext,
+    ) {
+        let f = setup(cx, "ac9", &DEX);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.config.edit_mode = EditMode::Source;
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "[[proj");
+        cx.run_until_parked();
+        // The menu is hosted by the frame after the one that sees it open.
+        draw(cx, &f);
+        draw(cx, &f);
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        let shown = with_ws(cx, &f, |ws, _, cx| ws.editor.read(cx).value().to_string());
+        assert_eq!(shown, "start\n[[Project plan]]");
+        let caret = with_ws(cx, &f, |ws, _, cx| ws.editor.read(cx).cursor());
+        assert_eq!(caret, shown.len(), "caret after the closing brackets");
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), "start\n[[Project plan]]");
+        // The closing brackets that exist are not doubled.
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "[[]]");
+        cx.simulate_keystrokes(f.window, "left left");
+        cx.simulate_input(f.window, "weekly");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        let shown = with_ws(cx, &f, |ws, _, cx| ws.editor.read(cx).value().to_string());
+        assert_eq!(shown, "start\n[[Project plan]]\n[[Weekly project review]]");
     }
 
     #[test]

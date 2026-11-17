@@ -37,13 +37,15 @@ impl Appearance {
     }
 }
 
-/// How a note is edited: raw markdown, or rendered with the block under the
-/// caret shown as source (Obsidian's "Live Preview").
+/// How a note is edited: raw markdown, Obsidian-style live preview (syntax
+/// hidden except on the caret line), or the older block-by-block editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditMode {
     Source,
     #[default]
     Live,
+    /// The block editor (ADR 0008), kept until the live editor is complete.
+    Blocks,
 }
 
 impl EditMode {
@@ -51,25 +53,29 @@ impl EditMode {
         match self {
             Self::Source => "source",
             Self::Live => "live",
+            Self::Blocks => "blocks",
         }
     }
 
-    /// Anything but `"source"` is the default, Live preview.
+    /// Anything but `"source"` and `"blocks"` is the default, Live preview.
     fn parse(s: &str) -> Self {
         match s {
             "source" => Self::Source,
+            "blocks" => Self::Blocks,
             _ => Self::Live,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// The dex folder.
     pub dex: Option<PathBuf>,
     pub appearance: Appearance,
     /// The editing flavour Cmd+E opens.
     pub edit_mode: EditMode,
+    /// Smart completion popups in the editors (on by default).
+    pub autocomplete: bool,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
 }
@@ -78,6 +84,18 @@ pub struct Config {
 pub fn default_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join("Library/Application Support/Glyphdex/config.json"))
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            dex: None,
+            appearance: Appearance::default(),
+            edit_mode: EditMode::default(),
+            autocomplete: true,
+            other: Map::new(),
+        }
+    }
 }
 
 impl Config {
@@ -108,10 +126,15 @@ impl Config {
             .remove("edit_mode")
             .and_then(|a| a.as_str().map(EditMode::parse))
             .unwrap_or_default();
+        let autocomplete = other
+            .remove("autocomplete")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(true);
         Ok(Config {
             dex,
             appearance,
             edit_mode,
+            autocomplete,
             other,
         })
     }
@@ -136,6 +159,7 @@ impl Config {
         }
         map.insert("appearance".into(), json!(self.appearance.as_str()));
         map.insert("edit_mode".into(), json!(self.edit_mode.as_str()));
+        map.insert("autocomplete".into(), json!(self.autocomplete));
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -205,6 +229,38 @@ mod tests {
         assert_eq!(Config::load_from(&p).unwrap().edit_mode, EditMode::Source);
         std::fs::write(&p, r#"{"edit_mode":"bogus"}"#).unwrap();
         assert_eq!(Config::load_from(&p).unwrap().edit_mode, EditMode::Live);
+        std::fs::write(&p, r#"{"edit_mode":"blocks","future":1}"#).unwrap();
+        let c = Config::load_from(&p).unwrap();
+        assert_eq!(c.edit_mode, EditMode::Blocks);
+        c.save_to(&p).unwrap();
+        let saved = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            saved.contains("\"blocks\"") && saved.contains("\"future\""),
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn autocomplete_defaults_on_and_round_trips_with_unknown_keys() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"dex":"/x","future":[1]}"#).unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert!(c.autocomplete, "absent key: on");
+        assert!(Config::default().autocomplete);
+        c.autocomplete = false;
+        c.save_to(&p).unwrap();
+        let saved = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            saved.contains("\"autocomplete\": false") && saved.contains("\"future\""),
+            "{saved}"
+        );
+        assert!(!Config::load_from(&p).unwrap().autocomplete);
+        std::fs::write(&p, r#"{"autocomplete":"nope"}"#).unwrap();
+        assert!(
+            Config::load_from(&p).unwrap().autocomplete,
+            "a bad value keeps the default"
+        );
     }
 
     #[test]

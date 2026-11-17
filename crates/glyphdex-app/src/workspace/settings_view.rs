@@ -165,6 +165,17 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn set_autocomplete(&mut self, on: bool, cx: &mut Context<Self>) {
+        let mut config = self.config.clone();
+        config.autocomplete = on;
+        if let Err(e) = self.save_config(&config) {
+            self.notice = Some(format!("Autocomplete setting not saved: {e}"));
+        }
+        self.config = config;
+        self.completion.set_enabled(on);
+        cx.notify();
+    }
+
     pub fn set_default_edit_mode(
         &mut self,
         mode: EditMode,
@@ -329,14 +340,58 @@ impl Workspace {
                     .gap_3()
                     .child(section(
                         "Editing",
-                        "Live preview shows the note rendered and turns the block you click into its markdown. Source is the plain markdown. Cmd+E opens the one chosen here.",
+                        "Live preview shows the note rendered and shows the markdown only on the line you are on. Source is the plain markdown. Cmd+E opens the one chosen here.",
                     ))
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .child(edit_choice("edit-default-live", "Live preview", EditMode::Live))
-                            .child(edit_choice("edit-default-source", "Source", EditMode::Source)),
+                            .child(edit_choice("edit-default-source", "Source", EditMode::Source))
+                            .child(edit_choice(
+                                "edit-default-blocks",
+                                "Live (blocks, old)",
+                                EditMode::Blocks,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(section(
+                        "Autocomplete",
+                        "While you type: notes after [[, headings after #, files after ![[, tags, callout types, code languages and task dates.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("autocomplete-on")
+                                    .label("On")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_autocomplete(true, cx)
+                                    }))
+                                    .when_else(
+                                        self.config.autocomplete,
+                                        |b| b.primary(),
+                                        |b| b.outline(),
+                                    ),
+                            )
+                            .child(
+                                Button::new("autocomplete-off")
+                                    .label("Off")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_autocomplete(false, cx)
+                                    }))
+                                    .when_else(
+                                        !self.config.autocomplete,
+                                        |b| b.primary(),
+                                        |b| b.outline(),
+                                    ),
+                            ),
                     ),
             )
             .child(

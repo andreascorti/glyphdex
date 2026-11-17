@@ -2273,8 +2273,10 @@ dependencies = [
  "glyphdex-core",
  "glyphdex-draw",
  "glyphdex-export",
+ "glyphdex-live",
  "gpui-kit",
  "gpui-pre",
+ "lsp-types",
  "markdown",
  "nucleo-matcher",
  "serde_json",
@@ -2315,6 +2317,15 @@ dependencies = [
  "resvg 0.46.0",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "glyphdex-live"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "pulldown-cmark",
+ "unicode-segmentation",
 ]
 
 [[package]]

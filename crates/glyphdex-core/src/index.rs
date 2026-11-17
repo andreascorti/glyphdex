@@ -376,6 +376,18 @@ impl Index {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Every tag in the vault with the number of notes using it, most used
+    /// first, then alphabetical.
+    pub fn all_tags(&self) -> Result<Vec<(String, usize)>> {
+        let mut st = self.conn.prepare(
+            "SELECT tag, count(DISTINCT note_id) AS n FROM tags GROUP BY tag ORDER BY n DESC, tag",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn notes_with_tag(&self, tag: &str) -> Result<Vec<String>> {
         let mut st = self.conn.prepare(
             "SELECT DISTINCT n.path FROM tags t JOIN notes n ON n.id = t.note_id
@@ -609,5 +621,17 @@ mod tests {
         assert_eq!(ix.notes_with_tag("t").unwrap(), ["A.md"]);
         assert_eq!(ix.notes_with_tag("t/x").unwrap(), ["A.md"]);
         assert!(ix.notes_with_tag("x").unwrap().is_empty());
+    }
+
+    #[test]
+    fn all_tags_counts_notes_most_used_first() {
+        let mut ix = fixture();
+        ix.upsert_note("B.md", 3, 1, "other #t/x and #solo\n")
+            .unwrap();
+        let tags = ix.all_tags().unwrap();
+        let get = |t: &str| tags.iter().find(|(n, _)| n == t).map(|(_, c)| *c);
+        assert_eq!(get("t/x"), Some(2), "{tags:?}");
+        assert_eq!(get("solo"), Some(1));
+        assert!(tags.windows(2).all(|w| w[0].1 >= w[1].1), "sorted by count");
     }
 }
