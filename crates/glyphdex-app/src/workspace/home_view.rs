@@ -689,6 +689,7 @@ impl Workspace {
                                     .child(summary),
                             ),
                     )
+                    .children(self.render_insights_card(cx))
                     .child(self.render_stats(&counts, cx))
                     .child(
                         div()

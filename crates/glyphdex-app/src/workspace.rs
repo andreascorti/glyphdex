@@ -41,6 +41,7 @@ use crate::{
 
 mod file_ops;
 mod home_view;
+mod insights_view;
 mod live_view;
 mod okf_review;
 mod okf_verify;
@@ -211,6 +212,8 @@ enum View {
     Settings,
     /// Notes that need a person's review (OKF).
     Review,
+    /// Clusters, gaps, timeline and overview of the dex.
+    Insights,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +293,8 @@ pub struct Workspace {
     palette: Option<palette_view::Palette>,
     /// OKF settings fields, the "Needs review" list and the trust badge.
     okf: okf_view::OkfUi,
+    /// The Insights page and the Home card.
+    insights: insights_view::InsightsUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -534,6 +539,7 @@ impl Workspace {
             watching: watch,
             palette: None,
             okf: okf_view::OkfUi::new(window, cx),
+            insights: insights_view::InsightsUi::new(),
             _subscriptions: subscriptions,
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
@@ -548,6 +554,7 @@ impl Workspace {
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
         window.focus(&ws.focus, cx);
         ws.refresh_home();
+        ws.refresh_home_insights(cx);
         ws
     }
 
@@ -666,6 +673,7 @@ impl Workspace {
     pub fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_save(cx);
         self.refresh_home();
+        self.refresh_home_insights(cx);
         self.view = View::Home;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1582,6 +1590,7 @@ impl Workspace {
                     .hover(|d| d.bg(theme.sidebar_accent))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_home();
+                        this.refresh_home_insights(cx);
                         this.view = View::Home;
                         cx.notify();
                     }))
@@ -1594,6 +1603,7 @@ impl Workspace {
                     .child("Glyphdex"),
             )
             .child(self.render_review_entry(cx))
+            .child(self.render_insights_entry(cx))
             .child(
                 div()
                     .flex()
@@ -1676,6 +1686,7 @@ impl Workspace {
             View::Home => "Home".to_string(),
             View::Settings => "Settings".to_string(),
             View::Review => "Needs review".to_string(),
+            View::Insights => "Insights".to_string(),
             View::Note | View::Canvas => String::new(),
         };
         let status = if matches!(self.view, View::Note | View::Canvas) {
@@ -1973,6 +1984,7 @@ impl Render for Workspace {
             (View::Home, _) => self.render_home(cx).into_any_element(),
             (View::Settings, _) => self.render_settings(cx).into_any_element(),
             (View::Review, _) => self.render_review(cx).into_any_element(),
+            (View::Insights, _) => self.render_insights(cx).into_any_element(),
             (View::Note, Mode::Preview) => div()
                 .flex_1()
                 .min_h_0()
@@ -2086,6 +2098,7 @@ mod ui_tests {
     // which must be Rust's built-in one.
     use std::prelude::v1::test;
 
+    mod insights_view_tests;
     mod okf_view_tests;
 
     fn tempdir(name: &str) -> PathBuf {

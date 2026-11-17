@@ -2273,6 +2273,7 @@ dependencies = [
  "glyphdex-core",
  "glyphdex-draw",
  "glyphdex-export",
+ "glyphdex-graph",
  "glyphdex-live",
  "gpui-kit",
  "gpui-pre",
