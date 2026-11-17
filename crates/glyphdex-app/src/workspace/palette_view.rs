@@ -130,6 +130,8 @@ impl Workspace {
             Command::ExportOkf => self.export_okf(window, cx),
             Command::MarkVerified => self.mark_verified(window, cx),
             Command::NeedsReview => self.open_review(window, cx),
+            Command::ReviewSuggestions => self.open_suggestions(window, cx),
+            Command::FindSuggestions => self.find_suggestions(window, cx),
             Command::ToggleEdit => {
                 if self.view == View::Note {
                     self.toggle_mode(window, cx);

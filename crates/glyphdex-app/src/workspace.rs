@@ -47,6 +47,7 @@ mod okf_verify;
 mod okf_view;
 mod palette_view;
 mod settings_view;
+mod suggestions_view;
 mod tree_view;
 
 use file_ops::Entry;
@@ -211,6 +212,8 @@ enum View {
     Settings,
     /// Notes that need a person's review (OKF).
     Review,
+    /// The review queue of suggested links (knowledge graph).
+    Suggestions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +293,8 @@ pub struct Workspace {
     palette: Option<palette_view::Palette>,
     /// OKF settings fields, the "Needs review" list and the trust badge.
     okf: okf_view::OkfUi,
+    /// The Suggestions view: proposals, filters, this session's accepts.
+    sugg: suggestions_view::SuggestUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -534,6 +539,7 @@ impl Workspace {
             watching: watch,
             palette: None,
             okf: okf_view::OkfUi::new(window, cx),
+            sugg: suggestions_view::SuggestUi::new(window, cx),
             _subscriptions: subscriptions,
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
@@ -620,6 +626,7 @@ impl Workspace {
             self.tasks.extend(glyphdex_core::inbox::task_rows(v));
         }
         self.sync_completion_index();
+        self.refresh_suggestion_count();
     }
 
     /// The dex snapshot behind smart completion follows the notes and tags.
@@ -1594,6 +1601,7 @@ impl Workspace {
                     .child("Glyphdex"),
             )
             .child(self.render_review_entry(cx))
+            .child(self.render_suggestions_entry(cx))
             .child(
                 div()
                     .flex()
@@ -1676,6 +1684,7 @@ impl Workspace {
             View::Home => "Home".to_string(),
             View::Settings => "Settings".to_string(),
             View::Review => "Needs review".to_string(),
+            View::Suggestions => "Suggestions".to_string(),
             View::Note | View::Canvas => String::new(),
         };
         let status = if matches!(self.view, View::Note | View::Canvas) {
@@ -1973,6 +1982,7 @@ impl Render for Workspace {
             (View::Home, _) => self.render_home(cx).into_any_element(),
             (View::Settings, _) => self.render_settings(cx).into_any_element(),
             (View::Review, _) => self.render_review(cx).into_any_element(),
+            (View::Suggestions, _) => self.render_suggestions(cx).into_any_element(),
             (View::Note, Mode::Preview) => div()
                 .flex_1()
                 .min_h_0()
@@ -2087,6 +2097,7 @@ mod ui_tests {
     use std::prelude::v1::test;
 
     mod okf_view_tests;
+    mod suggestions_view_tests;
 
     fn tempdir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
