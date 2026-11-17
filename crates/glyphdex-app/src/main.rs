@@ -22,6 +22,7 @@ mod canvas_plugin;
 mod canvas_tool;
 mod completion;
 mod export;
+mod graph_view;
 mod home;
 mod import;
 mod live_editor;

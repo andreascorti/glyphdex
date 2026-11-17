@@ -40,6 +40,7 @@ use crate::{
 };
 
 mod file_ops;
+mod graph_page;
 mod home_view;
 mod live_view;
 mod okf_review;
@@ -211,6 +212,8 @@ enum View {
     Settings,
     /// Notes that need a person's review (OKF).
     Review,
+    /// The knowledge graph, with the orphans and ghosts lists.
+    Graph,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +293,8 @@ pub struct Workspace {
     palette: Option<palette_view::Palette>,
     /// OKF settings fields, the "Needs review" list and the trust badge.
     okf: okf_view::OkfUi,
+    /// The Graph page and the local graph panel.
+    graph: graph_page::GraphUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -467,6 +472,9 @@ impl Workspace {
             })
         });
 
+        let graph_cache = index_file
+            .as_deref()
+            .map(crate::graph_view::data::cache_path_for);
         let files = vault.as_ref().map(sorted_files).unwrap_or_default();
         let index = vault.as_ref().and_then(|v| {
             // No file given (tests, or no cache dir): keep the index in memory.
@@ -534,6 +542,7 @@ impl Workspace {
             watching: watch,
             palette: None,
             okf: okf_view::OkfUi::new(window, cx),
+            graph: graph_page::GraphUi::new(graph_cache, window, cx),
             _subscriptions: subscriptions,
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
@@ -1379,6 +1388,7 @@ impl Workspace {
             return;
         };
         self.rescan_vault(&vault);
+        self.graph_vault_changed(cx);
         let Some(rel) = self.session.rel.clone() else {
             cx.notify();
             return;
@@ -1593,6 +1603,7 @@ impl Workspace {
                     )
                     .child("Glyphdex"),
             )
+            .child(self.render_graph_entry(cx))
             .child(self.render_review_entry(cx))
             .child(
                 div()
@@ -1676,6 +1687,7 @@ impl Workspace {
             View::Home => "Home".to_string(),
             View::Settings => "Settings".to_string(),
             View::Review => "Needs review".to_string(),
+            View::Graph => "Graph".to_string(),
             View::Note | View::Canvas => String::new(),
         };
         let status = if matches!(self.view, View::Note | View::Canvas) {
@@ -1930,6 +1942,9 @@ impl Workspace {
             }
             col = col.child(panel);
         }
+        if let Some(local) = self.render_local_graph(cx) {
+            col = col.child(local);
+        }
         div()
             .id("preview")
             .flex_1()
@@ -1967,12 +1982,15 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.live_check(cx);
         self.live_editor_check(cx);
+        self.graph_check(cx);
+        self.graph_fit_first(window);
         let theme = cx.theme().clone();
         let palette = self.render_palette(cx);
         let body = match (self.view, self.mode) {
             (View::Home, _) => self.render_home(cx).into_any_element(),
             (View::Settings, _) => self.render_settings(cx).into_any_element(),
             (View::Review, _) => self.render_review(cx).into_any_element(),
+            (View::Graph, _) => self.render_graph_page(cx).into_any_element(),
             (View::Note, Mode::Preview) => div()
                 .flex_1()
                 .min_h_0()
