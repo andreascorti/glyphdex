@@ -52,7 +52,8 @@ fn main() {
         .position(|a| a == "--type-rules")
         .map(|i| args.get(i + 1))
     {
-        None => Default::default(),
+        // Without the flag, use the rules chosen in Glyphdex Settings.
+        None => config.okf_type_rules(),
         Some(None) => {
             eprintln!("glyphdex-mcp: --type-rules needs a file");
             std::process::exit(2);

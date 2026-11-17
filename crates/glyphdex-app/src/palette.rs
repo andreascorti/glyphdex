@@ -27,10 +27,12 @@ pub enum Command {
     ExportConfluence,
     ExportOkf,
     ToggleEdit,
+    MarkVerified,
+    NeedsReview,
 }
 
 impl Command {
-    pub const ALL: [Command; 11] = [
+    pub const ALL: [Command; 13] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -42,6 +44,8 @@ impl Command {
         Command::Settings,
         Command::ChooseDex,
         Command::ImportObsidian,
+        Command::MarkVerified,
+        Command::NeedsReview,
     ];
 
     pub fn label(self) -> &'static str {
@@ -57,6 +61,8 @@ impl Command {
             Command::ExportConfluence => "Export note for Confluence\u{2026}",
             Command::ExportOkf => "Export OKF bundle",
             Command::ToggleEdit => "Toggle edit / preview",
+            Command::MarkVerified => "Mark as verified",
+            Command::NeedsReview => "Needs review",
         }
     }
 
@@ -70,7 +76,11 @@ impl Command {
             Command::ChooseDex => "\u{21e7}\u{2318}O",
             Command::ExportMarkdown => "\u{21e7}\u{2318}E",
             Command::ToggleEdit => "\u{2318}E",
-            Command::ImportObsidian | Command::ExportConfluence | Command::ExportOkf => "",
+            Command::ImportObsidian
+            | Command::ExportConfluence
+            | Command::ExportOkf
+            | Command::MarkVerified
+            | Command::NeedsReview => "",
         }
     }
 }

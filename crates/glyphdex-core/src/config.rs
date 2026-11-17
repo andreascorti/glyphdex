@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use crate::okf::TypeRules;
+
 /// Light / dark choice; `System` follows macOS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Appearance {
@@ -67,6 +69,13 @@ impl EditMode {
     }
 }
 
+/// One OKF folder to type rule: notes under `folder` get `type_` (plan 17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OkfTypeRule {
+    pub folder: String,
+    pub type_: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// The dex folder.
@@ -78,6 +87,11 @@ pub struct Config {
     pub autocomplete: bool,
     /// Folders open in the sidebar tree, so it looks the same on relaunch.
     pub tree_expanded: Vec<String>,
+    /// The id after `human:` in OKF verifications. `None` until set; read it
+    /// with [`Config::okf_actor`], which falls back to the macOS short user name.
+    pub okf_human_id: Option<String>,
+    /// Folder to OKF `type` rules, in the order the user wrote them.
+    pub okf_type_rules: Vec<OkfTypeRule>,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
 }
@@ -96,6 +110,8 @@ impl Default for Config {
             edit_mode: EditMode::default(),
             autocomplete: true,
             tree_expanded: Vec::new(),
+            okf_human_id: None,
+            okf_type_rules: Vec::new(),
             other: Map::new(),
         }
     }
@@ -143,12 +159,33 @@ impl Config {
                 })
             })
             .unwrap_or_default();
+        let okf_human_id = other
+            .remove("okf_human_id")
+            .and_then(|a| a.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty());
+        let okf_type_rules = other
+            .remove("okf_type_rules")
+            .and_then(|a| {
+                a.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|r| {
+                            Some(OkfTypeRule {
+                                folder: r.get("folder")?.as_str()?.to_string(),
+                                type_: r.get("type")?.as_str()?.to_string(),
+                            })
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
         Ok(Config {
             dex,
             appearance,
             edit_mode,
             autocomplete,
             tree_expanded,
+            okf_human_id,
+            okf_type_rules,
             other,
         })
     }
@@ -175,6 +212,18 @@ impl Config {
         map.insert("tree_expanded".into(), json!(self.tree_expanded));
         map.insert("edit_mode".into(), json!(self.edit_mode.as_str()));
         map.insert("autocomplete".into(), json!(self.autocomplete));
+        // Written only when set, so a default config stays as it was.
+        if let Some(id) = &self.okf_human_id {
+            map.insert("okf_human_id".into(), json!(id));
+        }
+        if !self.okf_type_rules.is_empty() {
+            let rules: Vec<Value> = self
+                .okf_type_rules
+                .iter()
+                .map(|r| json!({"folder": r.folder, "type": r.type_}))
+                .collect();
+            map.insert("okf_type_rules".into(), Value::Array(rules));
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -190,6 +239,38 @@ impl Config {
         let p = default_path().ok_or_else(|| std::io::Error::other("HOME is not set"))?;
         self.save_to(&p)
     }
+
+    /// The rules as the OKF view takes them. Rules with an empty folder or
+    /// type are ignored.
+    pub fn okf_type_rules(&self) -> TypeRules {
+        TypeRules::new(
+            self.okf_type_rules
+                .iter()
+                .filter(|r| !r.folder.trim().is_empty() && !r.type_.trim().is_empty())
+                .map(|r| (r.folder.trim().to_string(), r.type_.trim().to_string()))
+                .collect(),
+        )
+    }
+
+    /// The id used after `human:`: the setting, else the macOS short user name.
+    pub fn okf_human_id(&self) -> String {
+        self.okf_human_id.clone().unwrap_or_else(short_user_name)
+    }
+
+    /// `human:<id>`, the actor written into `verified`.
+    pub fn okf_actor(&self) -> String {
+        format!("human:{}", self.okf_human_id())
+    }
+}
+
+/// The login short name (`USER`, then `LOGNAME`), `user` when neither is set.
+fn short_user_name() -> String {
+    ["USER", "LOGNAME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|v| v.trim().to_string())
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| "user".to_string())
 }
 
 /// The dex to open: `explicit` (a CLI argument), else the environment, else
@@ -291,6 +372,70 @@ mod tests {
         assert!(
             Config::load_from(&p).unwrap().autocomplete,
             "a bad value keeps the default"
+        );
+    }
+
+    #[test]
+    fn okf_settings_round_trip_default_to_unset_and_keep_unknown_keys() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"dex":"/x","future":[1]}"#).unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert_eq!(c.okf_human_id, None);
+        assert!(c.okf_type_rules.is_empty());
+        assert!(c.okf_actor().starts_with("human:"), "derived at read time");
+        c.save_to(&p).unwrap();
+        let saved = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            !saved.contains("okf_"),
+            "a derived id and empty rules are never stored: {saved}"
+        );
+
+        c.okf_human_id = Some("ana".into());
+        c.okf_type_rules = vec![
+            OkfTypeRule {
+                folder: "00 Archi notes/004 Nevio".into(),
+                type_: "Architecture Note".into(),
+            },
+            OkfTypeRule {
+                folder: "Meetings".into(),
+                type_: "Meeting".into(),
+            },
+        ];
+        c.save_to(&p).unwrap();
+        let back = Config::load_from(&p).unwrap();
+        assert_eq!(back.okf_human_id.as_deref(), Some("ana"));
+        assert_eq!(back.okf_actor(), "human:ana");
+        assert_eq!(back.okf_type_rules, c.okf_type_rules);
+        assert!(std::fs::read_to_string(&p).unwrap().contains("\"future\""));
+        let rules = back.okf_type_rules();
+        assert_eq!(
+            rules.type_for("00 Archi notes/004 Nevio/x.md"),
+            Some("Architecture Note")
+        );
+        assert_eq!(rules.type_for("Other/x.md"), None);
+    }
+
+    #[test]
+    fn bad_okf_settings_keep_the_defaults_and_bad_rules_are_skipped() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"okf_human_id":7,"okf_type_rules":"nope"}"#).unwrap();
+        let c = Config::load_from(&p).unwrap();
+        assert_eq!(c.okf_human_id, None);
+        assert!(c.okf_type_rules.is_empty());
+        std::fs::write(
+            &p,
+            r#"{"okf_human_id":"  ","okf_type_rules":[{"folder":"A","type":"T"},{"folder":"B"},3,{"folder":" ","type":"Z"}]}"#,
+        )
+        .unwrap();
+        let c = Config::load_from(&p).unwrap();
+        assert_eq!(c.okf_human_id, None, "blank is unset");
+        assert_eq!(c.okf_type_rules.len(), 2, "malformed entries skipped");
+        assert_eq!(
+            c.okf_type_rules().0,
+            vec![("A".to_string(), "T".to_string())],
+            "blank folders are ignored by the view"
         );
     }
 

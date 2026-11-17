@@ -32,7 +32,7 @@ Every write tool takes an optional `agent` (`<producer>/<version>`, e.g. `kiro-c
 
 ### Type rules
 
-`--type-rules <file.json>` takes an array of folder rules, the longest folder prefix wins, and a note's own `type:` always wins. Without it, notes are type `Note`. The app settings file does not expose such rules yet, so the flag is the only source.
+`--type-rules <file.json>` takes an array of folder rules, the longest folder prefix wins, and a note's own `type:` always wins. Without the flag the rules from Glyphdex Settings (Knowledge) are used, and without those notes are type `Note`.
 
 ```json
 [{"folder": "00 Archi notes/004 Nevio", "type": "Architecture Note"}]

@@ -128,6 +128,8 @@ impl Workspace {
             Command::ExportMarkdown => self.export(Format::Markdown, window, cx),
             Command::ExportConfluence => self.export(Format::Confluence, window, cx),
             Command::ExportOkf => self.export_okf(window, cx),
+            Command::MarkVerified => self.mark_verified(window, cx),
+            Command::NeedsReview => self.open_review(window, cx),
             Command::ToggleEdit => {
                 if self.view == View::Note {
                     self.toggle_mode(window, cx);
