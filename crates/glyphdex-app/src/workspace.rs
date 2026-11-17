@@ -44,6 +44,7 @@ mod home_view;
 mod live_view;
 mod palette_view;
 mod settings_view;
+mod tree_view;
 
 use file_ops::Entry;
 
@@ -255,6 +256,12 @@ pub struct Workspace {
     canvas: Option<(String, Entity<CanvasEditor>, Subscription)>,
     /// Folder paths currently expanded in the sidebar tree.
     expanded: std::collections::HashSet<String>,
+    /// The tree row the arrow keys are on, its scroll position, the row to
+    /// scroll to on the next draw, and its keyboard focus.
+    tree_cursor: Option<String>,
+    tree_scroll: ScrollHandle,
+    tree_reveal: std::cell::Cell<Option<String>>,
+    tree_focus: FocusHandle,
     /// The folder whose name is being edited in the tree, and its field.
     renaming: Option<String>,
     folder_input: Entity<InputState>,
@@ -463,6 +470,10 @@ impl Workspace {
             _watch_task: watch_task,
             canvas: None,
             expanded: Default::default(),
+            tree_cursor: None,
+            tree_scroll: ScrollHandle::new(),
+            tree_reveal: Default::default(),
+            tree_focus: cx.focus_handle(),
             renaming: None,
             folder_input,
             trasher: file_ops::system_trash(),
@@ -477,6 +488,7 @@ impl Workspace {
             ws.config_path = glyphdex_core::config::default_path();
             ws.config = glyphdex_core::config::Config::load();
             ws.completion.set_enabled(ws.config.autocomplete);
+            ws.restore_tree();
         }
         ws.sync_completion_index();
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
@@ -513,6 +525,9 @@ impl Workspace {
             None => return,
         };
         self.reveal_in_tree(&rel);
+        self.tree_cursor = Some(rel.clone());
+        self.scroll_tree_to(&rel);
+        self.persist_tree();
         let title = note_ops::stem(&rel).to_string();
         self.session = Session::open(Some(rel), text.clone());
         self.title_input
@@ -704,6 +719,7 @@ impl Workspace {
         if !self.expanded.remove(rel) {
             self.expanded.insert(rel.to_string());
         }
+        self.persist_tree();
         cx.notify();
     }
 
@@ -1261,102 +1277,18 @@ impl Workspace {
         out
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let ws = cx.entity();
         let accent = theme.accent;
-        let open_rel = self.session.rel.clone();
-        let mut list = div().id("note-list").flex_1().overflow_y_scroll();
+        let mut list = div()
+            .id("search-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
 
         if self.query.trim().is_empty() {
-            for (i, (depth, node)) in self.tree_rows().into_iter().enumerate() {
-                let rel = node.rel.clone();
-                let is_dir = node.kind == TreeKind::Dir;
-                let is_open = !is_dir
-                    && matches!(self.view, View::Note | View::Canvas)
-                    && open_rel.as_deref() == Some(node.rel.as_str());
-                let drag = (!is_dir).then(|| DraggedNote {
-                    rel: node.rel.clone(),
-                    title: note_ops::stem(&node.rel).to_string(),
-                });
-                // Dropping on a folder moves into it; on a note, into that
-                // note's folder (so open folders accept drops on any row).
-                let drop_folder = Some(if is_dir {
-                    node.rel.clone()
-                } else {
-                    note_ops::folder_of(&node.rel).to_string()
-                });
-                let label = if is_dir {
-                    let arrow = if self.expanded.contains(&node.rel) {
-                        "▾"
-                    } else {
-                        "▸"
-                    };
-                    format!("{arrow} {}", node.name)
-                } else {
-                    node.name
-                        .strip_suffix(".md")
-                        .unwrap_or(&node.name)
-                        .to_string()
-                };
-                let renaming_this = is_dir && self.renaming.as_deref() == Some(node.rel.as_str());
-                let entry = if is_dir { Entry::Folder } else { Entry::Note };
-                let row = div()
-                    .id(("tree", i))
-                    .debug_selector(|| format!("tree-{}", node.rel))
-                    .pl(px(8.0 + 14.0 * depth as f32))
-                    .pr_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .text_sm()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .when(is_dir, |d| d.text_color(theme.muted_foreground))
-                    .when(is_open, |d| {
-                        d.bg(theme.sidebar_accent)
-                            .text_color(theme.sidebar_accent_foreground)
-                    })
-                    .hover(|d| d.bg(theme.sidebar_accent))
-                    .cursor_pointer()
-                    .when(!renaming_this, |d| {
-                        d.on_click(cx.listener(move |this, _, window, cx| {
-                            if is_dir {
-                                this.toggle_folder(&rel, cx);
-                            } else {
-                                this.open_path(&rel, window, cx);
-                            }
-                        }))
-                    })
-                    .when_some(drag, |d, payload| {
-                        d.on_drag(payload, |p: &DraggedNote, _, _, cx| {
-                            cx.new(|_| DragChip(p.title.clone()))
-                        })
-                    })
-                    .when_some(drop_folder, |d, folder| {
-                        d.drag_over::<DraggedNote>(move |st, _, _, _| st.bg(accent))
-                            .on_drop(cx.listener(move |this, n: &DraggedNote, window, cx| {
-                                this.move_note(&n.rel, &folder, window, cx);
-                            }))
-                    })
-                    .map(|d| {
-                        if renaming_this {
-                            d.on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                if ev.keystroke.key == "escape" {
-                                    this.cancel_folder_rename(window, cx);
-                                    cx.stop_propagation();
-                                }
-                            }))
-                            .child(Input::new(&self.folder_input).small())
-                        } else {
-                            d.child(label)
-                        }
-                    });
-                list = list.child(row.context_menu(file_ops::row_menu(
-                    ws.clone(),
-                    node.rel.clone(),
-                    entry,
-                )));
-            }
+            // The folder tree: see `tree_view`.
         } else if self.results.is_empty() {
             list = list.child(
                 div()
@@ -1393,6 +1325,63 @@ impl Workspace {
         }
 
         let root_menu = file_ops::row_menu(ws.clone(), String::new(), Entry::Folder);
+        // Folders: where am I, and fold everything away.
+        let tools = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .id("vault-root")
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .text_xs()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(theme.muted_foreground)
+                    // Drop a note here to move it to the dex root.
+                    .drag_over::<DraggedNote>(move |st, _, _, _| st.bg(accent))
+                    .on_drop(cx.listener(|this, d: &DraggedNote, window, cx| {
+                        this.move_note(&d.rel, "", window, cx);
+                    }))
+                    .child(match &self.vault {
+                        Some(v) => format!(
+                            "{} \u{b7} {} notes",
+                            v.root().file_name().map_or_else(
+                                || "Dex".to_string(),
+                                |n| n.to_string_lossy().into_owned()
+                            ),
+                            self.files.len()
+                        ),
+                        None => "demo note (no dex: choose one in Settings)".to_string(),
+                    })
+                    .context_menu(root_menu),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_0p5()
+                    .child(
+                        Button::new("reveal-note")
+                            .icon(Icon::new(IconName::LocateFixed))
+                            .tooltip("Show the open note in the tree")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| this.reveal_active(cx))),
+                    )
+                    .child(
+                        Button::new("collapse-all")
+                            .icon(Icon::new(IconName::ListCollapse))
+                            .tooltip("Collapse all folders")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+                    ),
+            );
         div()
             .w(px(300.0))
             .h_full()
@@ -1466,37 +1455,12 @@ impl Workspace {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .id("vault-root")
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    // Drop a note here to move it to the vault root.
-                    .drag_over::<DraggedNote>(move |st, _, _, _| st.bg(accent))
-                    .on_drop(cx.listener(|this, d: &DraggedNote, window, cx| {
-                        this.move_note(&d.rel, "", window, cx);
-                    }))
-                    .child(match &self.vault {
-                        Some(v) => format!("{} notes · {}", self.files.len(), v.root().display()),
-                        None => "demo note (no dex: choose one in Settings)".to_string(),
-                    })
-                    .context_menu(root_menu),
-            )
-            .child(list)
-    }
-
-    /// Where the open note lives, for the header.
-    fn location(&self) -> String {
-        match self.session.rel.as_deref() {
-            None => "Demo note".to_string(),
-            Some(rel) => match note_ops::folder_of(rel) {
-                "" => "Dex root".to_string(),
-                folder => folder.replace('/', " / "),
-            },
-        }
+            .child(tools)
+            .child(if self.query.trim().is_empty() {
+                self.render_tree(window, cx).into_any_element()
+            } else {
+                list.into_any_element()
+            })
     }
 
     /// The note title, editable in place: confirm with Enter, Esc reverts.
@@ -1539,15 +1503,7 @@ impl Workspace {
         let title = match self.view {
             View::Home => "Home".to_string(),
             View::Settings => "Settings".to_string(),
-            View::Note => self.location(),
-            View::Canvas => match &self.canvas {
-                Some((id, _, _)) => format!(
-                    "{} · {} · drawing {id}",
-                    self.location(),
-                    self.session.rel.as_deref().map_or("demo", note_ops::stem)
-                ),
-                None => self.location(),
-            },
+            View::Note | View::Canvas => String::new(),
         };
         let status = if matches!(self.view, View::Note | View::Canvas) {
             self.session.state.label()
@@ -1564,7 +1520,21 @@ impl Workspace {
             .border_color(theme.sidebar_border)
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(div().text_sm().child(title))
+            .child(match self.render_breadcrumb(cx) {
+                Some(crumbs) => crumbs,
+                None => div()
+                    .text_sm()
+                    .child(
+                        if self.session.rel.is_none()
+                            && matches!(self.view, View::Note | View::Canvas)
+                        {
+                            "Demo note".to_string()
+                        } else {
+                            title
+                        },
+                    )
+                    .into_any_element(),
+            })
             .child(
                 div()
                     .flex()
@@ -1808,7 +1778,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.live_check(cx);
         self.live_editor_check(cx);
         let theme = cx.theme().clone();
@@ -1901,7 +1871,7 @@ impl Render for Workspace {
             }))
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(self.render_sidebar(cx))
+            .child(self.render_sidebar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -2965,6 +2935,125 @@ mod ui_tests {
         with_ws(cx, &f, |ws, _, _| {
             assert!(ws.note.scenes.is_empty());
             assert_eq!(ws.mode, Mode::Preview, "no trip through Edit");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_tree_follows_the_open_note_and_remembers_its_folders(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "treeux",
+            &[
+                ("top.md", "x\n"),
+                ("Area/one.md", "x\n"),
+                ("Area/Sub/two.md", "x\n"),
+                ("Other/three.md", "x\n"),
+            ],
+        );
+        let cfg = f.dir.with_extension("cfg.json");
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.config_path = Some(cfg.clone());
+            ws.open_path("Area/Sub/two.md", window, cx);
+            assert_eq!(ws.tree_cursor.as_deref(), Some("Area/Sub/two.md"));
+            // Folders left open are saved for the next launch.
+            let saved = glyphdex_core::config::Config::load_from(&cfg).unwrap();
+            assert_eq!(saved.tree_expanded, ["Area", "Area/Sub"]);
+            // Open another folder by hand, then fold all but the open note's path.
+            ws.toggle_folder("Other", cx);
+            assert!(ws.expanded.contains("Other"));
+            ws.collapse_all(cx);
+            let mut open: Vec<_> = ws.expanded.iter().cloned().collect();
+            open.sort();
+            assert_eq!(
+                open,
+                ["Area", "Area/Sub"],
+                "the path to the open note stays"
+            );
+            // A crumb opens its folder in the tree, even from a collapsed state.
+            ws.expanded.clear();
+            ws.reveal_folder("Area/Sub", cx);
+            assert!(ws.expanded.contains("Area") && ws.expanded.contains("Area/Sub"));
+            assert_eq!(ws.tree_cursor.as_deref(), Some("Area/Sub"));
+            // Next launch: the saved folders come back, vanished ones do not.
+            let mut c = glyphdex_core::config::Config::load_from(&cfg).unwrap();
+            c.tree_expanded = vec!["Area".into(), "Gone".into()];
+            ws.config = c;
+            ws.expanded.clear();
+            ws.restore_tree();
+            assert_eq!(ws.expanded.iter().cloned().collect::<Vec<_>>(), ["Area"]);
+        });
+        let _ = fs::remove_file(cfg);
+    }
+
+    #[gpui_kit::test]
+    fn arrow_keys_walk_the_tree(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "treekeys",
+            &[
+                ("Area/one.md", "x\n"),
+                ("Area/two.md", "x\n"),
+                ("top.md", "x\n"),
+            ],
+        );
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            window.focus(&ws.tree_focus, cx);
+        });
+        let cursor = |cx: &mut TestAppContext| with_ws(cx, &f, |ws, _, _| ws.tree_cursor.clone());
+        cx.simulate_keystrokes(f.window, "down");
+        assert_eq!(
+            cursor(cx).as_deref(),
+            Some("top.md"),
+            "from the first row (Area) down"
+        );
+        cx.simulate_keystrokes(f.window, "up right");
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(ws.expanded.contains("Area"), "right opens a folder");
+        });
+        cx.simulate_keystrokes(f.window, "right");
+        assert_eq!(
+            cursor(cx).as_deref(),
+            Some("Area/one.md"),
+            "right again goes inside"
+        );
+        cx.simulate_keystrokes(f.window, "left");
+        assert_eq!(
+            cursor(cx).as_deref(),
+            Some("Area"),
+            "left climbs to the parent"
+        );
+        cx.simulate_keystrokes(f.window, "left");
+        with_ws(cx, &f, |ws, _, _| assert!(!ws.expanded.contains("Area")));
+        cx.simulate_keystrokes(f.window, "end enter");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(
+                ws.session.rel.as_deref(),
+                Some("top.md"),
+                "enter opens a note"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_header_shows_the_path_of_the_open_note(cx: &mut TestAppContext) {
+        let f = setup(cx, "crumbs", &[("Area/Sub/two.md", "x\n")]);
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("Area/Sub/two.md", window, cx)
+        });
+        with_ws(cx, &f, |ws, _, cx| {
+            assert!(
+                ws.render_breadcrumb(cx).is_some(),
+                "a note in a folder has a path"
+            );
+            ws.expanded.clear();
+            ws.reveal_folder("Area", cx);
+            assert!(
+                ws.expanded.contains("Area"),
+                "a crumb opens its folder in the tree"
+            );
         });
     }
 

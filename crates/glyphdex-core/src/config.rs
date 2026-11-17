@@ -76,6 +76,8 @@ pub struct Config {
     pub edit_mode: EditMode,
     /// Smart completion popups in the editors (on by default).
     pub autocomplete: bool,
+    /// Folders open in the sidebar tree, so it looks the same on relaunch.
+    pub tree_expanded: Vec<String>,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
 }
@@ -93,6 +95,7 @@ impl Default for Config {
             appearance: Appearance::default(),
             edit_mode: EditMode::default(),
             autocomplete: true,
+            tree_expanded: Vec::new(),
             other: Map::new(),
         }
     }
@@ -130,11 +133,22 @@ impl Config {
             .remove("autocomplete")
             .and_then(|a| a.as_bool())
             .unwrap_or(true);
+        let tree_expanded = other
+            .remove("tree_expanded")
+            .and_then(|a| {
+                a.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
         Ok(Config {
             dex,
             appearance,
             edit_mode,
             autocomplete,
+            tree_expanded,
             other,
         })
     }
@@ -158,6 +172,7 @@ impl Config {
             map.insert("dex".into(), json!(d.to_string_lossy()));
         }
         map.insert("appearance".into(), json!(self.appearance.as_str()));
+        map.insert("tree_expanded".into(), json!(self.tree_expanded));
         map.insert("edit_mode".into(), json!(self.edit_mode.as_str()));
         map.insert("autocomplete".into(), json!(self.autocomplete));
         if let Some(dir) = path.parent() {
@@ -214,6 +229,22 @@ mod tests {
         assert_eq!(again.appearance, Appearance::System);
         assert_eq!(again.dex, c.dex);
         assert!(std::fs::read_to_string(&p).unwrap().contains("\"future\""));
+    }
+
+    #[test]
+    fn the_open_folders_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"dex":"/x","future":true}"#).unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert!(c.tree_expanded.is_empty(), "absent key");
+        c.tree_expanded = vec!["A".into(), "A/B c".into()];
+        c.save_to(&p).unwrap();
+        let again = Config::load_from(&p).unwrap();
+        assert_eq!(again.tree_expanded, ["A", "A/B c"]);
+        assert!(std::fs::read_to_string(&p).unwrap().contains("future"));
+        std::fs::write(&p, r#"{"tree_expanded":"nope"}"#).unwrap();
+        assert!(Config::load_from(&p).unwrap().tree_expanded.is_empty());
     }
 
     #[test]

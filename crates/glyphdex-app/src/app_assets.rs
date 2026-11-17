@@ -32,7 +32,11 @@ gpui_kit::assets::icon_assets!(
         FolderOpen,
         Monitor,
         Sun,
-        Moon
+        Moon,
+        Folder,
+        ListCollapse,
+        LocateFixed,
+        ChevronDown
     ]
 );
 
@@ -92,6 +96,10 @@ mod tests {
             IconName::Monitor,
             IconName::Sun,
             IconName::Moon,
+            IconName::Folder,
+            IconName::ListCollapse,
+            IconName::LocateFixed,
+            IconName::ChevronDown,
         ];
         for icon in icons {
             let path = icon.path();

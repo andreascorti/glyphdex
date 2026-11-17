@@ -30,6 +30,7 @@ mod palette;
 mod session;
 mod task_edit;
 mod theme;
+mod tree_nav;
 mod workspace;
 
 // Pure note editing, shared with glyphdex-mcp.
