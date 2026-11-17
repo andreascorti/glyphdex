@@ -42,6 +42,9 @@ use crate::{
 mod file_ops;
 mod home_view;
 mod live_view;
+mod okf_review;
+mod okf_verify;
+mod okf_view;
 mod palette_view;
 mod settings_view;
 mod tree_view;
@@ -205,6 +208,8 @@ enum View {
     Canvas,
     /// Dex folder and appearance.
     Settings,
+    /// Notes that need a person's review (OKF).
+    Review,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,6 +287,8 @@ pub struct Workspace {
     watching: bool,
     /// The Cmd+K palette, while open.
     palette: Option<palette_view::Palette>,
+    /// OKF settings fields, the "Needs review" list and the trust badge.
+    okf: okf_view::OkfUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -525,6 +532,7 @@ impl Workspace {
             config_path: None,
             watching: watch,
             palette: None,
+            okf: okf_view::OkfUi::new(window, cx),
             _subscriptions: subscriptions,
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
@@ -535,6 +543,7 @@ impl Workspace {
             ws.restore_tree();
         }
         ws.sync_completion_index();
+        ws.okf_sync_inputs(window, cx);
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
         window.focus(&ws.focus, cx);
         ws.refresh_home();
@@ -597,6 +606,7 @@ impl Workspace {
             (Some(ix), Some(rel)) => ix.backlinks(rel).unwrap_or_default(),
             _ => Vec::new(),
         };
+        self.refresh_okf_badge();
     }
 
     fn refresh_home(&mut self) {
@@ -1524,6 +1534,7 @@ impl Workspace {
                     )
                     .child("Glyphdex"),
             )
+            .child(self.render_review_entry(cx))
             .child(
                 div()
                     .flex()
@@ -1605,6 +1616,7 @@ impl Workspace {
         let title = match self.view {
             View::Home => "Home".to_string(),
             View::Settings => "Settings".to_string(),
+            View::Review => "Needs review".to_string(),
             View::Note | View::Canvas => String::new(),
         };
         let status = if matches!(self.view, View::Note | View::Canvas) {
@@ -1648,6 +1660,10 @@ impl Workspace {
                             .text_color(theme.muted_foreground)
                             .child(status),
                     )
+                    .when(self.view == View::Note, |d| {
+                        d.children(self.render_trust_badge(cx))
+                            .child(self.render_verify_button(cx))
+                    })
                     .when(self.view == View::Note, |d| {
                         let ws = cx.entity();
                         d.child(
@@ -1888,6 +1904,7 @@ impl Render for Workspace {
         let body = match (self.view, self.mode) {
             (View::Home, _) => self.render_home(cx).into_any_element(),
             (View::Settings, _) => self.render_settings(cx).into_any_element(),
+            (View::Review, _) => self.render_review(cx).into_any_element(),
             (View::Note, Mode::Preview) => div()
                 .flex_1()
                 .min_h_0()
@@ -1999,6 +2016,8 @@ mod ui_tests {
     // `super::*` brings GPUI's `test` macro; its expansion emits `#[test]`,
     // which must be Rust's built-in one.
     use std::prelude::v1::test;
+
+    mod okf_view_tests;
 
     fn tempdir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
