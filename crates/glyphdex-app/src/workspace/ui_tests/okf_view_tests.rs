@@ -96,6 +96,46 @@ fn settings_edit_the_human_id_and_the_type_rules(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn settings_edit_the_folders_agents_must_not_read(cx: &mut TestAppContext) {
+    let f = setup(cx, "okfblock", &[("n.md", "x\n")]);
+    with_ws(cx, &f, |ws, window, cx| ws.open_settings(window, cx));
+    draw(cx, &f);
+    with_ws(cx, &f, |ws, window, cx| {
+        assert!(
+            ws.config.agent_blocked_folders.is_empty(),
+            "none by default"
+        );
+        ws.add_blocked_folder(window, cx);
+        ws.add_blocked_folder(window, cx);
+        ws.add_blocked_folder(window, cx);
+        ws.commit_okf_settings(cx);
+        assert!(
+            ws.config.agent_blocked_folders.is_empty(),
+            "empty rows are not stored"
+        );
+        for (row, v) in ws
+            .okf
+            .blocked
+            .iter()
+            .zip(["Personal/", "Work/HR", "Personal"])
+        {
+            row.folder
+                .update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+        }
+        ws.commit_okf_settings(cx);
+        assert_eq!(ws.config.agent_blocked_folders, ["Personal", "Work/HR"]);
+    });
+    draw(cx, &f);
+    with_ws(cx, &f, |ws, _, cx| {
+        ws.remove_blocked_folder(0, cx);
+        // The duplicate third row now counts.
+        assert_eq!(ws.config.agent_blocked_folders, ["Work/HR", "Personal"]);
+        assert_eq!(ws.okf.blocked.len(), 2, "the other rows stay");
+    });
+    draw(cx, &f);
+}
+
+#[gpui_kit::test]
 fn the_palette_verifies_a_note_with_okf_frontmatter_in_place(cx: &mut TestAppContext) {
     let f = setup(cx, "okfver1", &[("n.md", OKF_NOTE)]);
     with_ws(cx, &f, |ws, window, cx| {

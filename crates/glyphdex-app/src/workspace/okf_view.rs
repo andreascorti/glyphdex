@@ -36,9 +36,16 @@ pub(super) struct Review {
     task: Option<Task<()>>,
 }
 
+/// One folder agents must not read, being edited.
+pub(super) struct BlockedRow {
+    pub(super) folder: Entity<InputState>,
+    _sub: Subscription,
+}
+
 pub(super) struct OkfUi {
     pub(super) human: Entity<InputState>,
     pub(super) rules: Vec<RuleRow>,
+    pub(super) blocked: Vec<BlockedRow>,
     pub review: Review,
     /// Trust badge of the open note (`None` for plain human notes).
     pub badge: Option<TrustTier>,
@@ -52,6 +59,7 @@ impl OkfUi {
         OkfUi {
             human,
             rules: Vec::new(),
+            blocked: Vec::new(),
             review: Review::default(),
             badge: None,
             _subs: subs,
@@ -96,6 +104,33 @@ impl Workspace {
         self.okf.rules.clear();
         for r in rules {
             self.okf_push_rule(&r.folder, &r.type_, window, cx);
+        }
+        let blocked = self.config.agent_blocked_folders.clone();
+        self.okf.blocked.clear();
+        for f in blocked {
+            self.push_blocked_folder(&f, window, cx);
+        }
+    }
+
+    fn push_blocked_folder(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder, e.g. Personal"));
+        input.update(cx, |s, cx| s.set_value(folder.to_string(), window, cx));
+        let sub = commit_on(&input, window, cx);
+        self.okf.blocked.push(BlockedRow {
+            folder: input,
+            _sub: sub,
+        });
+    }
+
+    pub fn add_blocked_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_blocked_folder("", window, cx);
+        cx.notify();
+    }
+
+    pub fn remove_blocked_folder(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.okf.blocked.len() {
+            self.okf.blocked.remove(i);
+            self.commit_okf_settings(cx);
         }
     }
 
@@ -145,12 +180,23 @@ impl Workspace {
             })
             .filter(|r| !r.folder.is_empty() && !r.type_.is_empty())
             .collect();
-        if id == self.config.okf_human_id && rules == self.config.okf_type_rules {
+        let mut blocked: Vec<String> = Vec::new();
+        for r in &self.okf.blocked {
+            let f = read(&r.folder).trim_matches('/').to_string();
+            if !f.is_empty() && !blocked.contains(&f) {
+                blocked.push(f);
+            }
+        }
+        if id == self.config.okf_human_id
+            && rules == self.config.okf_type_rules
+            && blocked == self.config.agent_blocked_folders
+        {
             return;
         }
         let mut config = self.config.clone();
         config.okf_human_id = id;
         config.okf_type_rules = rules;
+        config.agent_blocked_folders = blocked;
         if let Err(e) = self.save_config(&config) {
             self.notice = Some(format!("Knowledge settings not saved: {e}"));
         }
@@ -234,6 +280,62 @@ impl Workspace {
                         .outline()
                         .small()
                         .on_click(cx.listener(|this, _, window, cx| this.add_okf_rule(window, cx))),
+                ),
+            )
+    }
+
+    /// "Folders agents must not read": hidden from every glyphdex-mcp tool.
+    pub(super) fn render_blocked_folders(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut rows = div().flex().flex_col().gap_2();
+        for (i, r) in self.okf.blocked.iter().enumerate() {
+            rows =
+                rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&r.folder).small()))
+                        .child(
+                            Button::new(("blocked-folder-remove", i))
+                                .icon(Icon::new(IconName::Trash))
+                                .tooltip("Let agents read this folder again")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_blocked_folder(i, cx)
+                                })),
+                        ),
+                );
+        }
+        div()
+            .id("blocked-folders")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Folders agents must not read"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Notes in these folders are hidden from the MCP tools: agents cannot list, search, read or change them. Restart the MCP server after a change."),
+            )
+            .child(rows)
+            .child(
+                div().flex().child(
+                    Button::new("blocked-folder-add")
+                        .icon(Icon::new(IconName::Plus))
+                        .label("Add folder")
+                        .outline()
+                        .small()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.add_blocked_folder(window, cx)),
+                        ),
                 ),
             )
     }

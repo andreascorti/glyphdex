@@ -92,6 +92,8 @@ pub struct Config {
     pub okf_human_id: Option<String>,
     /// Folder to OKF `type` rules, in the order the user wrote them.
     pub okf_type_rules: Vec<OkfTypeRule>,
+    /// Folders (vault relative) the MCP server hides from agents.
+    pub agent_blocked_folders: Vec<String>,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
 }
@@ -112,6 +114,7 @@ impl Default for Config {
             tree_expanded: Vec::new(),
             okf_human_id: None,
             okf_type_rules: Vec::new(),
+            agent_blocked_folders: Vec::new(),
             other: Map::new(),
         }
     }
@@ -178,6 +181,18 @@ impl Config {
                 })
             })
             .unwrap_or_default();
+        let agent_blocked_folders = other
+            .remove("agent_blocked_folders")
+            .and_then(|a| {
+                a.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|f| f.trim().trim_matches('/').to_string())
+                        .filter(|f| !f.is_empty())
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
         Ok(Config {
             dex,
             appearance,
@@ -186,6 +201,7 @@ impl Config {
             tree_expanded,
             okf_human_id,
             okf_type_rules,
+            agent_blocked_folders,
             other,
         })
     }
@@ -223,6 +239,12 @@ impl Config {
                 .map(|r| json!({"folder": r.folder, "type": r.type_}))
                 .collect();
             map.insert("okf_type_rules".into(), Value::Array(rules));
+        }
+        if !self.agent_blocked_folders.is_empty() {
+            map.insert(
+                "agent_blocked_folders".into(),
+                json!(self.agent_blocked_folders),
+            );
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -436,6 +458,36 @@ mod tests {
             c.okf_type_rules().0,
             vec![("A".to_string(), "T".to_string())],
             "blank folders are ignored by the view"
+        );
+    }
+
+    #[test]
+    fn blocked_folders_default_empty_roundtrip_and_clean_up() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"dex":"/x"}"#).unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert!(c.agent_blocked_folders.is_empty());
+        c.save_to(&p).unwrap();
+        assert!(
+            !std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("agent_blocked"),
+            "an empty list is never stored"
+        );
+        c.agent_blocked_folders = vec!["Private".into(), "Work/HR".into()];
+        c.save_to(&p).unwrap();
+        let back = Config::load_from(&p).unwrap();
+        assert_eq!(back.agent_blocked_folders, c.agent_blocked_folders);
+        std::fs::write(&p, r#"{"agent_blocked_folders":["/A/", " ", 3, "B"]}"#).unwrap();
+        let c = Config::load_from(&p).unwrap();
+        assert_eq!(c.agent_blocked_folders, vec!["A", "B"]);
+        std::fs::write(&p, r#"{"agent_blocked_folders":"nope"}"#).unwrap();
+        assert!(
+            Config::load_from(&p)
+                .unwrap()
+                .agent_blocked_folders
+                .is_empty()
         );
     }
 

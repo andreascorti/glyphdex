@@ -2349,6 +2349,8 @@ dependencies = [
  "chrono",
  "glyphdex-core",
  "glyphdex-draw",
+ "glyphdex-graph",
+ "serde",
  "serde_json",
  "serde_yaml_ng",
  "tempfile",

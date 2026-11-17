@@ -11,9 +11,12 @@
 
 use std::path::Path;
 
+use crate::graph_tools::GraphCache;
+use crate::privacy::Privacy;
 use crate::provenance;
 use chrono::NaiveDate;
 use glyphdex_core::okf::{self, AssetRef, IndexEntry, Sidecar, TypeRules};
+use glyphdex_core::vault::NoteFile;
 use glyphdex_core::{Index, Note, Vault, edit_view, note_ops};
 use glyphdex_draw::layout::{self, Intent};
 use serde_json::{Value, json};
@@ -40,21 +43,23 @@ pub fn load_type_rules(path: &Path) -> Result<TypeRules, String> {
 }
 
 pub struct Tools {
-    vault: Vault,
+    pub(crate) vault: Vault,
     index: Option<Index>,
-    read_only: bool,
+    pub(crate) read_only: bool,
     type_rules: TypeRules,
+    pub(crate) privacy: Privacy,
+    pub(crate) cache: GraphCache,
 }
 
 type Out = Result<String, String>;
 
-fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(crate) fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("`{key}` (string) is required"))
 }
 
-fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
@@ -172,7 +177,22 @@ impl Tools {
             index: None,
             read_only,
             type_rules: TypeRules::default(),
+            privacy: Privacy::default(),
+            cache: GraphCache::default(),
         }
+    }
+
+    /// Folders hidden from every tool (`agent_blocked_folders`, `--blocked-folder`).
+    pub fn with_privacy(mut self, privacy: Privacy) -> Self {
+        self.privacy = privacy;
+        self
+    }
+
+    /// The notes agents may see: the scan without blocked folders.
+    pub(crate) fn visible_files(&self) -> Result<Vec<NoteFile>, String> {
+        let mut files = self.vault.scan().map_err(|e| e.to_string())?;
+        files.retain(|f| !self.privacy.is_blocked(&f.rel));
+        Ok(files)
     }
 
     /// Folder to OKF type rules (`--type-rules`), used by the okf tools.
@@ -212,7 +232,7 @@ impl Tools {
         }
     }
 
-    fn writable(&self) -> Result<(), String> {
+    pub(crate) fn writable(&self) -> Result<(), String> {
         if self.read_only {
             Err("the glyphdex server runs read-only (--read-only)".into())
         } else {
@@ -221,7 +241,8 @@ impl Tools {
     }
 
     /// Absolute path of `rel`, refusing symlinks that lead out of the vault.
-    fn inside(&self, rel: &str) -> Result<std::path::PathBuf, String> {
+    pub(crate) fn inside(&self, rel: &str) -> Result<std::path::PathBuf, String> {
+        self.privacy.check(rel)?;
         let abs = self.vault.resolve(rel).map_err(|e| e.to_string())?;
         let root = self
             .vault
@@ -236,6 +257,15 @@ impl Tools {
         let real = probe.canonicalize().map_err(|e| e.to_string())?;
         if !real.starts_with(&root) {
             return Err(format!("`{rel}` leads outside the dex"));
+        }
+        // A symlink inside the vault, or a different letter case on a case
+        // insensitive disk, must not reach a blocked folder either.
+        if let Ok(inner) = real.strip_prefix(&root)
+            && self
+                .privacy
+                .is_blocked(&inner.to_string_lossy().replace('\\', "/"))
+        {
+            return Err(self.privacy.refusal(rel));
         }
         Ok(abs)
     }
@@ -264,8 +294,9 @@ impl Tools {
 
     pub fn list_notes(&self, args: &Value) -> Out {
         let folder = folder_path(opt_str(args, "folder").unwrap_or(""))?;
+        self.privacy.check(&folder)?;
         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
-        let mut files = self.vault.scan().map_err(|e| e.to_string())?;
+        let mut files = self.visible_files()?;
         files.retain(|f| folder.is_empty() || f.rel.starts_with(&format!("{folder}/")));
         files.sort_by_key(|f| std::cmp::Reverse(f.mtime_ns));
         let total = files.len();
@@ -322,9 +353,13 @@ impl Tools {
         let ix = self.index.as_mut().expect("just set");
         ix.sync(&self.vault)
             .map_err(|e| format!("indexing failed: {e}"))?;
-        let hits = ix
-            .search(query, limit)
+        // Blocked notes are dropped after the search, so ask for more first.
+        let ask = if self.privacy.is_empty() { limit } else { 500 };
+        let mut hits = ix
+            .search(query, ask)
             .map_err(|e| format!("bad query `{query}` ({e}); try plain words"))?;
+        hits.retain(|h| !self.privacy.is_blocked(&h.path));
+        hits.truncate(limit);
         if hits.is_empty() {
             return Ok(format!("no notes match `{query}`"));
         }
@@ -347,7 +382,7 @@ impl Tools {
         } else {
             format!("{folder}/")
         };
-        let files = self.vault.scan().map_err(|e| e.to_string())?;
+        let files = self.visible_files()?;
         let mut notes: Vec<IndexEntry> = Vec::new();
         let mut dirs: Vec<String> = Vec::new();
         for f in files.iter().filter(|f| f.rel.starts_with(&prefix)) {
@@ -405,7 +440,7 @@ impl Tools {
         let rel = note_path(str_arg(args, "path")?)?;
         let text = self.read(&rel)?;
         let c = self.concept(&rel, &text);
-        let files = self.vault.scan().map_err(|e| e.to_string())?;
+        let files = self.visible_files()?;
         let resolver = okf::resolver_for(&files);
         let (body, assets) = okf::translate_body(&c.body, &rel, &resolver);
         let mut out = format!("{}{body}", c.frontmatter.to_block());
@@ -659,6 +694,13 @@ impl Tools {
             "append_section" => self.append_section(args),
             "add_task" => self.add_task(args),
             "insert_drawing" => self.insert_drawing(args),
+            "graph_overview" => self.graph_overview(args),
+            "graph_neighbors" => self.graph_neighbors(args),
+            "graph_unlinked_mentions" => self.graph_unlinked_mentions(args),
+            "graph_similar" => self.graph_similar(args),
+            "graph_propose" => self.graph_propose(args),
+            "graph_mapping_plan" => self.graph_mapping_plan(args),
+            "graph_mapping_mark" => self.graph_mapping_mark(args),
             other => Err(format!("unknown tool `{other}`")),
         }
     }
@@ -669,7 +711,7 @@ pub fn definitions() -> Value {
     let path = json!({"type": "string", "description": "Dex path of the note, e.g. `Projects/Plan` (`.md` optional)"});
     let agent = json!({"type": "string", "description": "Who is writing, as `<producer>/<version>`, e.g. `kiro-crew/claude`. No spaces; never `human:` or `process:`. Defaults to `agent/unknown`. Recorded as OKF provenance (`generated.by`)."});
     let heading = |what: &str| json!({"type": "string", "description": format!("Heading such as `## Data flow` (or just `Data flow`). {what}")});
-    json!([
+    let mut defs = json!([
         {
             "name": "list_notes",
             "description": "List notes in the Glyphdex dex, most recently changed first.",
@@ -759,7 +801,16 @@ pub fn definitions() -> Value {
             }, "required": ["path", "intent"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
         }
-    ])
+    ]);
+    if let Some(list) = defs.as_array_mut() {
+        list.extend(
+            crate::graph_tools::definitions()
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    defs
 }
 
 #[cfg(test)]
@@ -1328,7 +1379,7 @@ mod tests {
             .iter()
             .map(|d| d["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 16);
         for n in names {
             let mut t = tools(&[]).1;
             assert!(!t.call(n, &json!({})).unwrap_err().contains("unknown tool"));

@@ -15,10 +15,25 @@ An MCP server (stdio) that lets an AI assistant work in a Glyphdex dex (the fold
 | `append_section` | add markdown at the end, at the end of a section, or as a new section |
 | `add_task` | a Tasks-format task (`📅` due, `⏳` scheduled, priority), shown on Home and in the menu bar |
 | `insert_drawing` | an editable drawing from nodes and edges, laid out by `glyphdex_draw::layout` |
+| `graph_overview` | counts of notes, links, orphans, ghosts and components, the top 10 hubs, pending proposals |
+| `graph_neighbors` | notes within 1 to 3 hops of a note by wikilinks, with link direction |
+| `graph_unlinked_mentions` | places where a note names another note's title without linking it (range and evidence) |
+| `graph_similar` | the notes most similar by text (up to 20), and whether they are already linked |
+| `graph_propose` | records one connection proposal for the user to review; the evidence must be copied verbatim from the source note; changes no note |
+| `graph_mapping_plan` | dry run of a mapping run: jobs by folder for the notes changed since last mapped, with a token estimate |
+| `graph_mapping_mark` | records notes as mapped (a write: refused with `--read-only`) |
 
 Tools only add: nothing deletes, renames or rewrites existing text. Paths are
 vault-relative, `.md` only, never hidden folders, never through a symlink that
-leads outside the vault. `--read-only` disables every write tool.
+leads outside the vault. `--read-only` disables every write tool (including `graph_propose` and `graph_mapping_mark`).
+
+## Privacy: folders agents must not read
+
+Folders listed in Glyphdex Settings (Knowledge, "Folders agents must not read", stored as `agent_blocked_folders`) and any `--blocked-folder <path>` (repeatable) are hidden from every tool. A path is blocked when it is a listed folder or inside one (whole path segments, case sensitive). Blocked notes never appear in `list_notes`, `search_notes`, `okf_index`, `okf_read` or the graph tools, reading or writing them is refused (also through a symlink), and the graph, similarity and mapping plan are built without them. Restart the server after changing the setting.
+
+## Graph tools
+
+The graph tools work on wikilinks and embeds (folders and tags are not edges). Results are compact tab separated tables, at most 100 rows. The graph, similarity index and mention finder are cached in the server and rebuilt when a visible note is added, removed or changed. `graph_propose` takes `kind` (`link`, `related`, `tag`, `entity`), `source`, `target`, `evidence`, `confidence` (0 to 1), `model`, optional `agent` and `reason`, and validates like the Glyphdex review queue: refusals come back as text with a hint. No tool edits a note's links. The mapping workflow is in `docs/18-graph-mapping.md` and `scripts/graph-mapping/`.
 
 ## Provenance (OKF)
 
