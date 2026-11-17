@@ -2336,6 +2336,7 @@ dependencies = [
  "glyphdex-core",
  "glyphdex-draw",
  "serde_json",
+ "serde_yaml_ng",
  "tempfile",
 ]
 
