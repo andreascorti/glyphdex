@@ -239,6 +239,9 @@ pub struct Workspace {
     tasks: Vec<TaskRow>,
     /// The Home task filter.
     home_filter: Bucket,
+    /// Home's "add a task" field and the due date it will use.
+    home_task_input: Entity<InputState>,
+    new_task_due: home_view::Due,
     activity: std::collections::BTreeMap<NaiveDate, u32>,
     notice: Option<String>,
     save_task: Option<Task<()>>,
@@ -339,6 +342,9 @@ impl Workspace {
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
+        let home_task_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Add a task to the Inbox, then press Enter")
+        });
         let folder_input = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
 
@@ -384,6 +390,15 @@ impl Workspace {
                     if matches!(event, InputEvent::Change) {
                         let q = state.read(cx).value().to_string();
                         this.run_search(q, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &home_task_input,
+                window,
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.add_inbox_task(window, cx);
                     }
                 },
             ),
@@ -459,6 +474,8 @@ impl Workspace {
             backlinks: Vec::new(),
             tasks: Vec::new(),
             home_filter: Bucket::Today,
+            home_task_input,
+            new_task_due: home_view::Due::default_for(Bucket::Today),
             activity: Default::default(),
             notice: None,
             save_task: None,
@@ -560,6 +577,10 @@ impl Workspace {
         if let Some(ix) = &self.index {
             self.tasks = ix.tasks().unwrap_or_default();
         }
+        // Generic tasks from the hidden Inbox file sit beside the ones in notes.
+        if let Some(v) = &self.vault {
+            self.tasks.extend(glyphdex_core::inbox::task_rows(v));
+        }
         self.sync_completion_index();
     }
 
@@ -579,6 +600,7 @@ impl Workspace {
 
     fn set_home_filter(&mut self, b: Bucket, cx: &mut Context<Self>) {
         self.home_filter = b;
+        self.new_task_due = home_view::Due::default_for(b);
         cx.notify();
     }
 
@@ -614,7 +636,10 @@ impl Workspace {
     /// Open the note at vault path `rel` (from a `glyphdex://` link); a
     /// notice when it is not in the vault (any more).
     pub fn open_note(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.files.iter().any(|f| f.rel == rel) {
+        if rel == glyphdex_core::inbox::INBOX_REL {
+            // The Inbox is not a note: its tasks are on Home.
+            self.go_home(window, cx);
+        } else if self.files.iter().any(|f| f.rel == rel) {
             self.open_path(rel, window, cx);
         } else {
             self.go_home(window, cx);
@@ -3054,6 +3079,115 @@ mod ui_tests {
                 ws.expanded.contains("Area"),
                 "a crumb opens its folder in the tree"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn generic_tasks_added_on_home_live_in_a_hidden_inbox_beside_note_tasks(
+        cx: &mut TestAppContext,
+    ) {
+        let today = Local::now().date_naive();
+        let f = setup(
+            cx,
+            "inbox",
+            &[(
+                "n.md",
+                &format!("# N\n\n- [ ] in a note \u{1f4c5} {today}\n"),
+            )],
+        );
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.go_home(window, cx);
+            let c = crate::agenda::counts(&ws.tasks, today, FIRST_DAY);
+            assert_eq!(c[1], 1, "the task written in a note is still reported");
+            // Focus the field and type through the real input path.
+            let h = ws.home_task_input.read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+        });
+        cx.simulate_input(f.window, "Call  Marine");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+
+        let hidden = f.dir.join(".glyphdex/inbox.md");
+        let saved = fs::read_to_string(&hidden).expect("the inbox file");
+        assert!(
+            saved.ends_with(&format!("- [ ] Call Marine \u{1f4c5} {today}\n")),
+            "{saved}"
+        );
+        // It is not a note: not in the list, the tree or the scan.
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md"))
+                .unwrap()
+                .matches("Call")
+                .count(),
+            0
+        );
+        with_ws(cx, &f, |ws, _, cx| {
+            assert_eq!(ws.files.len(), 1);
+            assert!(
+                ws.tree_rows()
+                    .iter()
+                    .all(|(_, n)| !n.rel.starts_with(".glyphdex"))
+            );
+            let c = crate::agenda::counts(&ws.tasks, today, FIRST_DAY);
+            assert_eq!(c[1], 2, "today now holds both");
+            assert_eq!(
+                ws.home_task_input.read(cx).value().as_ref(),
+                "",
+                "field cleared"
+            );
+            assert!(ws.notice.is_none());
+            // The default date follows the list being viewed.
+            ws.set_home_filter(Bucket::NoDate, cx);
+            assert_eq!(ws.new_task_due, home_view::Due::None);
+            ws.set_home_filter(Bucket::Today, cx);
+            assert_eq!(ws.new_task_due, home_view::Due::Today);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn inbox_tasks_can_be_ticked_and_deleted_from_home(cx: &mut TestAppContext) {
+        let today = Local::now().date_naive();
+        let f = setup(cx, "inbox2", &[("n.md", "# N\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.new_task_due = home_view::Due::Tomorrow;
+            for t in ["first", "second"] {
+                ws.home_task_input
+                    .update(cx, |s, cx| s.set_value(t, window, cx));
+                ws.add_inbox_task(window, cx);
+            }
+            assert_eq!(ws.tasks.len(), 2);
+            let rel = glyphdex_core::inbox::INBOX_REL;
+            assert!(ws.tasks.iter().all(|t| t.path == rel));
+            // Ticking uses the same path as any note: `[x]` and a done date.
+            let line = ws.tasks[0].line;
+            ws.toggle_task_in_file(rel, line, true, window, cx);
+            assert!(
+                ws.tasks
+                    .iter()
+                    .find(|t| t.line == line)
+                    .is_some_and(|t| !t.open)
+            );
+            let text = fs::read_to_string(ws.vault_root().unwrap().join(rel)).unwrap();
+            assert!(text.contains("- [x] first"), "{text}");
+            assert!(text.contains(&format!("\u{2705} {today}")), "{text}");
+            // Deleting removes only that line.
+            ws.delete_inbox_task(line, cx);
+            let text = fs::read_to_string(ws.vault_root().unwrap().join(rel)).unwrap();
+            assert!(!text.contains("first") && text.contains("second"), "{text}");
+            assert_eq!(ws.tasks.len(), 1);
+            // A stale line number never deletes something else.
+            ws.delete_inbox_task(99, cx);
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Could not delete")
+            );
+            assert_eq!(ws.tasks.len(), 1);
+            // The Inbox is not a note: opening its path just shows Home.
+            ws.open_note(rel, window, cx);
+            assert_eq!(ws.view, View::Home);
         });
     }
 

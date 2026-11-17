@@ -3,6 +3,7 @@
 pub mod canvas_payload;
 pub mod config;
 pub mod edit_view;
+pub mod inbox;
 pub mod index;
 pub mod links;
 pub mod note;

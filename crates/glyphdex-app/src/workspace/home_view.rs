@@ -6,8 +6,15 @@
 //! the task list for the selected bucket grouped by note with real
 //! checkboxes, the activity heatmap, and recently edited notes.
 
-use chrono::Local;
-use gpui_kit::component::{ActiveTheme as _, checkbox::Checkbox};
+use chrono::{Days, Local, NaiveDate};
+use glyphdex_core::inbox::{self, INBOX_REL, INBOX_TITLE};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    input::Input,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -35,7 +42,145 @@ fn relative_age(mtime_ns: i64, now: chrono::DateTime<Local>) -> String {
     }
 }
 
+/// The due date a task added from Home gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Due {
+    Today,
+    Tomorrow,
+    InAWeek,
+    None,
+}
+
+impl Due {
+    pub const ALL: [Due; 4] = [Due::Today, Due::Tomorrow, Due::InAWeek, Due::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Due::Today => "Today",
+            Due::Tomorrow => "Tomorrow",
+            Due::InAWeek => "In a week",
+            Due::None => "No date",
+        }
+    }
+
+    pub fn date(self, today: NaiveDate) -> Option<NaiveDate> {
+        match self {
+            Due::Today => Some(today),
+            Due::Tomorrow => today.checked_add_days(Days::new(1)),
+            Due::InAWeek => today.checked_add_days(Days::new(7)),
+            Due::None => None,
+        }
+    }
+
+    /// The date that makes a new task show up in the list you are looking at.
+    pub fn default_for(b: Bucket) -> Due {
+        match b {
+            Bucket::Overdue | Bucket::Today => Due::Today,
+            Bucket::ThisWeek => Due::Tomorrow,
+            Bucket::Later => Due::InAWeek,
+            Bucket::NoDate | Bucket::Done => Due::None,
+        }
+    }
+}
+
 impl Workspace {
+    /// Add the typed text as a task in the Inbox (hidden file), due as chosen.
+    pub fn add_inbox_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            self.notice = Some("Choose your dex in Settings to add tasks".into());
+            cx.notify();
+            return;
+        };
+        let text = self.home_task_input.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let due = self.new_task_due.date(Local::now().date_naive());
+        match inbox::add_task(&vault, &text, due, None) {
+            Ok(_) => {
+                self.home_task_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.notice = None;
+                self.refresh_home();
+            }
+            Err(e) => self.notice = Some(format!("Could not add the task: {e}")),
+        }
+        cx.notify();
+    }
+
+    /// Delete the Inbox task on 1-based `line`.
+    pub fn delete_inbox_task(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        if let Err(e) = inbox::remove_task(&vault, line) {
+            self.notice = Some(format!("Could not delete the task: {e}"));
+        }
+        self.refresh_home();
+        cx.notify();
+    }
+
+    /// The "add a task" row: a field and the due date it will use.
+    fn render_add_task(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut chips = div().flex().flex_wrap().items_center().gap_1();
+        chips = chips.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .mr_1()
+                .child("Due"),
+        );
+        for (i, d) in Due::ALL.into_iter().enumerate() {
+            let on = self.new_task_due == d;
+            chips = chips.child(
+                div()
+                    .id(("due-chip", i))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .text_xs()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if on { theme.ring } else { theme.border })
+                    .bg(if on { theme.accent } else { theme.background })
+                    .text_color(if on {
+                        theme.accent_foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .hover(|c| c.bg(theme.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.new_task_due = d;
+                        cx.notify();
+                    }))
+                    .child(d.label()),
+            );
+        }
+        div()
+            .mb_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.home_task_input)))
+                    .child(
+                        Button::new("add-inbox-task")
+                            .icon(Icon::new(IconName::Plus))
+                            .label("Add")
+                            .primary()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_inbox_task(window, cx)),
+                            ),
+                    ),
+            )
+            .child(chips)
+    }
+
     fn card(&self, cx: &App) -> Div {
         let theme = cx.theme();
         div()
@@ -124,6 +269,7 @@ impl Workspace {
                         .child(format!("{} · {}", b.label(), rows.len())),
                 ),
         );
+        list = list.child(self.render_add_task(cx));
         if rows.is_empty() {
             return list.child(
                 div()
@@ -144,6 +290,7 @@ impl Workspace {
         }
         for (g, (path, tasks)) in groups.into_iter().enumerate() {
             let open = path.to_string();
+            let is_inbox = path == INBOX_REL;
             list = list.child(
                 div()
                     .id(("task-note", g))
@@ -152,15 +299,23 @@ impl Workspace {
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|d| d.text_color(theme.link))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_path(&open, window, cx)),
-                    )
-                    .child(agenda::note_title(path).to_string()),
+                    // The Inbox is not a note: nothing to open.
+                    .when(!is_inbox, |d| {
+                        d.cursor_pointer()
+                            .hover(|d| d.text_color(theme.link))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_path(&open, window, cx)
+                            }))
+                    })
+                    .child(if is_inbox {
+                        INBOX_TITLE.to_string()
+                    } else {
+                        agenda::note_title(path).to_string()
+                    }),
             );
             for t in tasks {
                 let (path, line) = (t.path.clone(), t.line);
+                let inbox_line = (t.path == INBOX_REL).then_some(t.line);
                 let id = SharedString::from(format!("task-{}-{}", t.path, t.line));
                 let due = if b == Bucket::Done {
                     t.done
@@ -214,6 +369,18 @@ impl Workspace {
                                     .bg(tint(b.color(), 0.12))
                                     .text_color(rgb(b.color()))
                                     .child(label),
+                            )
+                        })
+                        .when_some(inbox_line, |d, line| {
+                            d.child(
+                                Button::new(SharedString::from(format!("del-inbox-{line}")))
+                                    .icon(Icon::new(IconName::Trash))
+                                    .tooltip("Delete this task")
+                                    .ghost()
+                                    .xsmall()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_inbox_task(line, cx)
+                                    })),
                             )
                         }),
                 );

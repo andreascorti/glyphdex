@@ -44,8 +44,12 @@ pub struct Card {
 }
 
 impl Card {
-    /// Note title (file name without `.md`).
+    /// Note title (file name without `.md`); "Inbox" for the hidden file of
+    /// generic tasks created on Home.
     pub fn note_title(&self) -> &str {
+        if self.note == glyphdex_core::inbox::INBOX_REL {
+            return glyphdex_core::inbox::INBOX_TITLE;
+        }
         let name = self.note.rsplit('/').next().unwrap_or(&self.note);
         name.strip_suffix(".md").unwrap_or(name)
     }
@@ -86,10 +90,17 @@ pub struct Agenda {
 pub fn agenda(root: &Path, today: NaiveDate) -> std::io::Result<Agenda> {
     let vault = Vault::open(root)?;
     let mut a = Agenda::default();
+    // The scan skips hidden files: add the Inbox of generic tasks by hand.
+    let mut sources: Vec<(String, String)> = Vec::new();
+    if let Ok(src) = vault.read(glyphdex_core::inbox::INBOX_REL) {
+        sources.push((glyphdex_core::inbox::INBOX_REL.to_string(), src));
+    }
     for f in vault.scan()? {
-        let Ok(src) = vault.read(&f.rel) else {
-            continue;
-        };
+        if let Ok(src) = vault.read(&f.rel) {
+            sources.push((f.rel, src));
+        }
+    }
+    for (rel, src) in sources {
         let tasks = Note::parse(&src).tasks;
         add_tasks(&mut a.counts, &tasks, today);
         for t in tasks.iter().filter(|t| t.state.is_open()) {
@@ -98,7 +109,7 @@ pub fn agenda(root: &Path, today: NaiveDate) -> std::io::Result<Agenda> {
             };
             let card = Card {
                 description: t.description.trim().to_string(),
-                note: f.rel.clone(),
+                note: rel.clone(),
                 date,
                 priority: glyphdex_core::Priority::rank(t.priority),
             };
@@ -185,6 +196,38 @@ mod tests {
         assert_eq!(a.today[0].subtitle(today), "Plan \u{b7} today");
         assert_eq!(a.today[0].priority_mark(), "\u{23eb} ");
         assert_eq!(a.today[0].note, "Work/Plan.md");
+    }
+
+    #[test]
+    fn inbox_tasks_count_and_show_as_inbox_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), "- [ ] in a note 📅 2026-11-16\n").unwrap();
+        std::fs::create_dir(dir.path().join(".glyphdex")).unwrap();
+        std::fs::write(
+            dir.path().join(".glyphdex/inbox.md"),
+            "# Inbox\n\n- [ ] generic today 📅 2026-11-16\n- [ ] generic late 📅 2026-11-10\n- [x] done 📅 2026-11-16\n",
+        )
+        .unwrap();
+        let a = agenda(dir.path(), d("2026-11-16")).unwrap();
+        assert_eq!(
+            a.counts,
+            Counts {
+                today: 2,
+                overdue: 1
+            }
+        );
+        let inbox: Vec<&Card> = a
+            .today
+            .iter()
+            .chain(&a.overdue)
+            .filter(|c| c.note_title() == "Inbox")
+            .collect();
+        assert_eq!(inbox.len(), 2);
+        assert!(
+            inbox
+                .iter()
+                .any(|c| c.subtitle(d("2026-11-16")) == "Inbox \u{b7} today")
+        );
     }
 
     #[test]

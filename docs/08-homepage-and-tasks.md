@@ -42,3 +42,7 @@ A task-query block and a contribution-graph block are read-only computed blocks,
 | T1 | Tasks are indexed vault-wide in SQLite (done, due, scheduled, priority, source file); queryable by date relative to now, priority, file |
 | T2 | Parse the Tasks-plugin date/priority markers (📅 ⏳ and priority) from any note |
 | T3 | MVP Home modules: the task-query buckets and the contribution graph; clock optional |
+
+## Inbox: generic tasks created on Home
+
+Tasks that belong to no note are added from Home (a field above the task list, with a due date chosen by chips: today, tomorrow, in a week, no date; the default follows the list being viewed). They are stored in one hidden file inside the dex, `.glyphdex/inbox.md`, as ordinary Tasks lines, so they are never listed as a note, are ignored by the tree, search and Obsidian, and travel with the dex. Home shows them in an "Inbox" group beside the tasks written in notes, ticking uses the same code as any note (done date included), and Inbox tasks can be deleted from Home. The menu bar counts them, and the MCP `add_task` tool without a `path` adds to the Inbox. Tasks written inside notes are unchanged and are still the primary way to track work.

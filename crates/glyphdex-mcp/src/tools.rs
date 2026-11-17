@@ -372,7 +372,13 @@ impl Tools {
 
     pub fn add_task(&self, args: &Value) -> Out {
         self.writable()?;
-        let rel = note_path(str_arg(args, "path")?)?;
+        // No `path`: a generic task for the Inbox shown on Home (hidden file).
+        let to_inbox = opt_str(args, "path").is_none();
+        let rel = if to_inbox {
+            glyphdex_core::inbox::INBOX_REL.to_string()
+        } else {
+            note_path(str_arg(args, "path")?)?
+        };
         let desc = str_arg(args, "text")?.trim();
         if desc.is_empty() || desc.contains('\n') {
             return Err("`text` must be one non-empty line".into());
@@ -406,8 +412,13 @@ impl Tools {
         if let Some(d) = due {
             line.push_str(&format!(" 📅 {d}"));
         }
-        let text = self.read(&rel)?;
+        let text = if to_inbox {
+            self.vault.read(&rel).unwrap_or_default()
+        } else {
+            self.read(&rel)?
+        };
         let out = match opt_str(args, "heading") {
+            _ if to_inbox => glyphdex_core::inbox::with_task(&text, &line),
             Some(h) => match section_end(&text, h) {
                 Some(at) => insert_block(&text, at, &line, true),
                 None => {
@@ -432,6 +443,9 @@ impl Tools {
             return Err("the task line would not parse as a task; nothing written".into());
         }
         self.write(&rel, &out)?;
+        if to_inbox {
+            return Ok(format!("added task to the Inbox (shown on Home): {line}"));
+        }
         Ok(format!("added task to {rel}: {line}"))
     }
 
@@ -528,15 +542,15 @@ pub fn definitions() -> Value {
         },
         {
             "name": "add_task",
-            "description": "Add a task (Obsidian Tasks format) to a note. Tasks with dates show on the Glyphdex Home and in the menu bar counts.",
+            "description": "Add a task (Obsidian Tasks format). With `path` it goes into that note; WITHOUT `path` it is a generic task for the Inbox, a hidden list that is not a note. Tasks with dates show on the Glyphdex Home and in the menu bar counts.",
             "inputSchema": {"type": "object", "properties": {
-                "path": path,
+                "path": {"type": "string", "description": "Note to add the task to. Omit for a generic Inbox task."},
                 "text": {"type": "string", "description": "One line, e.g. `Send the review to Marine`"},
                 "due": {"type": "string", "description": "YYYY-MM-DD"},
                 "scheduled": {"type": "string", "description": "YYYY-MM-DD"},
                 "priority": {"type": "string", "enum": ["highest", "high", "medium", "low", "lowest"]},
                 "heading": heading("Add it under that section (created if missing); default: end of the note.")
-            }, "required": ["path", "text"]},
+            }, "required": ["text"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
         },
         {
@@ -672,6 +686,37 @@ mod tests {
                 .is_err()
         );
         assert!(t.add_task(&json!({"path": "n", "text": "a\nb"})).is_err());
+    }
+
+    #[test]
+    fn a_task_without_a_path_goes_to_the_hidden_inbox() {
+        let (d, t) = tools(&[("n.md", "# N\n")]);
+        let r = t
+            .add_task(&json!({"text": "Renew the badge", "due": "2026-11-20", "priority": "high"}))
+            .unwrap();
+        assert!(r.contains("Inbox"), "{r}");
+        let inbox = read(&d, ".glyphdex/inbox.md");
+        assert!(
+            inbox.ends_with("- [ ] Renew the badge ⏫ 📅 2026-11-20\n"),
+            "{inbox}"
+        );
+        t.add_task(&json!({"text": "Second"})).unwrap();
+        assert_eq!(Note::parse(&read(&d, ".glyphdex/inbox.md")).tasks.len(), 2);
+        assert_eq!(read(&d, "n.md"), "# N\n", "no note touched");
+        // It is not a note: the tools never list it.
+        let l = t.list_notes(&json!({})).unwrap();
+        assert!(l.starts_with("1 notes") && !l.contains(".glyphdex"), "{l}");
+        // Still refused when the server is read-only, and a bad date is refused.
+        assert!(
+            t.add_task(&json!({"text": "x", "due": "tomorrow"}))
+                .is_err()
+        );
+        let mut ro = Tools::new(Vault::open(d.path()).unwrap(), true);
+        assert!(
+            ro.call("add_task", &json!({"text": "x"}))
+                .unwrap_err()
+                .contains("read-only")
+        );
     }
 
     #[test]
