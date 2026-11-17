@@ -1689,11 +1689,38 @@ mod tests {
         }
     }
 
+    /// FNV-1a over every file's path and bytes, hidden ones included.
+    fn digest(dir: &std::path::Path) -> u64 {
+        let mut files = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        let mut h: u64 = 0xcbf29ce484222325;
+        for f in files {
+            let bytes = std::fs::read(&f).unwrap();
+            for b in f.to_string_lossy().bytes().chain(bytes) {
+                h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+            }
+        }
+        h
+    }
+
     /// Prints the clusters, the 20 top missing notes and the meeting timeline
-    /// of the dex copy; asserts it is deterministic and read only.
+    /// of the dex copy; asserts it is deterministic and leaves the copy
+    /// byte identical.
     #[test]
     fn dex_copy_insights_are_deterministic() {
         let Some(root) = dex_copy() else { return };
+        let before = digest(&root);
         let v = Vault::open(&root).unwrap();
         let o = InsightsOptions::default();
         let t = std::time::Instant::now();
@@ -1758,5 +1785,6 @@ mod tests {
         eprintln!("stats: {:?}", a.stats);
         let all: usize = a.clusters.iter().map(|c| c.members.len()).sum();
         assert_eq!(all, a.stats.notes, "every note is in one cluster");
+        assert_eq!(digest(&root), before, "the dex copy is byte identical");
     }
 }
