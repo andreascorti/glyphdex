@@ -2104,6 +2104,7 @@ mod ui_tests {
     // which must be Rust's built-in one.
     use std::prelude::v1::test;
 
+    mod graph_view_tests;
     mod okf_view_tests;
 
     fn tempdir(name: &str) -> PathBuf {
