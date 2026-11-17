@@ -647,7 +647,7 @@ fn find(docs: &[Doc], opts: &MentionOptions) -> Vec<Mention> {
 
 /// Occurrences of one `title` in `text`, with their sentences, for accepting a
 /// proposal against the file as it is now. Not filtered by link state.
-pub(crate) fn occurrences_of(text: &str, target: &str, title: &str) -> Vec<Mention> {
+pub fn occurrences_of(text: &str, target: &str, title: &str) -> Vec<Mention> {
     let note = Note::parse(text);
     let set = TitleSet::new(vec![(target.to_string(), title.to_string())]);
     set.scan(text, &note)
