@@ -124,7 +124,7 @@ pub fn eol(text: &str) -> &'static str {
 
 fn prefix_of(text: &str, infos: &[LineInfo], li: usize) -> Option<Prefix> {
     let info = &infos[li];
-    (info.state == State::Normal)
+    matches!(info.state, State::Normal | State::Callout)
         .then(|| parse_prefix(&text[info.range.clone()]))
         .flatten()
 }
@@ -288,7 +288,7 @@ pub fn tab(
         if line.trim().is_empty() {
             continue;
         }
-        let q = if info.state == State::Normal {
+        let q = if matches!(info.state, State::Normal | State::Callout) {
             parse_prefix(line).map_or(0, |p| p.quote_end)
         } else {
             0

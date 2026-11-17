@@ -54,6 +54,59 @@ fn push_segment(out: &mut Vec<(Range<usize>, Style)>, r: Range<usize>, s: Style)
     }
 }
 
+/// What a rendered single-line block shows as text (for the caret and as a
+/// fallback while an image loads), `None` for ordinary lines.
+pub fn block_label(kind: &LineKind) -> Option<String> {
+    match kind {
+        LineKind::Canvas { id } => Some(format!("▣ Drawing: {id}")),
+        LineKind::Image(i) => Some(format!(
+            "▣ {}",
+            if i.alt.is_empty() { &i.src } else { &i.alt }
+        )),
+        LineKind::Embed(name) => Some(format!("embed: {name}")),
+        _ => None,
+    }
+}
+
+/// A line of code: shown as written, every char boundary a caret stop. For
+/// text painted outside the markdown pipeline (code blocks).
+pub fn identity(line: &str) -> DisplayLine {
+    let src = 0..line.len();
+    let stops: Vec<usize> = line
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([line.len()])
+        .collect();
+    DisplayLine {
+        text: line.to_string(),
+        segments: vec![(src.clone(), Style::default())],
+        pieces: vec![Piece {
+            src: src.clone(),
+            disp: src.clone(),
+            kind: PieceKind::Copy,
+        }],
+        stops,
+        src,
+    }
+}
+
+/// The display of a line that is drawn as a block by the editor itself (the
+/// first line of a rendered code block, table or callout): no text, the
+/// caret stops at the edges of the source line.
+pub fn placeholder(range: Range<usize>) -> DisplayLine {
+    DisplayLine {
+        text: String::new(),
+        segments: Vec::new(),
+        pieces: vec![Piece {
+            src: range.clone(),
+            disp: 0..0,
+            kind: PieceKind::Hidden,
+        }],
+        stops: vec![range.start, range.end],
+        src: range,
+    }
+}
+
 /// Build the display of the line `spec` of `text`.
 pub fn build(text: &str, spec: &LineSpec, active: bool) -> DisplayLine {
     let src = spec.range.clone();
@@ -71,14 +124,15 @@ pub fn build(text: &str, spec: &LineSpec, active: bool) -> DisplayLine {
                 .iter()
                 .map(|g| (g.range.clone(), Ev::Glyph(g.text.as_str()))),
         );
-        if let LineKind::Canvas { .. } = spec.kind {
+        if block_label(&spec.kind).is_some() {
             events.clear();
         }
     }
     events.sort_by_key(|(r, _)| r.start);
-    let canvas_label = match &spec.kind {
-        LineKind::Canvas { id } if !active => Some(format!("▣ Drawing: {id}")),
-        _ => None,
+    let canvas_label = if active {
+        None
+    } else {
+        block_label(&spec.kind)
     };
 
     let mut d = DisplayLine {
@@ -138,7 +192,14 @@ pub fn build(text: &str, spec: &LineSpec, active: bool) -> DisplayLine {
             disp: 0..d.text.len(),
             kind: PieceKind::Glyph,
         });
-        push_segment(&mut d.segments, 0..d.text.len(), Style::default());
+        push_segment(
+            &mut d.segments,
+            0..d.text.len(),
+            Style {
+                dim: true,
+                ..Style::default()
+            },
+        );
         d.stops = d.compute_stops(text);
         return d;
     }
@@ -560,6 +621,73 @@ mod tests {
                 check_line(&doc, sp, &format!("{doc:?} line {i}"));
             }
         }
+    }
+
+    #[test]
+    fn block_lines_keep_the_invariants_and_stable_unit_boundaries() {
+        use crate::markdown::{State, scan};
+        let mut rng = Rng(0xB10C_B10C_1234_5678);
+        for _ in 0..1500 {
+            let doc = random_doc(&mut rng);
+            let infos = scan(&doc);
+            let mut i = 0;
+            while i < infos.len() {
+                let u = infos[i].unit.clone();
+                // Units tile the text: every line of a unit names the same unit.
+                assert!(u.start == i && u.end > i, "{doc:?}: unit {u:?} at {i}");
+                for k in u.clone() {
+                    assert_eq!(infos[k].unit, u, "{doc:?}");
+                }
+                // A table is two rows or more; a callout starts with its header.
+                match infos[i].state {
+                    State::Table => assert!(u.len() >= 2, "{doc:?}"),
+                    State::Callout => assert!(
+                        crate::blocks::callout_header(&doc[infos[i].range.clone()]).is_some(),
+                        "{doc:?}"
+                    ),
+                    _ => {}
+                }
+                // Block parsers agree with the scanner on every unit.
+                match infos[i].state {
+                    State::FenceOpen => {
+                        assert!(
+                            crate::blocks::parse_fence(&doc, &infos, u.clone()).is_some(),
+                            "{doc:?}"
+                        )
+                    }
+                    State::Table => assert!(
+                        crate::blocks::parse_table(&doc, &infos, u.clone()).is_some(),
+                        "{doc:?}"
+                    ),
+                    State::Callout => assert!(
+                        crate::blocks::parse_callout(&doc, &infos, u.clone()).is_some(),
+                        "{doc:?}"
+                    ),
+                    _ => {}
+                }
+                i = u.end;
+            }
+        }
+    }
+
+    #[test]
+    fn placeholder_and_identity_displays_map_cleanly() {
+        let p = placeholder(10..30);
+        assert_eq!(p.text, "");
+        assert_eq!(p.stops(), [10, 30]);
+        assert_eq!(
+            p.disp_to_src(0),
+            30,
+            "the outermost stop at the end of the empty text"
+        );
+        assert_eq!(p.src_to_disp(20), 0);
+        let id = identity("aé b");
+        assert_eq!(id.text, "aé b");
+        for (d, _) in "aé b".char_indices() {
+            assert_eq!(id.src_to_disp(d), d);
+            assert_eq!(id.disp_to_src(d), d);
+        }
+        assert_eq!(id.stops().len(), 5);
     }
 
     /// Run on a COPY of a real vault:

@@ -18,6 +18,8 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
+use crate::blocks::{self, ImageRef};
+
 /// What a source range looks like. Several spans can cover one byte; the
 /// styles add up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -79,6 +81,10 @@ pub enum LineKind {
     Canvas {
         id: String,
     },
+    /// An image alone on its line (`![[a.png]]`, `![](a.png)`).
+    Image(ImageRef),
+    /// An embed that is not an image (`![[Note]]`): drawn as a muted line.
+    Embed(String),
     Frontmatter,
     Table,
 }
@@ -135,6 +141,8 @@ pub enum State {
     FenceBody,
     FenceClose,
     Table,
+    /// A line of an Obsidian callout (`> [!note]` and the quote lines after it).
+    Callout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,11 +226,21 @@ pub fn scan(text: &str) -> Vec<LineInfo> {
             while j < n && is_table_row(src(j)) {
                 j += 1;
             }
-            if j - i >= 2 && (i..j).any(|k| is_table_sep(src(k))) {
+            if j - i >= 2 && is_table_sep(src(i + 1)) {
                 for k in i..j {
                     states[k] = State::Table;
                     units[k] = i..j;
                 }
+            }
+            i = j;
+        } else if blocks::callout_header(src(i)).is_some() {
+            let mut j = i + 1;
+            while j < n && src(j).trim_start_matches(' ').starts_with('>') {
+                j += 1;
+            }
+            for k in i..j {
+                states[k] = State::Callout;
+                units[k] = i..j;
             }
             i = j;
         } else {
@@ -334,6 +352,13 @@ pub(crate) fn classify(line: &str, base: usize) -> Block {
             return plain(LineKind::Canvas { id }, line.len());
         }
     }
+    if width < 4 && rest.starts_with("![") {
+        match blocks::parse_embed_line(line) {
+            Some(Ok(img)) => return plain(LineKind::Image(img), line.len()),
+            Some(Err(name)) => return plain(LineKind::Embed(name), line.len()),
+            None => {}
+        }
+    }
     if width < 4 && is_rule(rest) {
         return plain(LineKind::Rule, line.len());
     }
@@ -401,13 +426,27 @@ pub(crate) fn classify(line: &str, base: usize) -> Block {
                 }],
             };
         }
+        // Disc, circle, square by nesting level (a tab is one level, four
+        // spaces are one level, two spaces too).
+        let (tabs, spaces) = (
+            line[..ws].matches('\t').count(),
+            line[..ws].matches(' ').count(),
+        );
+        let level = tabs
+            + match spaces {
+                0 => 0,
+                1..=4 => 1,
+                5..=8 => 2,
+                _ => 3,
+            };
+        let glyph = ["•", "◦", "▪"][level.min(2)];
         return Block {
             kind: LineKind::Bullet { depth },
             content: ws + 1 + sp_after.min(1),
             hidden: Vec::new(),
             glyphs: vec![Glyph {
                 range: base + ws..base + ws + 1,
-                text: "•".into(),
+                text: glyph.into(),
             }],
         };
     }
@@ -642,6 +681,16 @@ fn is_inline_kind(k: &LineKind) -> bool {
     )
 }
 
+/// Lines whose text is inline markdown (a callout's lines are quotes).
+fn inline_state(s: State) -> bool {
+    matches!(s, State::Normal | State::Callout)
+}
+
+/// What a line is, without analysing its inline syntax.
+pub fn line_kind(text: &str, info: &LineInfo) -> LineKind {
+    kind_of(text, info)
+}
+
 fn kind_of(text: &str, info: &LineInfo) -> LineKind {
     classify(&text[info.range.clone()], 0).kind
 }
@@ -650,14 +699,14 @@ fn kind_of(text: &str, info: &LineInfo) -> LineKind {
 pub fn paragraph(text: &str, infos: &[LineInfo], i: usize) -> Range<usize> {
     const REACH: usize = 31;
     let single = i..i + 1;
-    if infos[i].state != State::Normal || !is_inline_kind(&kind_of(text, &infos[i])) {
+    if !inline_state(infos[i].state) || !is_inline_kind(&kind_of(text, &infos[i])) {
         return single;
     }
     let continues = |k: usize| -> bool {
         use LineKind::*;
         k > 0
-            && infos[k].state == State::Normal
-            && infos[k - 1].state == State::Normal
+            && inline_state(infos[k].state)
+            && inline_state(infos[k - 1].state)
             && matches!(
                 (kind_of(text, &infos[k - 1]), kind_of(text, &infos[k])),
                 (
@@ -695,7 +744,7 @@ fn single(info: &LineInfo) -> LineSpec {
         }
         State::FenceBody => LineKind::Code,
         State::Table => LineKind::Table,
-        State::Normal => unreachable!("analysed as a run"),
+        State::Normal | State::Callout => unreachable!("analysed as a run"),
     };
     LineSpec {
         content: r.start,
@@ -711,11 +760,11 @@ fn single(info: &LineInfo) -> LineSpec {
 /// Analyse the lines `run` of `infos` (see [`paragraph`]); one spec per line.
 pub fn analyze_run(text: &str, infos: &[LineInfo], run: Range<usize>) -> Vec<LineSpec> {
     let lines = &infos[run];
-    if lines.iter().any(|l| l.state != State::Normal) {
+    if lines.iter().any(|l| !inline_state(l.state)) {
         return lines
             .iter()
             .map(|l| {
-                if l.state == State::Normal {
+                if inline_state(l.state) {
                     analyze_run(text, std::slice::from_ref(l), 0..1).remove(0)
                 } else {
                     single(l)
@@ -808,6 +857,35 @@ impl LineSpec {
         }
         self
     }
+}
+
+/// A line of inline text with no block syntax at all (a table cell, a
+/// callout title): `# x` and `- x` are text here, `**x**` is still bold.
+pub fn spec_inline(line: &str) -> LineSpec {
+    let mut inl = inline(line);
+    let mut spec = LineSpec {
+        range: 0..line.len(),
+        kind: LineKind::Paragraph,
+        content: 0,
+        links: Vec::new(),
+        spans: Vec::new(),
+        hidden: Vec::new(),
+        glyphs: Vec::new(),
+    };
+    for (r, st) in inl.spans.drain(..) {
+        spec.spans.push(Span {
+            range: r,
+            style: st,
+        });
+    }
+    spec.hidden = merge(std::mem::take(&mut inl.hidden));
+    spec.links = inl
+        .links
+        .into_iter()
+        .map(|(range, target)| LinkSpan { range, target })
+        .collect();
+    spec.links.sort_by_key(|l| l.range.start);
+    spec
 }
 
 /// One line analysed on its own (it is its own paragraph).
@@ -942,7 +1020,7 @@ mod tests {
     fn lists_tasks_quotes() {
         let s = one("  - item");
         assert_eq!(s.kind, LineKind::Bullet { depth: 1 });
-        assert_eq!(s.glyphs[0].text, "•");
+        assert_eq!(s.glyphs[0].text, "◦");
         assert_eq!(s.glyphs[0].range, 2..3);
         let t = one("- [x] done **b**");
         assert_eq!(
@@ -967,6 +1045,18 @@ mod tests {
         let q = one("> > nested");
         assert_eq!(q.kind, LineKind::Quote { depth: 2 });
         assert_eq!(shown("> > nested"), "nested");
+    }
+
+    #[test]
+    fn bullets_differ_by_depth() {
+        let g = |l: &str| one(l).glyphs[0].text.clone();
+        assert_eq!(g("- a"), "•");
+        assert_eq!(g("  - a"), "◦");
+        assert_eq!(g("    - a"), "◦");
+        assert_eq!(g("\t- a"), "◦");
+        assert_eq!(g("        - a"), "▪");
+        assert_eq!(g("\t\t- a"), "▪");
+        assert_eq!(g("\t\t\t- a"), "▪");
     }
 
     #[test]
