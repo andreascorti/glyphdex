@@ -60,6 +60,7 @@ gpui_kit::actions!(
         NewFolder,
         ExportMarkdown,
         ExportConfluence,
+        ExportOkf,
         OpenSettings,
         OpenDex,
         OpenPalette
@@ -1198,6 +1199,65 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Export the whole dex as an OKF bundle: pick a destination folder, then
+    /// [`Self::export_okf_to`].
+    pub fn export_okf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault.is_none() {
+            self.notice = Some("Open a dex to export it".into());
+            cx.notify();
+            return;
+        }
+        self.flush_save(cx);
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Export OKF bundle".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(dest) = paths.into_iter().next()
+            {
+                this.update(cx, |ws, cx| ws.export_okf_to(&dest, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Write the dex as an OKF bundle into a folder inside `dest`, on a
+    /// background thread, and show it in Finder.
+    pub fn export_okf_to(&mut self, dest: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return;
+        };
+        let dest = dest.to_path_buf();
+        // D: replace with the configured rules
+        let rules = glyphdex_core::okf::TypeRules::default();
+        self.notice = Some("Exporting OKF bundle\u{2026}".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let now = chrono::Local::now().fixed_offset();
+            let result = cx
+                .background_executor()
+                .spawn(async move { glyphdex_export::okf::export_okf(&root, &dest, &rules, now) })
+                .await;
+            this.update(cx, |ws, cx| {
+                ws.notice = Some(match result {
+                    Ok(report) => {
+                        // The headless test platform has no Finder to reveal in.
+                        #[cfg(not(test))]
+                        cx.reveal_path(&report.dir);
+                        export::okf_summary(&report)
+                    }
+                    Err(e) => e.to_string(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Ask, then remove drawing `id` from the open note.
     pub fn confirm_delete_drawing(
         &mut self,
@@ -1664,8 +1724,17 @@ impl Workspace {
                                                 ws.update(cx, |w, cx| w.export(format, window, cx))
                                             })
                                     };
+                                    let ws_okf = ws.clone();
                                     menu.item(item(Format::Markdown))
                                         .item(item(Format::Confluence))
+                                        .item(
+                                            PopupMenuItem::new("OKF bundle (whole dex)\u{2026}")
+                                                .on_click(move |_, window, cx| {
+                                                    ws_okf.update(cx, |w, cx| {
+                                                        w.export_okf(window, cx)
+                                                    })
+                                                }),
+                                        )
                                 }),
                         )
                         .child(
@@ -1967,6 +2036,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ExportConfluence, window, cx| {
                 this.export(Format::Confluence, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ExportOkf, window, cx| this.export_okf(window, cx)))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
                 let parent = this.new_note_folder();
                 this.new_folder(&parent, window, cx)
@@ -2879,6 +2949,55 @@ mod ui_tests {
             );
         });
         assert!(f.dir.join("New/a.md").exists());
+    }
+
+    #[gpui_kit::test]
+    fn exporting_an_okf_bundle_writes_outside_the_vault_only(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "export-okf",
+            &[("Plan.md", "# Plan\n\nhello [[Plan]]\n")],
+        );
+        let out = tempdir("export-okf-out");
+        with_ws(cx, &f, |ws, _window, cx| ws.export_okf_to(&out, cx));
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _window, _cx| {
+            let n = ws.notice.clone().unwrap_or_default();
+            assert!(n.starts_with("Exported OKF bundle"), "{n}");
+            assert!(n.contains("1 notes") && n.contains("0 violations"), "{n}");
+        });
+        let bundle = fs::read_dir(&out).unwrap().next().unwrap().unwrap().path();
+        assert!(bundle.to_string_lossy().ends_with(" (okf)"));
+        assert!(
+            fs::read_to_string(bundle.join("Plan.md"))
+                .unwrap()
+                .contains("[Plan](/Plan.md)")
+        );
+        assert!(bundle.join("index.md").exists() && bundle.join("log.md").exists());
+        with_ws(cx, &f, |ws, _window, cx| {
+            let inside = ws.vault.as_ref().unwrap().root().to_path_buf();
+            ws.export_okf_to(&inside, cx);
+        });
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _window, _cx| {
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("outside the dex")
+            );
+        });
+        let in_vault: Vec<_> = fs::read_dir(&f.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(
+            in_vault,
+            [std::ffi::OsString::from("Plan.md")],
+            "vault untouched"
+        );
+        let _ = fs::remove_dir_all(out);
     }
 
     #[gpui_kit::test]

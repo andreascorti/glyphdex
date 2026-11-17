@@ -2310,6 +2310,7 @@ dependencies = [
 name = "glyphdex-export"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "glyphdex-core",
  "glyphdex-draw",
  "jsonschema",

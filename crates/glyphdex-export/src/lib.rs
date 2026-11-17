@@ -10,6 +10,7 @@
 
 pub mod adf;
 pub mod diagram;
+pub mod okf;
 pub mod svgmd;
 
 use std::path::Path;

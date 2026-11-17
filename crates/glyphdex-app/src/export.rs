@@ -68,6 +68,23 @@ impl Done {
     }
 }
 
+/// One line for the status bar after an OKF bundle export.
+pub fn okf_summary(r: &glyphdex_export::okf::OkfReport) -> String {
+    let mut s = format!(
+        "Exported OKF bundle to {} ({} notes, {} assets, {} unresolved links, {} violations",
+        r.dir.display(),
+        r.notes,
+        r.assets,
+        r.unresolved_links,
+        r.violations.len()
+    );
+    if let Some(v) = r.violations.first() {
+        s.push_str(&format!(": {} {}", v.path, v.message));
+    }
+    s.push(')');
+    s
+}
+
 /// True when `dest` is `vault` or inside it (symlinks resolved).
 fn inside(dest: &Path, vault: &Path) -> bool {
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());

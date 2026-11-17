@@ -25,11 +25,12 @@ pub enum Command {
     ImportObsidian,
     ExportMarkdown,
     ExportConfluence,
+    ExportOkf,
     ToggleEdit,
 }
 
 impl Command {
-    pub const ALL: [Command; 10] = [
+    pub const ALL: [Command; 11] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -37,6 +38,7 @@ impl Command {
         Command::ToggleEdit,
         Command::ExportMarkdown,
         Command::ExportConfluence,
+        Command::ExportOkf,
         Command::Settings,
         Command::ChooseDex,
         Command::ImportObsidian,
@@ -53,6 +55,7 @@ impl Command {
             Command::ImportObsidian => "Create dex from an Obsidian vault\u{2026}",
             Command::ExportMarkdown => "Export note as Markdown + SVG\u{2026}",
             Command::ExportConfluence => "Export note for Confluence\u{2026}",
+            Command::ExportOkf => "Export OKF bundle",
             Command::ToggleEdit => "Toggle edit / preview",
         }
     }
@@ -67,7 +70,7 @@ impl Command {
             Command::ChooseDex => "\u{21e7}\u{2318}O",
             Command::ExportMarkdown => "\u{21e7}\u{2318}E",
             Command::ToggleEdit => "\u{2318}E",
-            Command::ImportObsidian | Command::ExportConfluence => "",
+            Command::ImportObsidian | Command::ExportConfluence | Command::ExportOkf => "",
         }
     }
 }
