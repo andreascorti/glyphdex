@@ -251,11 +251,11 @@ impl Workspace {
                         .top_0()
                         .bottom_0()
                         .left(px(PAD + INDENT * level as f32 + 7.0))
-                        .w(px(if lit { 2.0 } else { 1.0 }))
+                        .w(px(1.0))
                         .bg(if lit {
-                            ring.opacity(0.75)
+                            ring.opacity(0.5)
                         } else {
-                            theme.sidebar_border
+                            theme.sidebar_border.opacity(0.7)
                         }),
                 );
             }
