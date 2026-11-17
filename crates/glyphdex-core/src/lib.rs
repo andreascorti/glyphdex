@@ -8,6 +8,7 @@ pub mod index;
 pub mod links;
 pub mod note;
 pub mod note_ops;
+pub mod okf;
 pub mod open_url;
 pub mod task;
 pub mod vault;
