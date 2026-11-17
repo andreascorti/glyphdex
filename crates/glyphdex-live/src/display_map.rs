@@ -713,6 +713,7 @@ mod tests {
         walk(std::path::Path::new(&root), &mut files);
         assert!(!files.is_empty());
         let mut lines = 0;
+        let mut counts = [0usize; 6];
         for f in &files {
             let Ok(doc) = std::fs::read_to_string(f) else {
                 continue;
@@ -724,11 +725,59 @@ mod tests {
                 check_line(&doc, sp, &format!("{f:?} line {i}"));
             }
             lines += specs.len();
+            // Blocks: every unit parses, code highlights on char boundaries.
+            let mut i = 0;
+            while i < infos.len() {
+                let u = infos[i].unit.clone();
+                match infos[i].state {
+                    crate::markdown::State::FenceOpen => {
+                        let fence = crate::blocks::parse_fence(&doc, &infos, u.clone())
+                            .unwrap_or_else(|| panic!("{f:?} fence at line {i}"));
+                        let body = &doc[fence.body.clone()];
+                        for (r, _) in crate::highlight::tokens(&fence.lang, body) {
+                            assert!(body.is_char_boundary(r.start) && body.is_char_boundary(r.end));
+                        }
+                        counts[0] += 1;
+                    }
+                    crate::markdown::State::Table => {
+                        assert!(
+                            crate::blocks::parse_table(&doc, &infos, u.clone()).is_some(),
+                            "{f:?}"
+                        );
+                        counts[1] += 1;
+                    }
+                    crate::markdown::State::Callout => {
+                        assert!(
+                            crate::blocks::parse_callout(&doc, &infos, u.clone()).is_some(),
+                            "{f:?}"
+                        );
+                        counts[2] += 1;
+                    }
+                    crate::markdown::State::Normal => match specs[i].kind {
+                        crate::markdown::LineKind::Image(_) => counts[3] += 1,
+                        crate::markdown::LineKind::Canvas { .. } => counts[4] += 1,
+                        crate::markdown::LineKind::Embed(_) => counts[5] += 1,
+                        _ => {}
+                    },
+                    _ => {}
+                }
+                i = u.end;
+            }
+            // The text is never touched by analysing it.
             let mut b = crate::buffer::Buffer::new(&doc);
             assert_eq!(b.text(), doc);
             b.set_text("");
         }
-        eprintln!("{} notes, {lines} lines analysed", files.len());
+        eprintln!(
+            "{} notes, {lines} lines analysed; blocks: {} code, {} tables, {} callouts, {} images, {} drawings, {} other embeds",
+            files.len(),
+            counts[0],
+            counts[1],
+            counts[2],
+            counts[3],
+            counts[4],
+            counts[5]
+        );
     }
 
     #[test]
