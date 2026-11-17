@@ -31,10 +31,11 @@ pub enum Command {
     NeedsReview,
     ReviewSuggestions,
     FindSuggestions,
+    Insights,
 }
 
 impl Command {
-    pub const ALL: [Command; 15] = [
+    pub const ALL: [Command; 16] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -50,6 +51,7 @@ impl Command {
         Command::NeedsReview,
         Command::ReviewSuggestions,
         Command::FindSuggestions,
+        Command::Insights,
     ];
 
     pub fn label(self) -> &'static str {
@@ -69,6 +71,7 @@ impl Command {
             Command::NeedsReview => "Needs review",
             Command::ReviewSuggestions => "Review suggestions",
             Command::FindSuggestions => "Find suggestions",
+            Command::Insights => "Insights",
         }
     }
 
@@ -88,7 +91,8 @@ impl Command {
             | Command::MarkVerified
             | Command::NeedsReview
             | Command::ReviewSuggestions
-            | Command::FindSuggestions => "",
+            | Command::FindSuggestions
+            | Command::Insights => "",
         }
     }
 }

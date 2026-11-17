@@ -132,6 +132,7 @@ impl Workspace {
             Command::NeedsReview => self.open_review(window, cx),
             Command::ReviewSuggestions => self.open_suggestions(window, cx),
             Command::FindSuggestions => self.find_suggestions(window, cx),
+            Command::Insights => self.open_insights(window, cx),
             Command::ToggleEdit => {
                 if self.view == View::Note {
                     self.toggle_mode(window, cx);

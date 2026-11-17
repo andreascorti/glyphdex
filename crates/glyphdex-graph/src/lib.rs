@@ -8,6 +8,7 @@
 
 pub mod accept;
 pub mod build;
+pub mod insights;
 pub mod layout;
 pub mod lists;
 pub mod mentions;
