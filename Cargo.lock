@@ -2322,6 +2322,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "glyphdex-graph"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "glyphdex-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "glyphdex-live"
 version = "0.0.1"
 dependencies = [
