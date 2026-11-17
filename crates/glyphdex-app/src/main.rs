@@ -20,6 +20,7 @@ mod canvas_editor;
 mod canvas_perf;
 mod canvas_plugin;
 mod canvas_tool;
+mod completion;
 mod export;
 mod home;
 mod import;

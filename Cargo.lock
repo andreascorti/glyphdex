@@ -2276,6 +2276,7 @@ dependencies = [
  "glyphdex-live",
  "gpui-kit",
  "gpui-pre",
+ "lsp-types",
  "markdown",
  "nucleo-matcher",
  "serde_json",

@@ -19,6 +19,7 @@ mod block_layout;
 mod element;
 mod images;
 mod layout;
+mod popup;
 
 use std::{
     collections::HashMap,
@@ -30,6 +31,7 @@ use std::{
 use glyphdex_live::{
     blocks,
     buffer::{Buffer, Change, EditKind, Selection},
+    complete,
     lists::{self, TextEdit},
     markdown::{self, LineInfo, LineKind, LinkTarget, State},
     motions,
@@ -38,6 +40,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use layout::{Cached, Env, Look};
+use popup::Popup;
 
 gpui_kit::actions!(
     live_editor,
@@ -235,6 +238,16 @@ pub struct LiveEditor {
     folds: HashMap<u64, bool>,
     /// The line of the code block under the pointer (its copy button shows).
     hover_code: Option<usize>,
+    /// What the completion popup lists (ADR 0010) and the dex behind it.
+    shared: Option<Rc<crate::completion::Shared>>,
+    popup: Option<Popup>,
+    /// The start of a context closed with Esc: it stays closed until the
+    /// caret leaves that context.
+    dismissed: Option<usize>,
+    /// The edit being made may open the popup (typing, Backspace; not undo,
+    /// paste or an accepted completion).
+    open_ok: bool,
+    retry: Option<Task<()>>,
 }
 
 impl LiveEditor {
@@ -269,6 +282,11 @@ impl LiveEditor {
             env: Env::default(),
             folds: HashMap::new(),
             hover_code: None,
+            shared: None,
+            popup: None,
+            dismissed: None,
+            open_ok: false,
+            retry: None,
         }
     }
 
@@ -402,6 +420,7 @@ impl LiveEditor {
         self.goal_x = None;
         self.bump();
         window.notify_text_input_changed(&self.focus);
+        self.refresh_completion(cx);
         cx.emit(LiveEvent::Changed);
         cx.notify();
     }
@@ -420,6 +439,10 @@ impl LiveEditor {
         }
         self.bump();
         window.notify_text_selection_changed(&self.focus);
+        self.open_ok = false;
+        if self.popup.is_some() {
+            self.refresh_completion(cx);
+        }
         cx.notify();
     }
 
@@ -433,7 +456,9 @@ impl LiveEditor {
     ) {
         let now = self.now_ms();
         let change = self.buf.replace(range, text, kind, now);
+        self.open_ok = matches!(kind, EditKind::Typing | EditKind::Delete);
         self.after_change(&[change], window, cx);
+        self.open_ok = false;
     }
 
     /// Replace the selection with `text`.
@@ -639,6 +664,9 @@ impl LiveEditor {
     }
 
     fn vertical(&mut self, down: bool, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !select && self.popup_move(down, cx) {
+            return;
+        }
         let sel = self.buf.selection();
         let look = Look::from_theme(cx.theme());
         let to = self.vertical_from(sel.head, down, &look, window, cx);
@@ -1161,6 +1189,8 @@ impl EntityInputHandler for LiveEditor {
                 head: r.end,
             });
         }
+        // No popup while a composition is open.
+        self.refresh_completion(cx);
         cx.notify();
     }
 
@@ -1292,7 +1322,11 @@ impl Render for LiveEditor {
                     this.insert(&t, EditKind::Other, w, cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &Leave, _w, cx| cx.emit(LiveEvent::Leave)))
+            .on_action(cx.listener(|this, _: &Leave, _w, cx| {
+                if !this.popup_dismiss(cx) {
+                    cx.emit(LiveEvent::Leave)
+                }
+            }))
             .on_action(cx.listener(|_, _: &ShowCharacterPalette, w, _| w.show_character_palette()))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1310,6 +1344,7 @@ impl Render for LiveEditor {
 impl LiveEditor {
     fn undo_redo(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.close_completion(cx);
         let done = if undo {
             self.buf.undo()
         } else {
@@ -1320,14 +1355,162 @@ impl LiveEditor {
         }
     }
 
+    // ----- completion (ADR 0010) ---------------------------------------------------
+
+    /// Give the editor the dex behind the completion popup.
+    pub fn set_completion(&mut self, shared: Rc<crate::completion::Shared>) {
+        self.shared = Some(shared);
+        self.popup = None;
+    }
+
+    /// The completion popup is showing (tests).
+    #[cfg(test)]
+    pub fn popup_for_test(&self) -> Option<(Vec<String>, usize)> {
+        self.popup.as_ref().map(|p| {
+            (
+                p.items.iter().map(|c| c.label.clone()).collect(),
+                p.selected,
+            )
+        })
+    }
+
+    fn close_completion(&mut self, cx: &mut Context<Self>) {
+        if self.popup.take().is_some() {
+            self.retry = None;
+            cx.notify();
+        }
+    }
+
+    /// Recompute the popup for the caret: open it when an edit just made a
+    /// context (`open_ok`), keep it up to date while it is open, close it
+    /// when the context is gone.
+    fn refresh_completion(&mut self, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        let sel = self.buf.selection();
+        if !shared.enabled() || self.marked.is_some() || !sel.is_empty() {
+            return self.close_completion(cx);
+        }
+        let Some(ctx) = complete::context_at(self.buf.text(), sel.head) else {
+            self.dismissed = None;
+            return self.close_completion(cx);
+        };
+        if self.dismissed == Some(ctx.range.start) {
+            return self.close_completion(cx);
+        }
+        self.dismissed = None;
+        if self.popup.is_none() && !self.open_ok {
+            return;
+        }
+        let today = chrono::Local::now().date_naive();
+        let look = shared.lookup(&ctx, self.buf.text(), today);
+        if look.items.is_empty() && !look.loading {
+            return self.close_completion(cx);
+        }
+        let same = self
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.ctx.kind == ctx.kind && p.ctx.range.start == ctx.range.start);
+        let selected = match &self.popup {
+            Some(p) if same && p.ctx.query == ctx.query => p.selected,
+            _ => 0,
+        };
+        let loading = look.loading;
+        self.popup = (!look.items.is_empty() || loading).then(|| Popup {
+            ctx,
+            selected: selected.min(look.items.len().saturating_sub(1)),
+            items: look.items,
+            loading,
+        });
+        if loading {
+            // The headings of another note are being read: ask again.
+            self.retry = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(60))
+                    .await;
+                this.update(cx, |ed, cx| {
+                    if ed.popup.as_ref().is_some_and(|p| p.loading) {
+                        ed.refresh_completion(cx);
+                    }
+                })
+                .ok();
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Accept candidate `i` of the popup: the typed query (and a `]]` that is
+    /// already there) become the candidate, as ONE undo step.
+    pub fn accept_completion(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.popup.take() else {
+            return;
+        };
+        self.retry = None;
+        let Some(c) = p.items.get(i) else {
+            return;
+        };
+        let edit = complete::apply(self.buf.text(), &p.ctx, &c.insert);
+        self.marked = None;
+        self.replace(edit.range, &edit.replacement, EditKind::Other, window, cx);
+        self.set_selection(Selection::caret(edit.caret_after), false, window, cx);
+        self.dismissed = None;
+        cx.notify();
+    }
+
+    /// Up / Down in the popup. True when it took the key.
+    fn popup_move(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.popup.as_mut().filter(|p| !p.items.is_empty()) else {
+            return false;
+        };
+        let n = p.items.len();
+        p.selected = if down {
+            (p.selected + 1) % n
+        } else {
+            (p.selected + n - 1) % n
+        };
+        cx.notify();
+        true
+    }
+
+    /// Enter / Tab in the popup. True when it took the key.
+    fn popup_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(sel) = self
+            .popup
+            .as_ref()
+            .filter(|p| !p.items.is_empty())
+            .map(|p| p.selected)
+        else {
+            return false;
+        };
+        self.accept_completion(sel, window, cx);
+        true
+    }
+
+    /// Esc in the popup: close it and keep it closed for this context.
+    fn popup_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.popup.as_ref() else {
+            return false;
+        };
+        self.dismissed = Some(p.ctx.range.start);
+        self.close_completion(cx);
+        true
+    }
+
     /// Enter: continue the list, task or quote; end it on an empty item.
     fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup_accept(window, cx) {
+            return;
+        }
         let e = lists::enter(self.buf.text(), &self.infos, self.buf.selection().range());
         self.apply_edit(e, window, cx);
     }
 
     /// Tab / Shift+Tab: indent or outdent the item or the selected lines.
     fn tab(&mut self, outdent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !outdent && self.popup_accept(window, cx) {
+            return;
+        }
         let text = self.buf.text();
         // In a raw table, Tab goes from cell to cell.
         let sel = self.buf.selection();

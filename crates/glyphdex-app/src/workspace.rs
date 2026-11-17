@@ -227,6 +227,8 @@ pub struct Workspace {
     live_state: Entity<TextareaState>,
     /// The live preview editor (ADR 0009) and the note text it last held.
     live_editor: Entity<LiveEditor>,
+    /// What smart completion offers (ADR 0010), shared by the editors.
+    completion: std::rc::Rc<crate::completion::Shared>,
     live_synced: String,
     search: Entity<InputState>,
     results: Vec<SearchHit>,
@@ -317,6 +319,17 @@ impl Workspace {
         });
         let live_state = live_view::new_state(window, cx);
         let live_editor = cx.new(LiveEditor::new);
+        let completion = crate::completion::Shared::new();
+        live_editor.update(cx, |e, _| e.set_completion(completion.clone()));
+        editor.update(cx, |e, _| {
+            e.lsp_mut().completion_provider =
+                Some(std::rc::Rc::new(crate::completion::SourceProvider {
+                    shared: completion.clone(),
+                }));
+            e.lsp_mut().set_completion_highlighter(std::rc::Rc::new(
+                gpui_kit::component::input::highlight_characters,
+            ));
+        });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
         let folder_input = cx.new(|cx| InputState::new(window, cx));
@@ -431,6 +444,7 @@ impl Workspace {
             live: None,
             live_state,
             live_editor,
+            completion,
             live_synced: String::new(),
             search,
             results: Vec::new(),
@@ -462,7 +476,9 @@ impl Workspace {
         if !cfg!(test) {
             ws.config_path = glyphdex_core::config::default_path();
             ws.config = glyphdex_core::config::Config::load();
+            ws.completion.set_enabled(ws.config.autocomplete);
         }
+        ws.sync_completion_index();
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
         window.focus(&ws.focus, cx);
         ws.refresh_home();
@@ -517,6 +533,7 @@ impl Workspace {
         self.generation += 1;
         let rel = self.session.rel.clone().unwrap_or_else(|| "demo".into());
         self.note = load_note(&rel, &self.session.text, self.generation);
+        self.completion.set_current(self.session.rel.clone());
         self.backlinks = match (&self.index, &self.session.rel) {
             (Some(ix), Some(rel)) => ix.backlinks(rel).unwrap_or_default(),
             _ => Vec::new(),
@@ -528,6 +545,21 @@ impl Workspace {
         if let Some(ix) = &self.index {
             self.tasks = ix.tasks().unwrap_or_default();
         }
+        self.sync_completion_index();
+    }
+
+    /// The dex snapshot behind smart completion follows the notes and tags.
+    fn sync_completion_index(&mut self) {
+        let tags = self
+            .index
+            .as_ref()
+            .and_then(|ix| ix.all_tags().ok())
+            .unwrap_or_default();
+        let root = self.vault.as_ref().map(|v| v.root().to_path_buf());
+        self.completion
+            .index
+            .borrow_mut()
+            .set_dex(root, &self.files, tags);
     }
 
     fn set_home_filter(&mut self, b: Bucket, cx: &mut Context<Self>) {
@@ -1127,6 +1159,7 @@ impl Workspace {
 
     /// Files, tree, index and Home after the vault changed on disk.
     fn rescan_vault(&mut self, vault: &Vault) {
+        self.completion.index.borrow_mut().invalidate_attachments();
         self.files = sorted_files(vault);
         self.tree = vault.file_tree().ok();
         if let Some(ix) = self.index.as_mut()
@@ -1750,11 +1783,26 @@ impl Workspace {
             .child(col)
     }
 
-    fn render_editor(&self) -> impl IntoElement {
+    fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::input::Enter;
         div()
             .flex_1()
             .min_h_0()
             .p_4()
+            // The completion menu of the component leaves Enter marked as
+            // not handled, so the key would also insert a line break after
+            // accepting. Route Enter to the open menu here and stop it.
+            .capture_action(cx.listener(|this, a: &Enter, window, cx| {
+                if Enter::is_primary(a) && this.editor.read(cx).completion_menu_state().open {
+                    let a = a.clone();
+                    let taken = this
+                        .editor
+                        .update(cx, |e, cx| e.route_overlay_action(Box::new(a), window, cx));
+                    if taken {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .child(Editor::new(&self.editor).bordered(false).h(relative(1.0)))
     }
 }
@@ -1798,7 +1846,7 @@ impl Render for Workspace {
                 .flex()
                 .flex_col()
                 .child(self.render_title(cx))
-                .child(self.render_editor())
+                .child(self.render_editor(cx))
                 .into_any_element(),
             (View::Canvas, _) => match &self.canvas {
                 Some((_, editor, _)) => div()
@@ -4489,6 +4537,344 @@ mod ui_tests {
         assert_eq!(editor_text(cx, &f), note);
         after_autosave_delay(cx);
         assert_eq!(fs::read_to_string(f.dir.join("notes/n.md")).unwrap(), note);
+    }
+
+    // ----- smart completion (ADR 0010) ----------------------------------------
+
+    fn saved_a(f: &Fixture) -> String {
+        fs::read_to_string(f.dir.join("a.md")).unwrap()
+    }
+
+    fn popup(cx: &mut TestAppContext, f: &Fixture) -> Option<(Vec<String>, usize)> {
+        let ed = live_editor(cx, f);
+        cx.update(|cx| ed.read(cx).popup_for_test())
+    }
+
+    fn popup_first(cx: &mut TestAppContext, f: &Fixture) -> Option<String> {
+        popup(cx, f).and_then(|(items, _)| items.first().cloned())
+    }
+
+    const DEX: [(&str, &str); 4] = [
+        ("a.md", "start\n"),
+        (
+            "Project plan.md",
+            "# Goals\n## Risks and issues\ntext #roadmap #roadmap/q1\n",
+        ),
+        ("Weekly project review.md", "x #tagone\n"),
+        ("Unrelated.md", "y #tagone #tagtwo\n"),
+    ];
+
+    #[gpui_kit::test]
+    fn typing_wikilink_brackets_offers_notes_and_enter_inserts_the_closed_link(
+        cx: &mut TestAppContext,
+    ) {
+        let f = open_drawn(cx, "ac1", &DEX);
+        cx.simulate_input(f.window, "[[proj");
+        draw(cx, &f);
+        let (items, sel) = popup(cx, &f).expect("the popup opened");
+        assert_eq!(items, ["Project plan", "Weekly project review"]);
+        assert_eq!(sel, 0);
+        // Enter takes the first one: `[[Project plan]]`, the caret after the brackets.
+        cx.simulate_keystrokes(f.window, "enter");
+        let text = editor_text(cx, &f);
+        assert_eq!(text, "start\n[[Project plan]]");
+        assert_eq!(editor_caret(cx, &f), text.len(), "caret after ]]");
+        assert!(popup(cx, &f).is_none(), "the popup closed");
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), "start\n[[Project plan]]", "exact bytes");
+        // One undo gives back what was typed.
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "start\n[[proj");
+        assert!(popup(cx, &f).is_none(), "undo does not open the popup");
+    }
+
+    #[gpui_kit::test]
+    fn down_selects_and_a_closing_bracket_that_exists_is_not_doubled(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "ac2", &DEX);
+        cx.simulate_input(f.window, "[[proj]]");
+        cx.simulate_keystrokes(f.window, "left left");
+        draw(cx, &f);
+        assert!(popup(cx, &f).is_none(), "moving the caret does not open it");
+        cx.simulate_input(f.window, "e");
+        let (items, _) = popup(cx, &f).expect("typing inside brackets opens it");
+        assert_eq!(items[0], "Project plan");
+        cx.simulate_keystrokes(f.window, "down");
+        assert_eq!(popup(cx, &f).unwrap().1, 1);
+        cx.simulate_keystrokes(f.window, "enter");
+        assert_eq!(editor_text(cx, &f), "start\n[[Weekly project review]]");
+        assert_eq!(
+            editor_caret(cx, &f),
+            "start\n[[Weekly project review]]".len()
+        );
+        // Tab accepts too; up wraps.
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "[[proj");
+        cx.simulate_keystrokes(f.window, "up");
+        assert_eq!(
+            popup(cx, &f).unwrap().1,
+            1,
+            "up from the first wraps to the last"
+        );
+        cx.simulate_keystrokes(f.window, "tab");
+        assert!(editor_text(cx, &f).ends_with("[[Weekly project review]]"));
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_without_a_change_and_a_closing_bracket_ends_the_context(
+        cx: &mut TestAppContext,
+    ) {
+        let f = open_drawn(cx, "ac3", &DEX);
+        cx.simulate_input(f.window, "[[proj");
+        assert!(popup(cx, &f).is_some());
+        cx.simulate_keystrokes(f.window, "escape");
+        assert!(popup(cx, &f).is_none());
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.mode, Mode::Edit, "Esc closed the popup only")
+        });
+        assert_eq!(editor_text(cx, &f), "start\n[[proj");
+        // It stays closed while typing in the same link ...
+        cx.simulate_input(f.window, "e");
+        assert!(popup(cx, &f).is_none(), "dismissed for this link");
+        // ... and Esc without a popup leaves editing, as before.
+        cx.simulate_keystrokes(f.window, "escape");
+        with_ws(cx, &f, |ws, _, _| assert_eq!(ws.mode, Mode::Preview));
+        // A closing bracket ends it.
+        with_ws(cx, &f, |ws, window, cx| ws.toggle_mode(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "\n[[proj");
+        assert!(popup(cx, &f).is_some());
+        cx.simulate_input(f.window, "]");
+        assert!(popup(cx, &f).is_none());
+        // Backspace past the trigger closes it.
+        cx.simulate_input(f.window, "\n[[p");
+        assert!(popup(cx, &f).is_some());
+        cx.simulate_keystrokes(f.window, "backspace backspace backspace");
+        assert!(popup(cx, &f).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn headings_tags_embeds_callouts_languages_and_dates_each_have_a_popup(
+        cx: &mut TestAppContext,
+    ) {
+        let f = setup(cx, "ac4", &DEX);
+        fs::write(f.dir.join("shot.png"), BRAND_ICON_PNG).unwrap();
+        fs::create_dir_all(f.dir.join("assets")).unwrap();
+        fs::write(f.dir.join("assets/diagram.png"), BRAND_ICON_PNG).unwrap();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        let ed = live_editor(cx, &f);
+        let reset = |cx: &mut TestAppContext| {
+            // Clear the line: a fresh context each time.
+            cx.simulate_keystrokes(f.window, "shift-cmd-left backspace");
+        };
+        let _ = &ed;
+        // Tags: those already used, by count.
+        cx.simulate_input(f.window, "#ta");
+        let (items, _) = popup(cx, &f).expect("tag popup");
+        assert_eq!(items, ["tagone", "tagtwo"], "most used first");
+        cx.simulate_keystrokes(f.window, "enter");
+        assert_eq!(editor_text(cx, &f), "start\n#tagone");
+        // Not for a heading marker or an issue number.
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "# Head");
+        assert!(popup(cx, &f).is_none());
+        cx.simulate_input(f.window, " #1");
+        assert!(popup(cx, &f).is_none());
+        reset(cx);
+        // Headings of another note (read in the background).
+        cx.simulate_input(f.window, "[[Project plan#");
+        let mut got = None;
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(70));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+            got = popup(cx, &f);
+            if got.is_some() {
+                break;
+            }
+        }
+        let (items, _) = got.expect("heading popup after the read");
+        assert_eq!(items, ["Goals", "Risks and issues"]);
+        cx.simulate_input(f.window, "ris");
+        cx.simulate_keystrokes(f.window, "enter");
+        assert!(editor_text(cx, &f).ends_with("[[Project plan#Risks and issues]]"));
+        cx.simulate_keystrokes(f.window, "enter");
+        // Headings of the current note.
+        cx.simulate_input(f.window, "# Mine\n[[#");
+        assert_eq!(popup_first(cx, &f).as_deref(), Some("Mine"));
+        cx.simulate_keystrokes(f.window, "escape");
+        reset(cx);
+        // Embeds: images first, the shortest name that is unambiguous.
+        cx.simulate_input(f.window, "![[");
+        let (items, _) = popup(cx, &f).expect("embed popup");
+        assert!(
+            items[..2].contains(&"shot.png".to_string())
+                && items[..2].contains(&"diagram.png".to_string()),
+            "{items:?}"
+        );
+        cx.simulate_input(f.window, "diag");
+        cx.simulate_keystrokes(f.window, "enter");
+        assert!(
+            editor_text(cx, &f).ends_with("![[diagram.png]]"),
+            "{}",
+            editor_text(cx, &f)
+        );
+        cx.simulate_keystrokes(f.window, "enter");
+        // Callout types.
+        cx.simulate_input(f.window, "> [!wa");
+        assert_eq!(popup_first(cx, &f).as_deref(), Some("warning"));
+        cx.simulate_keystrokes(f.window, "enter");
+        assert!(editor_text(cx, &f).ends_with("> [!warning]"));
+        cx.simulate_keystrokes(f.window, "enter enter");
+        // Code fence languages.
+        cx.simulate_input(f.window, "```ru");
+        assert_eq!(popup_first(cx, &f).as_deref(), Some("rust"));
+        cx.simulate_keystrokes(f.window, "enter");
+        assert!(editor_text(cx, &f).ends_with("```rust"));
+        // Nothing inside the code block that follows.
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "[[proj #ta > [!wa");
+        assert!(popup(cx, &f).is_none(), "no popup inside fenced code");
+    }
+
+    #[gpui_kit::test]
+    fn the_date_popup_offers_today_tomorrow_and_filters_by_digits(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "ac5", &[("a.md", "- [ ] write\n")]);
+        cx.simulate_keystrokes(f.window, "cmd-up end");
+        cx.simulate_input(f.window, " 📅");
+        let (items, _) = popup(cx, &f).expect("date popup");
+        assert_eq!(
+            items,
+            [
+                "Today",
+                "Tomorrow",
+                "Next Monday",
+                "In a week",
+                "In a month"
+            ]
+        );
+        cx.simulate_keystrokes(f.window, "down enter");
+        let tomorrow = (Local::now().date_naive() + chrono::Days::new(1)).format("%Y-%m-%d");
+        assert_eq!(editor_text(cx, &f), format!("- [ ] write 📅 {tomorrow}\n"));
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), format!("- [ ] write 📅 {tomorrow}\n"));
+        // Typing digits filters.
+        cx.simulate_keystrokes(f.window, "end");
+        cx.simulate_input(f.window, " ⏳ ");
+        assert!(popup(cx, &f).is_some());
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        cx.simulate_input(f.window, &today[..7]);
+        let (items, _) = popup(cx, &f).expect("filtered");
+        assert!(items.contains(&"Today".to_string()), "{items:?}");
+        // Not on a line that is not a task.
+        cx.simulate_keystrokes(f.window, "escape end enter enter");
+        cx.simulate_input(f.window, "plain 📅");
+        assert!(popup(cx, &f).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn autocomplete_off_means_no_popup_anywhere(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "ac6", &DEX);
+        with_ws(cx, &f, |ws, _, cx| ws.set_autocomplete(false, cx));
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(!ws.config.autocomplete && !ws.completion.enabled());
+            assert!(ws.config_path.is_none(), "tests never write real settings");
+        });
+        cx.simulate_input(f.window, "[[proj #ta");
+        assert!(popup(cx, &f).is_none());
+        cx.simulate_keystrokes(f.window, "enter");
+        assert_eq!(
+            editor_text(cx, &f),
+            "start\n[[proj #ta\n",
+            "Enter is a plain Enter"
+        );
+        with_ws(cx, &f, |ws, _, cx| ws.set_autocomplete(true, cx));
+        cx.simulate_input(f.window, "[[proj");
+        assert!(popup(cx, &f).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn frontmatter_tags_complete_in_the_list(cx: &mut TestAppContext) {
+        let f = open_drawn(
+            cx,
+            "ac7",
+            &[("a.md", "---\ntags:\n  - \n---\nbody\n"), DEX[2], DEX[3]],
+        );
+        cx.simulate_keystrokes(f.window, "cmd-up down down end");
+        cx.simulate_input(f.window, "tag");
+        assert_eq!(
+            popup(cx, &f).map(|p| p.0),
+            Some(vec!["tagone".to_string(), "tagtwo".to_string()])
+        );
+        cx.simulate_keystrokes(f.window, "down enter");
+        assert_eq!(editor_text(cx, &f), "---\ntags:\n  - tagtwo\n---\nbody\n");
+    }
+
+    #[gpui_kit::test]
+    fn typing_then_undoing_everything_returns_the_original_bytes(cx: &mut TestAppContext) {
+        let original = "start\n";
+        let f = open_drawn(cx, "ac8", &DEX);
+        cx.simulate_input(f.window, "[[proj");
+        cx.simulate_keystrokes(f.window, "enter enter");
+        cx.simulate_input(f.window, "#ta");
+        cx.simulate_keystrokes(f.window, "enter enter");
+        cx.simulate_input(f.window, "- [ ] t 📅");
+        cx.simulate_keystrokes(f.window, "down enter enter");
+        cx.simulate_input(f.window, "> [!no");
+        cx.simulate_keystrokes(f.window, "enter");
+        assert_ne!(editor_text(cx, &f), original);
+        for _ in 0..60 {
+            cx.simulate_keystrokes(f.window, "cmd-z");
+        }
+        assert_eq!(editor_text(cx, &f), original);
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), original, "the file is what it was");
+        // Opening and closing notes still writes nothing.
+        with_ws(cx, &f, |ws, window, cx| ws.toggle_mode(window, cx));
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), original);
+    }
+
+    #[gpui_kit::test]
+    fn the_source_editor_completes_wikilinks_through_the_completion_provider(
+        cx: &mut TestAppContext,
+    ) {
+        let f = setup(cx, "ac9", &DEX);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.config.edit_mode = EditMode::Source;
+            ws.open(0, window, cx);
+            ws.toggle_mode(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "cmd-down");
+        cx.simulate_input(f.window, "[[proj");
+        cx.run_until_parked();
+        // The menu is hosted by the frame after the one that sees it open.
+        draw(cx, &f);
+        draw(cx, &f);
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        let shown = with_ws(cx, &f, |ws, _, cx| ws.editor.read(cx).value().to_string());
+        assert_eq!(shown, "start\n[[Project plan]]");
+        let caret = with_ws(cx, &f, |ws, _, cx| ws.editor.read(cx).cursor());
+        assert_eq!(caret, shown.len(), "caret after the closing brackets");
+        after_autosave_delay(cx);
+        assert_eq!(saved_a(&f), "start\n[[Project plan]]");
+        // The closing brackets that exist are not doubled.
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.simulate_input(f.window, "[[]]");
+        cx.simulate_keystrokes(f.window, "left left");
+        cx.simulate_input(f.window, "weekly");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        let shown = with_ws(cx, &f, |ws, _, cx| ws.editor.read(cx).value().to_string());
+        assert_eq!(shown, "start\n[[Project plan]]\n[[Weekly project review]]");
     }
 
     #[test]

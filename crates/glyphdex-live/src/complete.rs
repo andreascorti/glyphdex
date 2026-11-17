@@ -485,6 +485,67 @@ pub fn apply(text: &str, ctx: &Context, candidate: &str) -> Edit {
     }
 }
 
+/// The headings of a note, as the text a `[[Note#` link takes: no `#`
+/// markers, no trailing `#`s, none of the characters a link cannot hold.
+/// Front matter and fenced code are skipped.
+pub fn headings(text: &str) -> Vec<String> {
+    let fm_end = frontmatter_end(text).unwrap_or(0);
+    let mut out = Vec::new();
+    let mut open: Option<(char, usize)> = None;
+    let mut at = 0;
+    for l in text.split_inclusive('\n') {
+        let start = at;
+        at += l.len();
+        if start < fm_end {
+            continue;
+        }
+        let line = l.trim_end_matches(['\n', '\r']);
+        let t = line.trim_start_matches(' ');
+        if line.len() - t.len() <= 3
+            && let Some(c) = t.chars().next().filter(|c| *c == '`' || *c == '~')
+        {
+            let n = t.chars().take_while(|x| *x == c).count();
+            if n >= 3 {
+                match open {
+                    None => open = Some((c, n)),
+                    Some((oc, on)) if oc == c && n >= on => open = None,
+                    _ => {}
+                }
+                continue;
+            }
+        }
+        if open.is_some() || line.len() - t.len() > 3 {
+            continue;
+        }
+        let hashes = t.chars().take_while(|c| *c == '#').count();
+        if !(1..=6).contains(&hashes) {
+            continue;
+        }
+        let rest = &t[hashes..];
+        if !rest.starts_with([' ', '\t']) {
+            continue;
+        }
+        let h = rest.trim().trim_end_matches('#').trim_end();
+        let h: String = h
+            .chars()
+            .map(|c| {
+                if matches!(c, '[' | ']' | '|' | '#' | '^') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !h.is_empty() {
+            out.push(h);
+        }
+    }
+    out
+}
+
 // ----- candidates that need no dex -------------------------------------------
 
 /// Callout types with the aliases Obsidian knows: (type, what it is).
@@ -946,6 +1007,13 @@ mod tests {
             );
         }
         assert_eq!(CALLOUT_TYPES.len(), 24);
+    }
+
+    #[test]
+    fn headings_skip_code_frontmatter_and_unlinkable_characters() {
+        let t = "---\n# not a heading\n---\n# One\ntext\n## Two ##\n```\n# code\n```\n### Three [x] | #y ^z\n#nospace\n    # indented code\n####### seven\n#\n";
+        assert_eq!(headings(t), ["One", "Two", "Three x y z"]);
+        assert!(headings("").is_empty());
     }
 
     /// The context search is linear in the text before the caret.

@@ -57,6 +57,8 @@ pub struct Frame {
     lines: Vec<VisLine>,
     caret: Option<Bounds<Pixels>>,
     hot: Vec<Bounds<Pixels>>,
+    /// The completion popup, painted over everything.
+    popup: Option<AnyElement>,
 }
 
 impl IntoElement for LiveElement {
@@ -194,6 +196,9 @@ impl Element for LiveElement {
                     o.paint(window, cx);
                 }
             }
+            if let Some(p) = &mut frame.popup {
+                p.paint(window, cx);
+            }
             if blink_on
                 && focus.is_focused(window)
                 && window.is_window_active()
@@ -309,6 +314,41 @@ impl LiveEditor {
         }
         self.scroll_to_caret = false;
         window.request_animation_frame();
+    }
+
+    /// The completion popup under the caret, or above it near the bottom.
+    fn build_popup(
+        &self,
+        caret: Option<Bounds<Pixels>>,
+        bounds: Bounds<Pixels>,
+        hot: &mut Vec<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (p, caret) = (self.popup.as_ref()?, caret?);
+        let shared = self.shared.as_ref()?;
+        if p.items.is_empty() {
+            return None;
+        }
+        let w = px(super::popup::WIDTH).min(bounds.size.width - px(16.0));
+        let h = super::popup::height(p.items.len());
+        let x = caret
+            .left()
+            .min(bounds.right() - w - px(8.0))
+            .max(bounds.left() + px(8.0));
+        let below = caret.bottom() + px(4.0);
+        let y = if below + h > bounds.bottom() - px(4.0) {
+            (caret.top() - px(4.0) - h).max(bounds.top() + px(4.0))
+        } else {
+            below
+        };
+        let theme = cx.theme().clone();
+        let mut el = super::popup::view(p, shared, &theme, &cx.entity(), w);
+        let at = point(x, y);
+        el.layout_as_root(Size::<AvailableSpace>::default(), window, cx);
+        el.prepaint_at(at, window, cx);
+        hot.push(Bounds::new(at, size(w, h)));
+        Some(el)
     }
 
     fn estimate(&self, i: usize, look: &Look, width: Pixels) -> Pixels {
@@ -565,6 +605,7 @@ impl LiveEditor {
             });
         }
         self.env.draw = false;
+        let popup = self.build_popup(caret, bounds, &mut hot, window, cx);
         Frame {
             look,
             x0,
@@ -572,6 +613,7 @@ impl LiveEditor {
             lines,
             caret,
             hot,
+            popup,
         }
     }
 }
