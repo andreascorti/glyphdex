@@ -21,7 +21,7 @@ use crate::canvas::scene_element;
 
 const NODE_NAME: &str = "glyph-canvas";
 /// Widest a canvas is drawn; wider drawings scale down to fit.
-const MAX_CANVAS_WIDTH: f32 = 880.0;
+pub const MAX_CANVAS_WIDTH: f32 = 880.0;
 
 /// Parsed scenes of one note, by canvas id.
 pub type Scenes = Arc<HashMap<String, Arc<Scene>>>;

@@ -14,12 +14,16 @@
 use std::{ops::Range, rc::Rc, time::Instant};
 
 use glyphdex_live::markdown::{self, LineKind};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+};
 use gpui_kit::*;
 
 use super::{
-    BLINK, LiveEditor, Slot, Snapshot,
-    layout::{self, Cached, Look},
+    BLINK, LiveEditor, LiveEvent, Slot, Snapshot,
+    layout::{self, Cached, Ext, Look},
 };
 
 /// Horizontal padding around the text column, and its widest size (the same
@@ -42,6 +46,8 @@ struct VisLine {
     top: Pixels,
     cached: Rc<Cached>,
     selection: Vec<Bounds<Pixels>>,
+    /// Buttons drawn over the line (a drawing's, a code block's copy).
+    overlay: Vec<AnyElement>,
 }
 
 pub struct Frame {
@@ -50,6 +56,7 @@ pub struct Frame {
     width: Pixels,
     lines: Vec<VisLine>,
     caret: Option<Bounds<Pixels>>,
+    hot: Vec<Bounds<Pixels>>,
 }
 
 impl IntoElement for LiveElement {
@@ -131,8 +138,9 @@ impl Element for LiveElement {
         });
         let look = &frame.look;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for l in &frame.lines {
-                let c = &l.cached;
+            for l in &mut frame.lines {
+                let c = l.cached.clone();
+                let c = &c;
                 let row = Bounds::new(
                     point(frame.x0 - px(10.0), l.top),
                     size(frame.width + px(20.0), c.height),
@@ -161,7 +169,30 @@ impl Element for LiveElement {
                 for r in &l.selection {
                     window.paint_quad(fill(*r, look.selection));
                 }
-                c.paint(point(frame.x0, l.top + c.pad_top), window, cx);
+                if c.ext.is_none() {
+                    c.paint(point(frame.x0, l.top + c.pad_top), window, cx);
+                }
+                match &c.ext {
+                    Some(Ext::Canvas {
+                        scene,
+                        extent,
+                        size,
+                        ..
+                    }) => {
+                        let b = Bounds::new(point(frame.x0, l.top + px(6.0)), *size);
+                        crate::canvas::paint_scene(scene, *extent, b, window, cx);
+                    }
+                    Some(Ext::Image { data, size }) => {
+                        let b = Bounds::new(point(frame.x0, l.top + px(6.0)), *size);
+                        window
+                            .paint_image(b, b, Corners::all(px(4.0)), data.clone(), 0, false)
+                            .ok();
+                    }
+                    None => {}
+                }
+                for o in &mut l.overlay {
+                    o.paint(window, cx);
+                }
             }
             if blink_on
                 && focus.is_focused(window)
@@ -181,6 +212,7 @@ impl Element for LiveElement {
                 x0: frame.x0,
                 bounds,
                 lines,
+                hot: std::mem::take(&mut frame.hot),
             });
         });
     }
@@ -312,7 +344,16 @@ impl LiveEditor {
         self.start_blink(window, cx);
         self.autoscroll(window, cx);
 
-        // What changed since the last frame.
+        self.env.draw = true;
+        // What changed since the last frame. Images and drawings are looked
+        // at again every frame: a file may have finished loading.
+        for i in self.visible.clone() {
+            if let Some(s) = self.slots.get_mut(i)
+                && s.shaped.as_ref().is_some_and(|c| c.volatile)
+            {
+                s.shaped = None;
+            }
+        }
         if self.slots.len() != n || self.laid != (width, look.key) {
             self.reset_slots();
             self.laid = (width, look.key);
@@ -347,7 +388,7 @@ impl LiveEditor {
         // Keep the caret in view.
         if self.scroll_to_caret {
             let li = markdown::line_at(&self.infos, sel.head);
-            let c = self.shaped(li, true, &look, width, window);
+            let c = self.shaped(li, true, &look, width, window, cx);
             let t = self.tops(&look, width);
             let local = sel.head - self.infos[li].range.start;
             let y = c.pos_for(c.display.src_to_disp(local)).y;
@@ -390,7 +431,7 @@ impl LiveEditor {
             }
             for i in missing {
                 let a = self.active.contains(&i);
-                self.shaped(i, a, &look, width, window);
+                self.shaped(i, a, &look, width, window, cx);
             }
         }
         // Lines that left the screen keep their height, not their layout.
@@ -420,7 +461,7 @@ impl LiveEditor {
                         break 'measure;
                     }
                     let a = self.active.contains(&i);
-                    self.shaped(i, a, &look, width, window);
+                    self.shaped(i, a, &look, width, window, cx);
                     self.slots[i].shaped = None;
                 }
             }
@@ -433,6 +474,7 @@ impl LiveEditor {
         // Place the visible lines.
         let origin_y = bounds.top() + px(PAD_TOP) - self.scroll;
         let mut lines = Vec::new();
+        let mut hot = Vec::new();
         let mut caret = None;
         for i in first..=last {
             let Some(c) = self.slots[i].shaped.clone() else {
@@ -458,19 +500,78 @@ impl LiveEditor {
                     size(px(1.5), c.line_height),
                 ));
             }
+            let mut overlay = Vec::new();
+            match &c.ext {
+                Some(Ext::Canvas { id, size, .. }) => {
+                    let at = point(x0, top + px(6.0) + size.height + px(2.0));
+                    let (ed, ed2) = (cx.entity(), cx.entity());
+                    let (id1, id2) = (id.clone(), id.clone());
+                    let mut el = div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            Button::new(("edit-drawing", i))
+                                .label("Edit drawing")
+                                .small()
+                                .on_click(move |_, _, cx| {
+                                    let id = id1.clone();
+                                    ed.update(cx, |_, cx| cx.emit(LiveEvent::OpenDrawing(id)));
+                                }),
+                        )
+                        .child(
+                            Button::new(("delete-drawing", i))
+                                .icon(Icon::new(IconName::Trash))
+                                .label("Delete")
+                                .small()
+                                .ghost()
+                                .on_click(move |_, _, cx| {
+                                    let id = id2.clone();
+                                    ed2.update(cx, |_, cx| cx.emit(LiveEvent::DeleteDrawing(id)));
+                                }),
+                        )
+                        .into_any_element();
+                    let sz = el.layout_as_root(Size::<AvailableSpace>::default(), window, cx);
+                    el.prepaint_at(at, window, cx);
+                    hot.push(Bounds::new(at, sz));
+                    overlay.push(el);
+                }
+                _ => {
+                    if self.hover_code == Some(i)
+                        && let Some(code) = c.block.as_ref().and_then(|b| b.copy.clone())
+                    {
+                        let right = x0 + width;
+                        let mut el = Button::new(("copy-code", i))
+                            .label("Copy")
+                            .xsmall()
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                            })
+                            .into_any_element();
+                        let sz = el.layout_as_root(Size::<AvailableSpace>::default(), window, cx);
+                        let at = point(right - sz.width - px(6.0), top + c.pad_top + px(4.0));
+                        el.prepaint_at(at, window, cx);
+                        hot.push(Bounds::new(at, sz));
+                        overlay.push(el);
+                    }
+                }
+            }
             lines.push(VisLine {
                 idx: i,
                 top,
                 cached: c,
                 selection,
+                overlay,
             });
         }
+        self.env.draw = false;
         Frame {
             look,
             x0,
             width,
             lines,
             caret,
+            hot,
         }
     }
 }

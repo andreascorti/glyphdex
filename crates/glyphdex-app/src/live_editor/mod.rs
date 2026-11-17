@@ -15,7 +15,9 @@
 //! lines it touched (and their paragraph) and keeps the rest, so a keystroke
 //! costs the lines around the caret, not the note.
 
+mod block_layout;
 mod element;
+mod images;
 mod layout;
 
 use std::{
@@ -26,6 +28,7 @@ use std::{
 };
 
 use glyphdex_live::{
+    blocks,
     buffer::{Buffer, Change, EditKind, Selection},
     lists::{self, TextEdit},
     markdown::{self, LineInfo, LineKind, LinkTarget, State},
@@ -34,7 +37,7 @@ use glyphdex_live::{
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use layout::{Cached, Look};
+use layout::{Cached, Env, Look};
 
 gpui_kit::actions!(
     live_editor,
@@ -68,6 +71,7 @@ gpui_kit::actions!(
         SelectPageUp,
         SelectPageDown,
         SelectAll,
+        FormatTable,
         Newline,
         Indent,
         Outdent,
@@ -120,6 +124,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-pageup", SelectPageUp, c),
         KeyBinding::new("shift-pagedown", SelectPageDown, c),
         KeyBinding::new("cmd-a", SelectAll, c),
+        KeyBinding::new("cmd-alt-f", FormatTable, c),
         KeyBinding::new("enter", Newline, c),
         KeyBinding::new("tab", Indent, c),
         KeyBinding::new("shift-tab", Outdent, c),
@@ -142,6 +147,10 @@ pub enum LiveEvent {
     Leave,
     /// Cmd+click on a link.
     OpenLink(LinkTarget),
+    /// Edit the drawing with this id (its button, or a double click).
+    OpenDrawing(String),
+    /// Backspace or Delete next to a drawing: ask to delete it.
+    DeleteDrawing(String),
 }
 
 impl EventEmitter<LiveEvent> for LiveEditor {}
@@ -157,6 +166,8 @@ struct Snapshot {
     bounds: Bounds<Pixels>,
     /// Visible lines: index, top in window coordinates, shaped layout.
     lines: Vec<(usize, Pixels, Rc<Cached>)>,
+    /// Where buttons drawn over the text are (clicks there are theirs).
+    hot: Vec<Bounds<Pixels>>,
 }
 
 /// What is known about one line of the text.
@@ -218,6 +229,12 @@ pub struct LiveEditor {
     blink_task: Option<Task<()>>,
     /// Blink periods since the last input.
     idle_ticks: u32,
+    /// What the note around the text provides (drawings, image files).
+    env: Env,
+    /// Callouts folded or unfolded by a click, by the hash of their text.
+    folds: HashMap<u64, bool>,
+    /// The line of the code block under the pointer (its copy button shows).
+    hover_code: Option<usize>,
 }
 
 impl LiveEditor {
@@ -249,6 +266,9 @@ impl LiveEditor {
             blink_on: true,
             blink_task: None,
             idle_ticks: 0,
+            env: Env::default(),
+            folds: HashMap::new(),
+            hover_code: None,
         }
     }
 
@@ -292,6 +312,25 @@ impl LiveEditor {
         self.scroll_to_caret = true;
         self.goal_x = None;
         self.bump();
+        cx.notify();
+    }
+
+    /// What the open note provides: its drawings and where images are found
+    /// (`dex` is the dex folder, `note_dir` the folder of the note).
+    pub fn set_env(
+        &mut self,
+        scenes: crate::canvas_plugin::Scenes,
+        dex: Option<&std::path::Path>,
+        note_dir: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        let same_dex = self.env.images.as_ref().map(|r| r.root()) == dex;
+        if !same_dex {
+            self.env.images = dex.map(|d| Rc::new(images::Resolver::new(d.to_path_buf())));
+        }
+        self.env.scenes = scenes;
+        self.env.note_dir = note_dir.to_path_buf();
+        self.reset_slots();
         cx.notify();
     }
 
@@ -451,6 +490,19 @@ impl LiveEditor {
         } else {
             motions::prev_boundary(text, sel.head)
         };
+        // A drawing is one unit: the arrow steps over its line.
+        let from = markdown::line_at(&self.infos, sel.head);
+        let li = markdown::line_at(&self.infos, to);
+        let to = if li != from && self.canvas_at(li).is_some() {
+            let r = &self.infos[li].range;
+            if forward {
+                motions::next_boundary(text, r.end)
+            } else {
+                motions::prev_boundary(text, r.start)
+            }
+        } else {
+            to
+        };
         self.move_to(to, select, window, cx);
     }
 
@@ -489,11 +541,12 @@ impl LiveEditor {
         down: bool,
         look: &Look,
         window: &mut Window,
+        cx: &mut App,
     ) -> usize {
         let width = self.width;
         let li = markdown::line_at(&self.infos, head);
         // The caret line is active: display == source.
-        let cur = self.shaped(li, true, look, width, window);
+        let cur = self.shaped(li, true, look, width, window, cx);
         let ls = self.infos[li].range.start;
         let pos = cur.pos_for(cur.display.src_to_disp(head - ls));
         let lh = cur.line_height;
@@ -501,41 +554,94 @@ impl LiveEditor {
         let rows = cur.rows();
         let row = (pos.y / lh) as usize;
         let n = self.infos.len();
-        let enters_raw = |s: &LineInfo| s.state != State::Normal;
-        if down {
-            if row + 1 < rows {
-                ls + index_at(&cur, point(gx, cur.pad_top + lh * (row + 1) + lh * 0.5))
-            } else if li + 1 < n {
-                let raw = enters_raw(&self.infos[li + 1]);
-                let next = self.shaped(li + 1, raw, look, width, window);
-                self.infos[li + 1].range.start
-                    + index_at(&next, point(gx, next.pad_top + next.line_height * 0.5))
+        // Inside the line: the next display row.
+        if down && row + 1 < rows {
+            return ls + index_at(&cur, point(gx, cur.pad_top + lh * (row + 1) + lh * 0.5));
+        }
+        if !down && row > 0 {
+            return ls + index_at(&cur, point(gx, cur.pad_top + lh * (row - 1) + lh * 0.5));
+        }
+        // The next line to enter; a drawing is stepped over as one unit.
+        let mut t = li;
+        loop {
+            if down {
+                if t + 1 >= n {
+                    return self.buf.len();
+                }
+                t += 1;
             } else {
-                self.buf.len()
+                if t == 0 {
+                    return 0;
+                }
+                t -= 1;
             }
-        } else if row > 0 {
-            ls + index_at(&cur, point(gx, cur.pad_top + lh * (row - 1) + lh * 0.5))
-        } else if li > 0 {
-            let raw = enters_raw(&self.infos[li - 1]);
-            let prev = self.shaped(li - 1, raw, look, width, window);
-            let last_row = prev.rows() - 1;
-            self.infos[li - 1].range.start
-                + index_at(
-                    &prev,
-                    point(
-                        gx,
-                        prev.pad_top + prev.line_height * last_row + prev.line_height * 0.5,
-                    ),
-                )
+            if self.canvas_at(t).is_none() {
+                break;
+            }
+        }
+        let same_unit = self.infos[t].unit == self.infos[li].unit;
+        if !same_unit && self.is_block_line(t) {
+            return self.enter_block(t, down);
+        }
+        let target = self.shaped(t, same_unit, look, width, window, cx);
+        let ts = self.infos[t].range.start;
+        let y = if down {
+            target.pad_top + target.line_height * 0.5
         } else {
-            0
+            target.pad_top + target.line_height * (target.rows() - 1) + target.line_height * 0.5
+        };
+        ts + index_at(&target, point(gx, y))
+    }
+
+    /// The line a caret enters when it moves into the block holding line `t`
+    /// from above (`down`) or below.
+    fn enter_block(&self, t: usize, down: bool) -> usize {
+        let unit = self.infos[t].unit.clone();
+        let line = match self.infos[t].state {
+            State::FenceOpen | State::FenceBody | State::FenceClose => {
+                let closed = self.infos[unit.end - 1].state == State::FenceClose && unit.len() > 1;
+                if down {
+                    (unit.start + 1).min(unit.end - 1)
+                } else if closed {
+                    unit.end - 2
+                } else {
+                    unit.end - 1
+                }
+            }
+            _ => {
+                if down {
+                    unit.start
+                } else {
+                    unit.end - 1
+                }
+            }
+        };
+        self.infos[line].range.start
+    }
+
+    fn is_block_line(&self, i: usize) -> bool {
+        matches!(
+            self.infos[i].state,
+            State::FenceOpen | State::FenceBody | State::FenceClose | State::Table | State::Callout
+        )
+    }
+
+    /// The id of the drawing when line `i` is a `{canvas: id}` line.
+    fn canvas_at(&self, i: usize) -> Option<String> {
+        let info = self.infos.get(i)?;
+        if info.state != State::Normal {
+            return None;
+        }
+        match markdown::line_kind(self.buf.text(), info) {
+            LineKind::Canvas { id } => Some(id),
+            _ => None,
         }
     }
 
     fn vertical(&mut self, down: bool, select: bool, window: &mut Window, cx: &mut Context<Self>) {
         let sel = self.buf.selection();
         let look = Look::from_theme(cx.theme());
-        let to = self.vertical_from(sel.head, down, &look, window);
+        let to = self.vertical_from(sel.head, down, &look, window, cx);
         let s = if select {
             Selection {
                 anchor: sel.anchor,
@@ -555,7 +661,7 @@ impl LiveEditor {
         let rows = ((self.viewport / lh) as usize).saturating_sub(1).max(1);
         let mut head = sel.head;
         for _ in 0..rows {
-            let next = self.vertical_from(head, down, &look, window);
+            let next = self.vertical_from(head, down, &look, window, cx);
             if next == head {
                 break;
             }
@@ -587,11 +693,39 @@ impl LiveEditor {
         look: &Look,
         width: Pixels,
         window: &mut Window,
+        cx: &mut App,
     ) -> Rc<Cached> {
         let in_slot = active == self.active.contains(&i);
         if in_slot && let Some(c) = &self.slots[i].shaped {
             return c.clone();
         }
+        let in_block = matches!(
+            self.infos[i].state,
+            State::FenceOpen | State::FenceBody | State::FenceClose | State::Table | State::Callout
+        );
+        let c = if in_block && !active {
+            self.shaped_block(i, look, width, window, cx)
+        } else {
+            self.shaped_line(i, active, look, width, window, cx)
+        };
+        if in_slot {
+            self.slots[i] = Slot {
+                height: Some(c.height),
+                shaped: Some(c.clone()),
+            };
+        }
+        c
+    }
+
+    fn shaped_line(
+        &mut self,
+        i: usize,
+        active: bool,
+        look: &Look,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Rc<Cached> {
         let text = self.buf.text();
         let p = markdown::paragraph(text, &self.infos, i);
         let (pb, pe) = (
@@ -607,31 +741,97 @@ impl LiveEditor {
             .filter(|m| lr.start <= m.start && m.start <= lr.end)
             .map(|m| m.start - lr.start..m.end.min(lr.end) - lr.start);
         let key = layout::key(para, k, active, width, look, marked.as_ref());
-        let c = match self.cache.get(&key) {
-            Some(c) => c.clone(),
-            None => {
-                let c = Rc::new(layout::shape(
-                    window,
-                    look,
-                    para,
-                    k,
-                    active,
-                    width,
-                    marked.as_ref(),
-                ));
-                if self.cache.len() > 4000 {
-                    self.cache.clear();
-                }
-                self.cache.insert(key, c.clone());
-                c
-            }
-        };
-        if in_slot {
-            self.slots[i] = Slot {
-                height: Some(c.height),
-                shaped: Some(c.clone()),
-            };
+        if let Some(c) = self.cache.get(&key) {
+            return c.clone();
         }
+        let c = Rc::new(layout::shape(
+            window,
+            cx,
+            &self.env,
+            look,
+            para,
+            k,
+            active,
+            width,
+            marked.as_ref(),
+        ));
+        if !c.volatile {
+            if self.cache.len() > 4000 {
+                self.cache.clear();
+            }
+            self.cache.insert(key, c.clone());
+        }
+        c
+    }
+
+    /// A line of a rendered code block, table or callout: the first line
+    /// draws the whole block, the others take no room.
+    fn shaped_block(
+        &mut self,
+        i: usize,
+        look: &Look,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Rc<Cached> {
+        let info = &self.infos[i];
+        let unit = info.unit.clone();
+        if i != unit.start {
+            return Rc::new(Cached::member(info.range.clone()));
+        }
+        let text = self.buf.text();
+        let (ub, ue) = (
+            self.infos[unit.start].range.start,
+            self.infos[unit.end - 1].range.end,
+        );
+        let utext = &text[ub..ue];
+        let state = info.state;
+        let leader = info.range.clone();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(utext, &mut h);
+        let unit_hash = std::hash::Hasher::finish(&h);
+        let folded = (state == State::Callout).then(|| {
+            self.folds.get(&unit_hash).copied().unwrap_or_else(|| {
+                blocks::callout_header(&text[leader.clone()])
+                    .is_some_and(|(_, f, _)| f == Some(false))
+            })
+        });
+        let key = layout::key(
+            utext,
+            usize::from(folded == Some(true)),
+            false,
+            width,
+            look,
+            None,
+        ) ^ 0x9E37_79B9_7F4A_7C15;
+        if let Some(c) = self.cache.get(&key) {
+            return c.clone();
+        }
+        let local = block_layout::infos_of(utext);
+        let built = match state {
+            State::FenceOpen | State::FenceBody | State::FenceClose => {
+                block_layout::code(window, look, utext, &local, width)
+            }
+            State::Table => block_layout::table(window, cx, &self.env, look, utext, &local, width),
+            _ => block_layout::callout(
+                window,
+                cx,
+                &self.env,
+                look,
+                utext,
+                &local,
+                width,
+                folded == Some(true),
+            ),
+        };
+        let c = match built {
+            Some(b) => Rc::new(Cached::block(leader, b)),
+            None => self.shaped_line(i, true, look, width, window, cx),
+        };
+        if self.cache.len() > 4000 {
+            self.cache.clear();
+        }
+        self.cache.insert(key, c.clone());
         c
     }
 
@@ -646,17 +846,24 @@ impl LiveEditor {
             .iter()
             .find(|(_, top, c)| p.y < *top + c.height)
             .or(snap.lines.last())?;
-        let local = point(
-            p.x - snap.x0,
-            (p.y - *top).clamp(px(0.0), c.height) - c.pad_top,
-        );
+        let below = snap
+            .lines
+            .last()
+            .is_some_and(|(_, t, c)| p.y >= *t + c.height);
+        let y_in = (p.y - *top).clamp(px(0.0), c.height);
+        let local = point(p.x - snap.x0, y_in - c.pad_top);
         let start = self.infos.get(*idx)?.range.start;
         let disp = c.index_for(point(local.x, local.y.max(px(0.0))));
+        let src = if below {
+            self.buf.len()
+        } else {
+            start + index_at(c, point(local.x, y_in))
+        };
         Some(Hit {
             line: *idx,
             cached: c.clone(),
             local,
-            src: start + c.display.disp_to_src(disp),
+            src,
             disp,
         })
     }
@@ -670,6 +877,9 @@ impl LiveEditor {
     /// display offsets: the markers around a rendered link are hidden, so
     /// the caret stop of a click on its first letter is before them.
     fn link_in(&self, h: &Hit) -> Option<LinkTarget> {
+        if h.cached.block.is_some() || h.cached.member {
+            return None;
+        }
         let d = &h.cached.display;
         h.cached
             .links
@@ -770,6 +980,55 @@ impl LiveEditor {
         self.link_hover
     }
 
+    /// What each line on screen is drawn as: (line, kind, top, height) with
+    /// the kind one of "text", "member" (inside a rendered block), "block",
+    /// "canvas", "image".
+    #[cfg(test)]
+    pub fn lines_for_test(&self) -> Vec<(usize, &'static str, Pixels, Pixels)> {
+        self.snapshot.as_ref().map_or_else(Vec::new, |s| {
+            s.lines
+                .iter()
+                .map(|(i, top, c)| {
+                    let kind = match (&c.ext, &c.block) {
+                        (Some(layout::Ext::Canvas { .. }), _) => "canvas",
+                        (Some(layout::Ext::Image { .. }), _) => "image",
+                        (_, Some(_)) => "block",
+                        _ if c.member => "member",
+                        _ => "text",
+                    };
+                    (*i, kind, *top, c.height)
+                })
+                .collect()
+        })
+    }
+
+    /// Window point in the middle of the block drawn for line `li`.
+    #[cfg(test)]
+    pub fn block_point_for_test(&self, li: usize) -> Option<Point<Pixels>> {
+        let snap = self.snapshot.as_ref()?;
+        let (_, top, c) = snap.lines.iter().find(|(i, _, _)| *i == li)?;
+        Some(point(snap.x0 + px(40.0), *top + c.height * 0.5))
+    }
+
+    /// The rectangles of the buttons drawn over the text (tests).
+    #[cfg(test)]
+    pub fn hot_for_test(&self) -> Vec<Bounds<Pixels>> {
+        self.snapshot
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.hot.clone())
+    }
+
+    /// The size an inline image was drawn at (tests).
+    #[cfg(test)]
+    pub fn image_size_for_test(&self, li: usize) -> Option<Size<Pixels>> {
+        let snap = self.snapshot.as_ref()?;
+        let (_, _, c) = snap.lines.iter().find(|(i, _, _)| *i == li)?;
+        match &c.ext {
+            Some(layout::Ext::Image { size, .. }) => Some(*size),
+            _ => None,
+        }
+    }
+
     /// The selection (tests).
     #[cfg(test)]
     pub fn selection_for_test(&self) -> Selection {
@@ -803,8 +1062,11 @@ impl LiveEditor {
 /// Source offset, relative to the line start, at the line-local point `p`
 /// (origin at the top of the line, padding included) of the shaped line `c`.
 fn index_at(c: &Cached, p: Point<Pixels>) -> usize {
-    let d = c.index_for(point(p.x, (p.y - c.pad_top).max(px(0.0))));
-    c.display.disp_to_src(d)
+    let p = point(p.x.max(px(0.0)), (p.y - c.pad_top).max(px(0.0)));
+    if let Some(b) = &c.block {
+        return b.hit(p);
+    }
+    c.display.disp_to_src(c.index_for(p))
 }
 
 impl Focusable for LiveEditor {
@@ -1009,6 +1271,7 @@ impl Render for LiveEditor {
                 );
             }))
             .on_action(cx.listener(|this, _: &Newline, w, cx| this.newline(w, cx)))
+            .on_action(cx.listener(|this, _: &FormatTable, w, cx| this.format_table(w, cx)))
             .on_action(cx.listener(|this, _: &Indent, w, cx| this.tab(false, w, cx)))
             .on_action(cx.listener(|this, _: &Outdent, w, cx| this.tab(true, w, cx)))
             .on_action(cx.listener(|this, _: &Undo, w, cx| this.undo_redo(true, w, cx)))
@@ -1066,6 +1329,16 @@ impl LiveEditor {
     /// Tab / Shift+Tab: indent or outdent the item or the selected lines.
     fn tab(&mut self, outdent: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.buf.text();
+        // In a raw table, Tab goes from cell to cell.
+        let sel = self.buf.selection();
+        let li = markdown::line_at(&self.infos, sel.head);
+        if self.infos[li].state == State::Table {
+            let unit = self.infos[li].unit.clone();
+            if let Some(to) = blocks::table_tab(text, &self.infos, unit, sel.head, outdent) {
+                self.move_to(to, false, window, cx);
+            }
+            return;
+        }
         let unit = lists::indent_unit(text, &self.infos);
         if let Some(e) = lists::tab(
             text,
@@ -1074,6 +1347,22 @@ impl LiveEditor {
             outdent,
             &unit,
         ) {
+            self.apply_edit(e, window, cx);
+        }
+    }
+
+    /// Cmd+Alt+F in a raw table: pad the cells so the pipes line up. Only on
+    /// request; the table is never reformatted by itself.
+    fn format_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let head = self.buf.selection().head;
+        let li = markdown::line_at(&self.infos, head);
+        if self.infos[li].state != State::Table {
+            return;
+        }
+        let unit = self.infos[li].unit.clone();
+        if let Some(e) = blocks::format_table(self.buf.text(), &self.infos, unit, head)
+            && self.buf.text()[e.range.clone()] != e.text
+        {
             self.apply_edit(e, window, cx);
         }
     }
@@ -1102,6 +1391,14 @@ impl LiveEditor {
         self.marked = None;
         let sel = self.buf.selection();
         if sel.is_empty() {
+            // Right after a drawing: ask before eating its placeholder.
+            let li = markdown::line_at(&self.infos, sel.head);
+            if li > 0
+                && sel.head == self.infos[li].range.start
+                && let Some(id) = self.canvas_at(li - 1)
+            {
+                return cx.emit(LiveEvent::DeleteDrawing(id));
+            }
             if let Some(e) = lists::backspace(self.buf.text(), &self.infos, sel.head) {
                 return self.apply_edit(e, window, cx);
             }
@@ -1119,6 +1416,14 @@ impl LiveEditor {
         self.marked = None;
         let sel = self.buf.selection();
         if sel.is_empty() {
+            // Right before a drawing: ask before eating its placeholder.
+            let li = markdown::line_at(&self.infos, sel.head);
+            if li + 1 < self.infos.len()
+                && sel.head == self.infos[li].range.end
+                && let Some(id) = self.canvas_at(li + 1)
+            {
+                return cx.emit(LiveEvent::DeleteDrawing(id));
+            }
             let to = motions::next_boundary(self.buf.text(), sel.head);
             if to == sel.head {
                 return;
@@ -1164,9 +1469,32 @@ impl LiveEditor {
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // Buttons drawn over the text handle their own clicks.
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.hot.iter().any(|r| r.contains(&e.position)))
+        {
+            return;
+        }
         let Some(h) = self.hit_detail(e.position) else {
             return;
         };
+        // A drawing: double click edits it; a single click only focuses.
+        if let Some(layout::Ext::Canvas { id, .. }) = &h.cached.ext {
+            if e.click_count >= 2 {
+                cx.emit(LiveEvent::OpenDrawing(id.clone()));
+            }
+            return;
+        }
+        // The title of a foldable callout folds and unfolds it.
+        if let Some(b) = &h.cached.block
+            && let Some(f) = b.fold
+            && f.contains(&point(h.local.x, h.local.y))
+            && !self.active.contains(&h.line)
+        {
+            return self.toggle_fold(h.line, cx);
+        }
 
         self.marked = None;
         // Cmd+click follows a link and leaves the caret alone.
@@ -1221,6 +1549,23 @@ impl LiveEditor {
         }
     }
 
+    /// Fold or unfold the callout whose first line is `line`.
+    fn toggle_fold(&mut self, line: usize, cx: &mut Context<Self>) {
+        let text = self.buf.text();
+        let unit = self.infos[line].unit.clone();
+        let utext = &text[self.infos[unit.start].range.start..self.infos[unit.end - 1].range.end];
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(utext, &mut h);
+        let key = std::hash::Hasher::finish(&h);
+        let by_marker = blocks::callout_header(&text[self.infos[line].range.clone()])
+            .is_some_and(|(_, f, _)| f == Some(false));
+        let now = self.folds.get(&key).copied().unwrap_or(by_marker);
+        self.folds.insert(key, !now);
+        self.slots[line] = Slot::default();
+        self.unmeasured = true;
+        cx.notify();
+    }
+
     fn update_link_hover(&mut self, cx: &mut Context<Self>) {
         let over = self.cmd_down
             && self
@@ -1238,6 +1583,28 @@ impl LiveEditor {
         self.last_mouse = Some(e.position);
         self.cmd_down = e.modifiers.platform;
         self.update_link_hover(cx);
+        // The copy button of a code block shows while the pointer is over it.
+        let over = self.hit_detail(e.position).and_then(|h| {
+            let c = &h.cached;
+            let top = self
+                .snapshot
+                .as_ref()?
+                .lines
+                .iter()
+                .find(|(i, _, _)| *i == h.line)?
+                .1;
+            let inside = e.position.y >= top && e.position.y < top + c.height;
+            (inside && c.block.as_ref().is_some_and(|b| b.copy.is_some())).then_some(h.line)
+        });
+        let hot = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.hot.iter().any(|r| r.contains(&e.position)));
+        let over = over.or(if hot { self.hover_code } else { None });
+        if over != self.hover_code {
+            self.hover_code = over;
+            cx.notify();
+        }
     }
 
     /// Any pointer movement in the window (see the element): extends a drag

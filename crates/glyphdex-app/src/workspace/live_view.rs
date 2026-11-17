@@ -302,6 +302,7 @@ impl Workspace {
         let at = caret.map_or(0, |c| c.saturating_sub(delta)).min(view.len());
         self.live_editor.update(cx, |e, cx| e.load(&view, at, cx));
         self.live_synced = self.session.text.clone();
+        self.live_env(cx);
         let h = self.live_editor.read(cx).focus_handle(cx);
         window.focus(&h, cx);
         cx.notify();
@@ -341,6 +342,24 @@ impl Workspace {
         let at = self.live_editor.read(cx).caret().min(view.len());
         self.live_editor.update(cx, |e, cx| e.load(&view, at, cx));
         self.live_synced = self.session.text.clone();
+        self.live_env(cx);
+    }
+
+    /// Tell the live editor what the open note provides: its drawings and
+    /// the dex its images live in.
+    fn live_env(&mut self, cx: &mut Context<Self>) {
+        let scenes = self.note.scenes.clone();
+        let dex = self.vault_root().map(std::path::Path::to_path_buf);
+        let note_dir = match (&dex, &self.session.rel) {
+            (Some(d), Some(rel)) => d
+                .join(rel)
+                .parent()
+                .map_or_else(|| d.clone(), |p| p.to_path_buf()),
+            (Some(d), None) => d.clone(),
+            _ => std::path::PathBuf::new(),
+        };
+        self.live_editor
+            .update(cx, |e, cx| e.set_env(scenes, dex.as_deref(), &note_dir, cx));
     }
 
     /// Put the session text in the Source editor (it is not kept in step

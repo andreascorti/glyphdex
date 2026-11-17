@@ -13,12 +13,22 @@ use std::{
     ops::Range,
 };
 
+use std::{path::PathBuf, rc::Rc, sync::Arc};
+
+use glyphdex_draw::scene::Scene;
 use glyphdex_live::{
     display_map::{self, DisplayLine},
+    highlight::Token,
     markdown::{self, LineKind, LinkSpan, Style},
 };
 use gpui_kit::component::Theme;
 use gpui_kit::*;
+
+use super::{block_layout::BlockLayout, images::Resolver};
+use crate::{
+    canvas::{Extent, scene_extent},
+    canvas_plugin::Scenes,
+};
 
 /// Heading sizes, in em (H1..H6).
 const HEADING_EM: [f32; 6] = [1.6, 1.4, 1.25, 1.1, 1.0, 1.0];
@@ -41,11 +51,32 @@ pub struct Look {
     pub selection: Hsla,
     pub caret: Hsla,
     pub border: Hsla,
+    /// Every run is bold (table headers, callout titles).
+    pub bold: bool,
+    /// Code colours: keyword, string, comment, number, type, property, tag,
+    /// attribute.
+    pub tok: [Hsla; 8],
+    /// Callout colours: blue, green, amber, red, grey.
+    pub callout: [Hsla; 5],
     /// Changes whenever anything above changes: part of the cache key.
     pub key: u64,
 }
 
 impl Look {
+    /// The colour of a code token.
+    pub fn token_color(&self, t: Token) -> Hsla {
+        self.tok[match t {
+            Token::Keyword => 0,
+            Token::String => 1,
+            Token::Comment => 2,
+            Token::Number => 3,
+            Token::Type => 4,
+            Token::Property => 5,
+            Token::Tag => 6,
+            Token::Attribute => 7,
+        }]
+    }
+
     pub fn from_theme(theme: &Theme) -> Self {
         let mut look = Look {
             font: font(theme.font_family.clone()),
@@ -59,13 +90,36 @@ impl Look {
             selection: theme.selection,
             caret: theme.caret,
             border: theme.border,
+            bold: false,
+            tok: [
+                theme.magenta,
+                theme.green,
+                theme.muted_foreground,
+                theme.yellow,
+                theme.cyan,
+                theme.blue,
+                theme.red,
+                theme.yellow,
+            ],
+            callout: [
+                theme.blue,
+                theme.green,
+                theme.yellow,
+                theme.red,
+                theme.muted_foreground,
+            ],
             key: 0,
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         theme.font_family.hash(&mut h);
         theme.mono_font_family.hash(&mut h);
         f32::from(look.size).to_bits().hash(&mut h);
-        for c in [look.fg, look.muted, look.link, look.code_bg, look.selection] {
+        for c in look
+            .tok
+            .iter()
+            .chain(look.callout.iter())
+            .chain([look.fg, look.muted, look.link, look.code_bg, look.selection].iter())
+        {
             for v in [c.h, c.s, c.l, c.a] {
                 v.to_bits().hash(&mut h);
             }
@@ -92,9 +146,101 @@ pub struct Cached {
     pub line_height: Pixels,
     pub pad_top: Pixels,
     pub height: Pixels,
+    /// The drawn parts of a rendered code block, table or callout (on the
+    /// first line of its unit).
+    pub block: Option<Rc<BlockLayout>>,
+    /// A drawing or an image painted in place of the text.
+    pub ext: Option<Ext>,
+    /// Not to be reused next frame (an image may finish loading).
+    pub volatile: bool,
+    /// A later line of a rendered block: it takes no room.
+    pub member: bool,
+}
+
+/// What an external block paints.
+#[derive(Clone)]
+pub enum Ext {
+    Canvas {
+        id: String,
+        scene: Arc<Scene>,
+        extent: Extent,
+        size: Size<Pixels>,
+    },
+    Image {
+        data: Arc<RenderImage>,
+        size: Size<Pixels>,
+    },
 }
 
 impl Cached {
+    /// A later line of a rendered block.
+    pub fn member(range: Range<usize>) -> Cached {
+        Cached {
+            display: display_map::placeholder(range),
+            kind: LineKind::Blank,
+            links: Vec::new(),
+            prefix: None,
+            plen: 0,
+            indent: px(0.0),
+            body: WrappedLine::default(),
+            line_height: px(0.0),
+            pad_top: px(0.0),
+            height: px(0.0),
+            block: None,
+            ext: None,
+            volatile: false,
+            member: true,
+        }
+    }
+
+    /// The first line of a rendered block: `layout` is drawn in its place.
+    pub fn block(range: Range<usize>, layout: BlockLayout) -> Cached {
+        let gap = px(BLOCK_GAP);
+        Cached {
+            display: display_map::placeholder(range),
+            kind: LineKind::Blank,
+            links: Vec::new(),
+            prefix: None,
+            plen: 0,
+            indent: px(0.0),
+            body: WrappedLine::default(),
+            line_height: line_height_for(px(16.0)),
+            pad_top: gap,
+            height: gap + layout.height + gap,
+            block: Some(Rc::new(layout)),
+            ext: None,
+            volatile: false,
+            member: false,
+        }
+    }
+
+    /// Text shaped on its own (labels, code lines, cells): `display` maps its
+    /// offsets to the source.
+    pub fn text(display: DisplayLine, body: WrappedLine, line_height: Pixels) -> Cached {
+        let rows = body.wrap_boundaries().len() + 1;
+        Cached {
+            display,
+            kind: LineKind::Paragraph,
+            links: Vec::new(),
+            prefix: None,
+            plen: 0,
+            indent: px(0.0),
+            body,
+            line_height,
+            pad_top: px(0.0),
+            height: line_height * rows,
+            block: None,
+            ext: None,
+            volatile: false,
+            member: false,
+        }
+    }
+
+    /// The width of the text on its widest row, unwrapped.
+    pub fn text_width(&self) -> Pixels {
+        self.indent + self.body.unwrapped_layout.width
+    }
+
     /// Rows the line wraps to.
     pub fn rows(&self) -> usize {
         self.body.wrap_boundaries().len() + 1
@@ -153,6 +299,9 @@ impl Cached {
 
     /// Paint the text with its origin at `origin`.
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        if let Some(b) = &self.block {
+            return b.paint(origin, window, cx);
+        }
         let lh = self.line_height;
         if let Some(p) = &self.prefix {
             p.paint_background(origin, lh, TextAlign::Left, None, window, cx)
@@ -219,7 +368,7 @@ fn run_for(len: usize, st: &Style, kind: &LineKind, look: &Look, marked: bool) -
     } else {
         look.font.clone()
     };
-    if st.bold || matches!(kind, LineKind::Heading(_)) {
+    if st.bold || look.bold || matches!(kind, LineKind::Heading(_)) {
         f.weight = FontWeight::BOLD;
     }
     if st.italic {
@@ -285,10 +434,101 @@ fn split_runs(runs: Vec<TextRun>, at: usize) -> (Vec<TextRun>, Vec<TextRun>) {
     (a, b)
 }
 
+/// What the note around a line provides: its drawings and where its images
+/// live.
+#[derive(Clone, Default)]
+pub struct Env {
+    pub scenes: Scenes,
+    pub images: Option<Rc<Resolver>>,
+    /// The folder of the note (images are found relative to it).
+    pub note_dir: PathBuf,
+    /// Shaping for the screen (an asset that finishes loading redraws the
+    /// editor), not for a probe.
+    pub draw: bool,
+}
+
+/// Space above and below a rendered code block, table or callout.
+const BLOCK_GAP: f32 = 4.0;
+
+/// Room around an inline drawing or image.
+const BLOCK_MARGIN: f32 = 6.0;
+/// Height of the buttons under a drawing.
+pub const BUTTONS_H: f32 = 30.0;
+
+fn external(
+    window: &mut Window,
+    cx: &mut App,
+    env: &Env,
+    kind: &LineKind,
+    width: Pixels,
+) -> Option<(Ext, Pixels)> {
+    match kind {
+        LineKind::Canvas { id } => {
+            let scene = env.scenes.get(id)?.clone();
+            // A drawing with nothing in it yet still gets a box to click.
+            let extent = scene_extent(&scene).unwrap_or(Extent {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 400.0,
+                y1: 80.0,
+            });
+            let (nw, nh) = (
+                extent.width().max(1.0) as f32,
+                extent.height().max(1.0) as f32,
+            );
+            let max = f32::from(width).min(crate::canvas_plugin::MAX_CANVAS_WIDTH);
+            let s = (max / nw).min(1.0);
+            let size = gpui_kit::size(px(nw * s), px(nh * s));
+            let h = px(BLOCK_MARGIN * 2.0) + size.height + px(BUTTONS_H);
+            Some((
+                Ext::Canvas {
+                    id: id.clone(),
+                    scene,
+                    extent,
+                    size,
+                },
+                h,
+            ))
+        }
+        LineKind::Image(img) if !img.remote => {
+            let path = env.images.as_ref()?.resolve(&env.note_dir, img)?;
+            let res = Resource::Path(Arc::from(path.as_path()));
+            let data = if env.draw {
+                window.use_asset::<ImgResourceLoader>(&res, cx)
+            } else {
+                window.get_asset::<ImgResourceLoader>(&res, cx)
+            };
+            let data = data?.ok()?;
+            let natural = data.size(0);
+            let (nw, nh) = (natural.width.0 as f32, natural.height.0 as f32);
+            if nw < 1.0 || nh < 1.0 {
+                return None;
+            }
+            let (mut w, mut h) = match (img.width, img.height) {
+                (Some(w), Some(h)) => (w as f32, h as f32),
+                (Some(w), None) => (w as f32, w as f32 * nh / nw),
+                _ => (nw, nh),
+            };
+            let max = f32::from(width);
+            if w > max {
+                h *= max / w;
+                w = max;
+            }
+            let size = gpui_kit::size(px(w), px(h));
+            let height = size.height + px(BLOCK_MARGIN * 2.0);
+            Some((Ext::Image { data, size }, height))
+        }
+        _ => None,
+    }
+}
+
 /// Shape line `k` of the paragraph text `para`. `marked` is the IME
 /// composition (a source range of the line), underlined when `active`.
+#[allow(clippy::too_many_arguments)]
 pub fn shape(
     window: &mut Window,
+    cx: &mut App,
+    env: &Env,
     look: &Look,
     para: &str,
     k: usize,
@@ -302,9 +542,46 @@ pub fn shape(
     let origin = infos[k].range.start;
     let line = &para[infos[k].range.clone()];
     let spec = specs.into_iter().nth(k).expect("line k").rebase(origin);
+    shape_spec(window, cx, env, look, line, spec, active, width, marked)
+}
+
+/// A line of inline text with no block syntax (a table cell, a callout
+/// title).
+pub fn shape_inline(
+    window: &mut Window,
+    cx: &mut App,
+    env: &Env,
+    look: &Look,
+    text: &str,
+    width: Pixels,
+) -> Cached {
+    let spec = markdown::spec_inline(text);
+    shape_spec(window, cx, env, look, text, spec, false, width, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_spec(
+    window: &mut Window,
+    cx: &mut App,
+    env: &Env,
+    look: &Look,
+    line: &str,
+    spec: markdown::LineSpec,
+    active: bool,
+    width: Pixels,
+    marked: Option<&Range<usize>>,
+) -> Cached {
     let display = display_map::build(line, &spec, active);
     let size = font_size_for(&spec.kind, look.size);
     let lh = line_height_for(size);
+    let ext = if active {
+        None
+    } else {
+        external(window, cx, env, &spec.kind, width)
+    };
+    // Images are volatile even while they load or when the file is missing:
+    // the file may appear.
+    let volatile = ext.is_some() || (!active && matches!(spec.kind, LineKind::Image(_)));
 
     let mut runs: Vec<TextRun> = Vec::new();
     for (r, st) in &display.segments {
@@ -376,6 +653,10 @@ pub fn shape(
         (LineKind::Fence, false) => lh * 0.45,
         _ => lh * rows,
     };
+    let (pad_top, text_height) = match &ext {
+        Some((_, h)) => (px(0.0), *h),
+        None => (pad_top, text_height),
+    };
     Cached {
         display,
         kind: spec.kind,
@@ -387,5 +668,9 @@ pub fn shape(
         line_height: lh,
         pad_top,
         height: pad_top + text_height,
+        block: None,
+        ext: ext.map(|(e, _)| e),
+        volatile,
+        member: false,
     }
 }
