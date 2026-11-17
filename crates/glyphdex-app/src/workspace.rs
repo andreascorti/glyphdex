@@ -3662,13 +3662,32 @@ mod ui_tests {
         if let Some(p) = std::env::var_os("GLYPHDEX_PERF_FILE") {
             notes.push(("real.md".into(), fs::read_to_string(p).expect("perf file")));
         }
+        // `PERF_POPUP=1`: 700 more notes in the dex and, after the plain loop,
+        // a loop with the completion popup open (typing and deleting a letter
+        // in `[[no`).
+        let popup_mode = std::env::var_os("PERF_POPUP").is_some();
+        let extra: Vec<(String, String)> = if popup_mode {
+            (0..700)
+                .map(|i| {
+                    (
+                        format!("Folder {}/note {i} about things.md", i % 20),
+                        "x\n".into(),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         for (name, text) in notes {
-            let f = setup(cx, "perf", &[(name.as_str(), text.as_str())]);
+            let mut files: Vec<(&str, &str)> = vec![(name.as_str(), text.as_str())];
+            files.extend(extra.iter().map(|(n, t)| (n.as_str(), t.as_str())));
+            let f = setup(cx, "perf", &files);
             with_ws(cx, &f, |ws, window, cx| {
                 if std::env::var_os("PERF_SOURCE").is_some() {
                     ws.config.edit_mode = EditMode::Source;
                 }
-                ws.open(0, window, cx);
+                let at = ws.files.iter().position(|f| f.rel == name).expect("note");
+                ws.open(at, window, cx);
                 ws.toggle_mode(window, cx);
             });
             cx.run_until_parked();
@@ -3704,6 +3723,35 @@ mod ui_tests {
                 "PERF {name}: {} KB, {per:.2} ms per keystroke",
                 text.len() / 1024
             );
+            if popup_mode {
+                cx.simulate_keystrokes(f.window, "enter");
+                // Without a popup: the same letter and Backspace in prose.
+                cx.simulate_input(f.window, "no");
+                let t = std::time::Instant::now();
+                for _ in 0..n / 2 {
+                    cx.simulate_input(f.window, "t");
+                    cx.run_until_parked();
+                    cx.simulate_keystrokes(f.window, "backspace");
+                    cx.run_until_parked();
+                }
+                let base = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                eprintln!("PERF-NOPOPUP {name}: {base:.2} ms per keystroke (letter + Backspace)");
+                cx.simulate_keystrokes(f.window, "backspace backspace");
+                cx.simulate_input(f.window, "[[no");
+                cx.run_until_parked();
+                let open = popup(cx, &f).is_some();
+                let t = std::time::Instant::now();
+                for _ in 0..n / 2 {
+                    cx.simulate_input(f.window, "t");
+                    cx.run_until_parked();
+                    cx.simulate_keystrokes(f.window, "backspace");
+                    cx.run_until_parked();
+                }
+                let per = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                eprintln!(
+                    "PERF-POPUP {name}: popup open={open}, {per:.2} ms per keystroke (700 notes)"
+                );
+            }
         }
     }
 
@@ -4694,7 +4742,7 @@ mod ui_tests {
             cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(5));
             got = popup(cx, &f);
-            if got.is_some() {
+            if got.as_ref().is_some_and(|(items, _)| !items.is_empty()) {
                 break;
             }
         }

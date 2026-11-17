@@ -29,7 +29,7 @@ use nucleo_matcher::{
 };
 
 /// Most candidates shown.
-pub const MAX_RESULTS: usize = 10;
+pub const MAX_RESULTS: usize = 8;
 
 /// What a candidate is, for its icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +90,9 @@ struct Note {
     folder: String,
     mtime: i64,
     stem_key: String,
+    /// The lower-cased title and path (no extension), for matching.
+    lower_title: String,
+    lower_path: String,
 }
 
 #[derive(Debug, Clone)]
@@ -126,34 +129,63 @@ fn pattern(q: &str) -> Pattern {
     Pattern::parse(q, CaseMatching::Smart, Normalization::Smart)
 }
 
-/// How a query matched a text: prefix (best), fuzzy, with the matched chars.
+/// How a query matched a text: prefix (best) or fuzzy, and how well.
 struct Hit {
     tier: u8,
     score: u32,
     chars: Vec<usize>,
 }
 
-fn match_text(p: &Pattern, matcher: &mut Matcher, q: &str, hay: &str, path: bool) -> Option<Hit> {
-    let (ql, hl) = (q.to_lowercase(), hay.to_lowercase());
-    if hl.starts_with(&ql) {
+/// Score `hay` against the query without collecting the matched letters
+/// (that is done for the few candidates that are shown, see [`fill_matches`]).
+/// `ql` is the lower-cased query, `hay_lower` the lower-cased `hay`.
+fn match_text(
+    p: &Pattern,
+    matcher: &mut Matcher,
+    ql: &str,
+    hay: &str,
+    hay_lower: &str,
+) -> Option<Hit> {
+    if hay_lower.starts_with(ql) {
         return Some(Hit {
             tier: 0,
             score: 10_000u32.saturating_sub(hay.len() as u32),
-            chars: (0..q.chars().count()).collect(),
+            chars: Vec::new(),
         });
     }
     let mut buf = Vec::new();
-    let mut idx = Vec::new();
-    let hay32 = Utf32Str::new(hay, &mut buf);
-    let _ = path;
-    let score = p.indices(hay32, matcher, &mut idx)?;
-    idx.sort_unstable();
-    idx.dedup();
+    let score = p.score(Utf32Str::new(hay, &mut buf), matcher)?;
     Some(Hit {
         tier: 1,
         score,
-        chars: idx.into_iter().map(|i| i as usize).collect(),
+        chars: Vec::new(),
     })
+}
+
+/// The matched letters of the candidates that are shown, for highlighting.
+fn fill_matches(q: &str, items: &mut [Candidate]) {
+    let q = q.trim().trim_start_matches('#');
+    if q.is_empty() {
+        return;
+    }
+    let ql = q.to_lowercase();
+    let p = pattern(q);
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    for c in items {
+        if c.label.to_lowercase().starts_with(&ql) {
+            c.matches = (0..q.chars().count()).collect();
+            continue;
+        }
+        let mut buf = Vec::new();
+        let mut idx = Vec::new();
+        if p.indices(Utf32Str::new(&c.label, &mut buf), &mut matcher, &mut idx)
+            .is_some()
+        {
+            idx.sort_unstable();
+            idx.dedup();
+            c.matches = idx.into_iter().map(|i| i as usize).collect();
+        }
+    }
 }
 
 fn walk(dir: &Path, root: &Path, depth: usize, out: &mut Vec<Attach>) {
@@ -256,6 +288,8 @@ impl DexIndex {
             .map(|f| {
                 let title = title_of(&f.rel).to_string();
                 Note {
+                    lower_title: title.to_lowercase(),
+                    lower_path: f.rel.strip_suffix(".md").unwrap_or(&f.rel).to_lowercase(),
                     stem_key: title.to_lowercase(),
                     folder: folder_of(&f.rel),
                     title,
@@ -315,16 +349,17 @@ impl DexIndex {
             c
         });
         let q = q.trim();
+        let ql = q.to_lowercase();
         let p = pattern(q);
         let mut scored: Vec<(u8, u32, &Note, Vec<usize>)> = Vec::new();
         for n in &self.notes {
             if q.is_empty() {
                 scored.push((0, 0, n, Vec::new()));
-            } else if let Some(h) = match_text(&p, &mut matcher, q, &n.title, false) {
+            } else if let Some(h) = match_text(&p, &mut matcher, &ql, &n.title, &n.lower_title) {
                 scored.push((h.tier, h.score, n, h.chars));
             } else {
                 let path = n.rel.strip_suffix(".md").unwrap_or(&n.rel);
-                if let Some(h) = match_text(&p, &mut path_matcher, q, path, true) {
+                if let Some(h) = match_text(&p, &mut path_matcher, &ql, path, &n.lower_path) {
                     scored.push((2, h.score, n, Vec::new()));
                 }
             }
@@ -335,7 +370,7 @@ impl DexIndex {
                 .then(b.2.mtime.cmp(&a.2.mtime))
                 .then_with(|| a.2.title.cmp(&b.2.title))
         });
-        scored
+        let mut out: Vec<Candidate> = scored
             .into_iter()
             .take(MAX_RESULTS)
             .map(|(_, _, n, chars)| Candidate {
@@ -350,7 +385,9 @@ impl DexIndex {
                 matches: chars,
                 file: None,
             })
-            .collect()
+            .collect();
+        fill_matches(q, &mut out);
+        out
     }
 
     fn embed_candidates(&self, q: &str) -> Vec<Candidate> {
@@ -371,15 +408,18 @@ impl DexIndex {
         let mut rows: Vec<Row> = Vec::new();
         let mut matcher = Matcher::new(Config::DEFAULT);
         let q = q.trim();
+        let ql = q.to_lowercase();
         let p = pattern(q);
-        let hit = |matcher: &mut Matcher, label: &str| -> Option<(u8, u32, Vec<usize>)> {
-            if q.is_empty() {
-                return Some((0, 0, Vec::new()));
-            }
-            match_text(&p, matcher, q, label, false).map(|h| (h.tier, h.score, h.chars))
-        };
+        let hit =
+            |matcher: &mut Matcher, label: &str, lower: &str| -> Option<(u8, u32, Vec<usize>)> {
+                if q.is_empty() {
+                    return Some((0, 0, Vec::new()));
+                }
+                match_text(&p, matcher, &ql, label, lower).map(|h| (h.tier, h.score, h.chars))
+            };
         for a in atts.iter() {
-            let Some((tier, score, chars)) = hit(&mut matcher, &a.name) else {
+            let Some((tier, score, chars)) = hit(&mut matcher, &a.name, &a.name.to_lowercase())
+            else {
                 continue;
             };
             rows.push(Row {
@@ -404,7 +444,7 @@ impl DexIndex {
             });
         }
         for n in &self.notes {
-            let Some((tier, score, chars)) = hit(&mut matcher, &n.title) else {
+            let Some((tier, score, chars)) = hit(&mut matcher, &n.title, &n.lower_title) else {
                 continue;
             };
             let drawing = n.rel.ends_with(".excalidraw.md");
@@ -431,7 +471,9 @@ impl DexIndex {
                 .then(b.mtime.cmp(&a.mtime))
                 .then_with(|| a.c.label.cmp(&b.c.label))
         });
-        rows.into_iter().take(MAX_RESULTS).map(|r| r.c).collect()
+        let mut out: Vec<Candidate> = rows.into_iter().take(MAX_RESULTS).map(|r| r.c).collect();
+        fill_matches(q, &mut out);
+        out
     }
 
     fn md_link_candidates(&self, q: &str, current: Option<&str>) -> Vec<Candidate> {
@@ -439,6 +481,7 @@ impl DexIndex {
             .and_then(|c| c.rsplit_once('/'))
             .map_or("", |(d, _)| d);
         let q = q.trim();
+        let ql = q.to_lowercase();
         let mut matcher = Matcher::new(Config::DEFAULT);
         let p = pattern(q);
         let atts = self.attachments();
@@ -472,9 +515,9 @@ impl DexIndex {
             } else {
                 // The typed text may be a path start: match it against the
                 // link text, then the name.
-                match match_text(&p, &mut matcher, q, &link, true) {
+                match match_text(&p, &mut matcher, &ql, &link, &link.to_lowercase()) {
                     Some(h) if h.tier == 0 => (0, h.score, Vec::new()),
-                    _ => match match_text(&p, &mut matcher, q, name, false) {
+                    _ => match match_text(&p, &mut matcher, &ql, name, &name.to_lowercase()) {
                         Some(h) => (h.tier.max(1), h.score, Vec::new()),
                         None => continue,
                     },
@@ -500,11 +543,14 @@ impl DexIndex {
                 .then(b.2.cmp(&a.2))
                 .then_with(|| a.3.insert.cmp(&b.3.insert))
         });
-        rows.into_iter().take(MAX_RESULTS).map(|r| r.3).collect()
+        let mut out: Vec<Candidate> = rows.into_iter().take(MAX_RESULTS).map(|r| r.3).collect();
+        fill_matches(q, &mut out);
+        out
     }
 
     fn tag_candidates(&self, q: &str) -> Vec<Candidate> {
         let q = q.trim().trim_start_matches('#');
+        let ql = q.to_lowercase();
         let mut matcher = Matcher::new(Config::DEFAULT);
         let p = pattern(q);
         type Row<'a> = (u8, usize, u32, &'a (String, usize), Vec<usize>);
@@ -512,7 +558,7 @@ impl DexIndex {
         for t in &self.tags {
             if q.is_empty() {
                 rows.push((0, t.1, 0, t, Vec::new()));
-            } else if let Some(h) = match_text(&p, &mut matcher, q, &t.0, false) {
+            } else if let Some(h) = match_text(&p, &mut matcher, &ql, &t.0, &t.0.to_lowercase()) {
                 // A nested tag also matches by its last part.
                 rows.push((h.tier, t.1, h.score, t, h.chars));
             }
@@ -525,7 +571,8 @@ impl DexIndex {
                 .then(b.2.cmp(&a.2))
                 .then_with(|| a.3.0.cmp(&b.3.0))
         });
-        rows.into_iter()
+        let mut out: Vec<Candidate> = rows
+            .into_iter()
             .take(MAX_RESULTS)
             .map(|(_, _, _, t, chars)| Candidate {
                 label: t.0.clone(),
@@ -535,7 +582,9 @@ impl DexIndex {
                 matches: chars,
                 file: None,
             })
-            .collect()
+            .collect();
+        fill_matches(q, &mut out);
+        out
     }
 
     /// The headings of `rel`, from the cache; asks a thread to read them on a
@@ -583,32 +632,33 @@ impl DexIndex {
             }
         };
         let q = q.trim();
+        let ql = q.to_lowercase();
         let mut matcher = Matcher::new(Config::DEFAULT);
         let p = pattern(q);
         let mut rows: Vec<(u8, u32, usize, String, Vec<usize>)> = Vec::new();
         for (i, h) in list.into_iter().enumerate() {
             if q.is_empty() {
                 rows.push((0, 0, i, h, Vec::new()));
-            } else if let Some(hit) = match_text(&p, &mut matcher, q, &h, false) {
+            } else if let Some(hit) = match_text(&p, &mut matcher, &ql, &h, &h.to_lowercase()) {
                 rows.push((hit.tier, hit.score, i, h, hit.chars));
             }
         }
         // Document order for ties and for an empty query.
         rows.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-        (
-            rows.into_iter()
-                .take(MAX_RESULTS)
-                .map(|(_, _, _, h, chars)| Candidate {
-                    insert: h.clone(),
-                    label: h,
-                    detail: String::new(),
-                    icon: Icon::Heading,
-                    matches: chars,
-                    file: None,
-                })
-                .collect(),
-            loading,
-        )
+        let mut out: Vec<Candidate> = rows
+            .into_iter()
+            .take(MAX_RESULTS)
+            .map(|(_, _, _, h, chars)| Candidate {
+                insert: h.clone(),
+                label: h,
+                detail: String::new(),
+                icon: Icon::Heading,
+                matches: chars,
+                file: None,
+            })
+            .collect();
+        fill_matches(q, &mut out);
+        (out, loading)
     }
 }
 
@@ -621,13 +671,14 @@ impl Default for DexIndex {
 /// Rank a fixed list of (name, detail) by a query.
 fn rank_list(q: &str, items: &[(&str, &str)], icon: Icon) -> Vec<Candidate> {
     let q = q.trim();
+    let ql = q.to_lowercase();
     let mut matcher = Matcher::new(Config::DEFAULT);
     let p = pattern(q);
     let mut rows: Vec<(u8, u32, usize, Candidate)> = Vec::new();
     for (i, (name, detail)) in items.iter().enumerate() {
         let (tier, score, chars) = if q.is_empty() {
             (0, 0, Vec::new())
-        } else if let Some(h) = match_text(&p, &mut matcher, q, name, false) {
+        } else if let Some(h) = match_text(&p, &mut matcher, &ql, name, &name.to_lowercase()) {
             (h.tier, h.score, h.chars)
         } else {
             continue;
@@ -647,7 +698,9 @@ fn rank_list(q: &str, items: &[(&str, &str)], icon: Icon) -> Vec<Candidate> {
         ));
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    rows.into_iter().take(MAX_RESULTS).map(|r| r.3).collect()
+    let mut out: Vec<Candidate> = rows.into_iter().take(MAX_RESULTS).map(|r| r.3).collect();
+    fill_matches(q, &mut out);
+    out
 }
 
 /// What the two editors share: the dex snapshot, whether completion is on,
@@ -920,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn at_most_ten_results() {
+    fn at_most_eight_results() {
         let files: Vec<(String, i64)> = (0..50).map(|i| (format!("note {i}.md"), i)).collect();
         let refs: Vec<(&str, i64)> = files.iter().map(|(r, m)| (r.as_str(), *m)).collect();
         let s = dex(&refs, &[]);
