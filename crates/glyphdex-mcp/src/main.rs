@@ -1,7 +1,7 @@
 //! glyphdex-mcp: an MCP server over stdio, so an AI assistant can create and
 //! edit notes, tasks and drawings in a Glyphdex vault.
 //!
-//! Usage: `glyphdex-mcp [--dex <path>] [--read-only]`. Without `--dex`
+//! Usage: `glyphdex-mcp [--dex <path>] [--read-only] [--type-rules <file.json>]`. Without `--dex`
 //! (or the older `--vault`): `GLYPHDEX_DEX`, then the dex chosen in Glyphdex
 //! Settings.
 //! Messages are newline-delimited JSON-RPC 2.0 on stdin/stdout; logs go to
@@ -20,7 +20,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "usage: glyphdex-mcp [--dex <path>] [--read-only]\n  without --dex: GLYPHDEX_DEX, then the dex chosen in Glyphdex Settings"
+            "usage: glyphdex-mcp [--dex <path>] [--read-only] [--type-rules <file.json>]\n  --type-rules: JSON array of {{folder, type}} for okf_index and okf_read\n  without --dex: GLYPHDEX_DEX, then the dex chosen in Glyphdex Settings"
         );
         return;
     }
@@ -47,7 +47,26 @@ fn main() {
         vault.root().display(),
         if read_only { "read-only" } else { "read-write" }
     );
-    let mut server = protocol::Server::new(tools::Tools::new(vault, read_only));
+    let type_rules = match args
+        .iter()
+        .position(|a| a == "--type-rules")
+        .map(|i| args.get(i + 1))
+    {
+        None => Default::default(),
+        Some(None) => {
+            eprintln!("glyphdex-mcp: --type-rules needs a file");
+            std::process::exit(2);
+        }
+        Some(Some(p)) => match tools::load_type_rules(std::path::Path::new(p)) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("glyphdex-mcp: --type-rules {p}: {e}");
+                std::process::exit(2);
+            }
+        },
+    };
+    let mut server =
+        protocol::Server::new(tools::Tools::new(vault, read_only).with_type_rules(type_rules));
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {

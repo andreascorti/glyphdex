@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::provenance;
 use chrono::NaiveDate;
+use glyphdex_core::okf::{self, AssetRef, IndexEntry, Sidecar, TypeRules};
 use glyphdex_core::{Index, Note, Vault, edit_view, note_ops};
 use glyphdex_draw::layout::{self, Intent};
 use serde_json::{Value, json};
@@ -20,10 +21,29 @@ use serde_json::{Value, json};
 /// Largest content a single call may add.
 const MAX_CONTENT: usize = 512 * 1024;
 
+/// Reads `--type-rules`: a JSON array of `{folder, type}`.
+pub fn load_type_rules(path: &Path) -> Result<TypeRules, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let list = v
+        .as_array()
+        .ok_or("expected a JSON array of {folder, type}")?;
+    let mut rules = Vec::new();
+    for r in list {
+        let get = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
+        match (get("folder"), get("type")) {
+            (Some(f), Some(t)) => rules.push((f, t)),
+            _ => return Err("each rule needs string `folder` and `type`".into()),
+        }
+    }
+    Ok(TypeRules::new(rules))
+}
+
 pub struct Tools {
     vault: Vault,
     index: Option<Index>,
     read_only: bool,
+    type_rules: TypeRules,
 }
 
 type Out = Result<String, String>;
@@ -151,6 +171,44 @@ impl Tools {
             vault,
             index: None,
             read_only,
+            type_rules: TypeRules::default(),
+        }
+    }
+
+    /// Folder to OKF type rules (`--type-rules`), used by the okf tools.
+    pub fn with_type_rules(mut self, rules: TypeRules) -> Self {
+        self.type_rules = rules;
+        self
+    }
+
+    /// Records an event in the note's sidecar. A failure never fails the
+    /// tool call: it comes back as a sentence to append to the result.
+    fn record_event(&self, rel: &str, agent: &str, kind: &str, summary: &str) -> String {
+        let go = || -> std::io::Result<()> {
+            let mut sc = Sidecar::load(&self.vault, rel)?;
+            sc.record_event(&provenance::now(), agent, kind, summary);
+            sc.save(&self.vault, rel)
+        };
+        match go() {
+            Ok(()) => String::new(),
+            Err(e) => format!(" (note: the OKF sidecar event was not recorded: {e})"),
+        }
+    }
+
+    /// Sidecar event for an edit of an existing note, unless the note carries
+    /// its own `generated` block (then the frontmatter already says who).
+    fn record_edit(
+        &self,
+        rel: &str,
+        before: &str,
+        agent: &str,
+        kind: &str,
+        summary: &str,
+    ) -> String {
+        if provenance::has_generated(before) {
+            String::new()
+        } else {
+            self.record_event(rel, agent, kind, summary)
         }
     }
 
@@ -277,6 +335,97 @@ impl Tools {
             .join("\n"))
     }
 
+    /// The generated `index.md` of a folder: its notes (by title) and its
+    /// subfolders, from the OKF concepts.
+    pub fn okf_index(&self, args: &Value) -> Out {
+        let folder = folder_path(opt_str(args, "folder").unwrap_or(""))?;
+        if !folder.is_empty() {
+            self.inside(&folder)?;
+        }
+        let prefix = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        let files = self.vault.scan().map_err(|e| e.to_string())?;
+        let mut notes: Vec<IndexEntry> = Vec::new();
+        let mut dirs: Vec<String> = Vec::new();
+        for f in files.iter().filter(|f| f.rel.starts_with(&prefix)) {
+            let rest = &f.rel[prefix.len()..];
+            if let Some((dir, _)) = rest.split_once('/') {
+                if !dirs.iter().any(|d| d == dir) {
+                    dirs.push(dir.to_string());
+                }
+                continue;
+            }
+            let Ok(text) = self.vault.read(&f.rel) else {
+                continue;
+            };
+            let c = self.concept(&f.rel, &text);
+            notes.push(IndexEntry {
+                section: None,
+                title: c.frontmatter.title.clone().unwrap_or_default(),
+                url: format!("/{}", f.rel).replace('#', "%23"),
+                description: c.frontmatter.description.clone(),
+            });
+        }
+        if notes.is_empty() && dirs.is_empty() {
+            return Err(format!(
+                "no notes in `{folder}` (use list_notes to find folders)"
+            ));
+        }
+        notes.sort_by_key(|e| e.title.to_lowercase());
+        dirs.sort_by_key(|d| d.to_lowercase());
+        let mut entries: Vec<IndexEntry> = dirs
+            .into_iter()
+            .map(|d| IndexEntry {
+                section: Some("Folders".into()),
+                url: format!("/{prefix}{d}/"),
+                title: d,
+                description: None,
+            })
+            .collect();
+        for mut n in notes {
+            n.section = Some("Notes".into());
+            entries.push(n);
+        }
+        let name = folder.rsplit('/').next().unwrap_or("");
+        Ok(okf::render_index(name, &entries, folder.is_empty()))
+    }
+
+    fn concept(&self, rel: &str, text: &str) -> okf::OkfConcept {
+        let note = Note::parse(text);
+        let sc = Sidecar::load(&self.vault, rel).ok();
+        okf::concept_for(rel, &note, &self.type_rules, sc.as_ref())
+    }
+
+    /// The note as an OKF concept: derived frontmatter, body with wikilinks
+    /// translated to markdown links, then the assets it references.
+    pub fn okf_read(&self, args: &Value) -> Out {
+        let rel = note_path(str_arg(args, "path")?)?;
+        let text = self.read(&rel)?;
+        let c = self.concept(&rel, &text);
+        let files = self.vault.scan().map_err(|e| e.to_string())?;
+        let resolver = okf::resolver_for(&files);
+        let (body, assets) = okf::translate_body(&c.body, &rel, &resolver);
+        let mut out = format!("{}{body}", c.frontmatter.to_block());
+        if !assets.is_empty() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("\nReferenced assets:\n");
+            for a in &assets {
+                match a {
+                    AssetRef::Image { target, .. } => {
+                        out.push_str(&format!("- image: {target}\n"));
+                    }
+                    AssetRef::Drawing(id) => out.push_str(&format!("- drawing: {id}\n")),
+                }
+            }
+        }
+        Ok(out)
+    }
+
     // ----- write tools ---------------------------------------------------
 
     pub fn create_note(&self, args: &Value) -> Out {
@@ -320,7 +469,8 @@ impl Tools {
         }
         let text = provenance::new_note(content, &tags, &agent, &provenance::now(), &sources);
         self.write(&rel, &text)?;
-        Ok(format!("created {rel}"))
+        let note = self.record_event(&rel, &agent, "created", "note created");
+        Ok(format!("created {rel}{note}"))
     }
 
     pub fn append_section(&self, args: &Value) -> Out {
@@ -363,7 +513,14 @@ impl Tools {
         };
         let out = provenance::refresh_generated(&out, &agent, &provenance::now());
         self.write(&rel, &out)?;
-        Ok(format!("added to {rel} {where_}"))
+        let note = self.record_edit(
+            &rel,
+            &text,
+            &agent,
+            "append_section",
+            &format!("added {where_}"),
+        );
+        Ok(format!("added to {rel} {where_}{note}"))
     }
 
     pub fn add_task(&self, args: &Value) -> Out {
@@ -444,7 +601,14 @@ impl Tools {
         if to_inbox {
             return Ok(format!("added task to the Inbox (shown on Home): {line}"));
         }
-        Ok(format!("added task to {rel}: {line}"))
+        let note = self.record_edit(
+            &rel,
+            &text,
+            &agent,
+            "add_task",
+            &format!("added task: {desc}"),
+        );
+        Ok(format!("added task to {rel}: {line}{note}"))
     }
 
     pub fn insert_drawing(&self, args: &Value) -> Out {
@@ -469,8 +633,15 @@ impl Tools {
             .ok_or("could not add the drawing (is the note's frontmatter valid YAML?)")?;
         let out = provenance::refresh_generated(&out, &agent, &provenance::now());
         self.write(&rel, &out)?;
+        let note = self.record_edit(
+            &rel,
+            &text,
+            &agent,
+            "insert_drawing",
+            &format!("added drawing {id}"),
+        );
         Ok(format!(
-            "added drawing `{id}` to {rel} ({} boxes, {} arrows); the user can open and edit it in Glyphdex",
+            "added drawing `{id}` to {rel} ({} boxes, {} arrows); the user can open and edit it in Glyphdex{note}",
             intent.nodes.len(),
             intent.edges.len()
         ))
@@ -482,6 +653,8 @@ impl Tools {
             "list_notes" => self.list_notes(args),
             "read_note" => self.read_note(args),
             "search_notes" => self.search_notes(args),
+            "okf_index" => self.okf_index(args),
+            "okf_read" => self.okf_read(args),
             "create_note" => self.create_note(args),
             "append_section" => self.append_section(args),
             "add_task" => self.add_task(args),
@@ -519,6 +692,20 @@ pub fn definitions() -> Value {
                 "query": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20"}
             }, "required": ["query"]},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "okf_index",
+            "description": "The OKF `index.md` of a folder (root when `folder` is omitted): its subfolders and notes with titles and descriptions. Use it to browse the dex before reading notes.",
+            "inputSchema": {"type": "object", "properties": {
+                "folder": {"type": "string", "description": "Dex folder; omit for the root"}
+            }},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "okf_read",
+            "description": "A note as an OKF concept: derived frontmatter (type, title, description, tags, provenance), the body with [[wikilinks]] turned into markdown links, and a final list of referenced images and drawings.",
+            "inputSchema": {"type": "object", "properties": {"path": path}, "required": ["path"]},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -995,6 +1182,144 @@ mod tests {
     }
 
     #[test]
+    fn okf_read_translates_links_and_lists_assets() {
+        let (_d, t) = tools(&[
+            (
+                "Arch/Alpha.md",
+                "# Alpha\n\nSee [[Beta]] and [[Nope]] and `[[Beta]]`.\n\n![[pic.png]]\n",
+            ),
+            ("Arch/Beta.md", "---\ntype: Decision\n---\nBeta text\n"),
+        ]);
+        let t = t.with_type_rules(TypeRules::new(vec![(
+            "Arch".into(),
+            "Architecture Note".into(),
+        )]));
+        let a = t.okf_read(&json!({"path": "Arch/Alpha"})).unwrap();
+        assert!(
+            a.starts_with("---\ntype: Architecture Note\ntitle: Alpha\n"),
+            "{a}"
+        );
+        assert!(a.contains("[Beta](/Arch/Beta.md)"), "{a}");
+        assert!(a.contains("Nope") && !a.contains("[[Nope]]"), "{a}");
+        assert!(a.contains("`[[Beta]]`"), "code is not translated: {a}");
+        assert!(a.ends_with("Referenced assets:\n- image: pic.png\n"), "{a}");
+        let b = t.okf_read(&json!({"path": "Arch/Beta"})).unwrap();
+        assert!(b.starts_with("---\ntype: Decision\n"), "own type wins: {b}");
+        assert!(!b.contains("Referenced assets"));
+    }
+
+    #[test]
+    fn okf_index_lists_folders_and_notes_sorted() {
+        let (_d, t) = tools(&[
+            ("Zed.md", "Last note\n"),
+            ("Arch/Beta.md", "Beta text\n"),
+            ("Arch/alpha.md", "Alpha text\n"),
+            ("Arch/Deep/C.md", "c\n"),
+            (".hidden/H.md", "h\n"),
+        ]);
+        let root = t.okf_index(&json!({})).unwrap();
+        assert_eq!(
+            root,
+            "---\nokf_version: \"0.2\"\n---\n\n# Folders\n\n* [Arch](/Arch/)\n\n# Notes\n\n* [Zed](/Zed.md) - Last note\n"
+        );
+        let arch = t.okf_index(&json!({"folder": "Arch"})).unwrap();
+        assert_eq!(
+            arch,
+            "# Folders\n\n* [Deep](/Arch/Deep/)\n\n# Notes\n\n* [alpha](/Arch/alpha.md) - Alpha text\n* [Beta](/Arch/Beta.md) - Beta text\n"
+        );
+        assert!(t.okf_index(&json!({"folder": ".hidden"})).is_err());
+        assert!(t.okf_index(&json!({"folder": "../x"})).is_err());
+        assert!(t.okf_index(&json!({"folder": "Missing"})).is_err());
+        assert!(t.okf_read(&json!({"path": "../x"})).is_err());
+        assert!(t.okf_read(&json!({"path": ".hidden/H"})).is_err());
+    }
+
+    #[test]
+    fn okf_tools_work_read_only() {
+        let (d, _) = tools(&[("a.md", "x\n")]);
+        let t = Tools::new(Vault::open(d.path()).unwrap(), true);
+        assert!(t.okf_index(&json!({})).is_ok());
+        assert!(t.okf_read(&json!({"path": "a"})).is_ok());
+    }
+
+    fn events(d: &tempfile::TempDir, rel: &str) -> Vec<String> {
+        let v: Value =
+            serde_json::from_str(&read(d, &format!(".glyphdex/okf/{rel}.json"))).unwrap();
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}:{}",
+                    e["by"].as_str().unwrap(),
+                    e["kind"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn writes_record_sidecar_events_and_leave_the_note_alone() {
+        let human = "---\ntags: [a]\n---\n# H\n\n- [ ] one\n";
+        let (d, t) = tools(&[("h.md", human)]);
+        t.append_section(&json!({"path": "h", "content": "more", "agent": "kiro-crew/x"}))
+            .unwrap();
+        t.add_task(&json!({"path": "h", "text": "two", "agent": "kiro-crew/x"}))
+            .unwrap();
+        t.insert_drawing(&json!({"path": "h", "agent": "kiro-crew/y", "intent": {"nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}], "edges": [{"from": "a", "to": "b"}]}})).unwrap();
+        assert_eq!(
+            events(&d, "h.md"),
+            [
+                "kiro-crew/x:append_section",
+                "kiro-crew/x:add_task",
+                "kiro-crew/y:insert_drawing"
+            ]
+        );
+        let after = read(&d, "h.md");
+        assert!(after.starts_with("---\ntags: [a]\ncanvases:\n"), "{after}");
+        assert!(!after.contains("generated"));
+        t.create_note(&json!({"path": "n", "agent": "kiro-crew/x"}))
+            .unwrap();
+        assert_eq!(events(&d, "n.md"), ["kiro-crew/x:created"]);
+        // The Inbox is not a note: no sidecar for it.
+        t.add_task(&json!({"text": "inbox"})).unwrap();
+        assert!(!d.path().join(".glyphdex/okf/.glyphdex").exists());
+    }
+
+    #[test]
+    fn a_note_with_generated_gets_no_sidecar_event() {
+        let (d, t) = tools(&[(
+            "g.md",
+            "---\ntype: Note\ngenerated: { by: a/1, at: 2026-01-01T00:00:00+00:00 }\n---\nx\n",
+        )]);
+        t.append_section(&json!({"path": "g", "content": "y"}))
+            .unwrap();
+        assert!(!d.path().join(".glyphdex").exists());
+    }
+
+    #[test]
+    fn a_sidecar_failure_does_not_fail_the_call() {
+        let (d, t) = tools(&[("h.md", "# H\n")]);
+        // A file where the sidecar folder should be: every sidecar write fails.
+        std::fs::write(d.path().join(".glyphdex"), "not a dir").unwrap();
+        let r = t
+            .append_section(&json!({"path": "h", "content": "more"}))
+            .unwrap();
+        assert!(
+            r.starts_with("added to h.md at the end")
+                && r.contains("sidecar event was not recorded"),
+            "{r}"
+        );
+        assert_eq!(read(&d, "h.md"), "# H\n\nmore\n");
+        let r = t.create_note(&json!({"path": "c"})).unwrap();
+        assert!(
+            r.starts_with("created c.md") && r.contains("not recorded"),
+            "{r}"
+        );
+    }
+
+    #[test]
     fn every_tool_has_a_schema() {
         let defs = definitions();
         let names: Vec<&str> = defs
@@ -1003,7 +1328,7 @@ mod tests {
             .iter()
             .map(|d| d["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 7);
+        assert_eq!(names.len(), 9);
         for n in names {
             let mut t = tools(&[]).1;
             assert!(!t.call(n, &json!({})).unwrap_err().contains("unknown tool"));

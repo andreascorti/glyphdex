@@ -135,6 +135,11 @@ fn frontmatter(text: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// True when the note's frontmatter has a top level `generated` key.
+pub fn has_generated(text: &str) -> bool {
+    frontmatter(text).is_some_and(|(s, e)| has_key(&text[s..e], "generated"))
+}
+
 fn has_key(lines: &str, key: &str) -> bool {
     lines
         .lines()
