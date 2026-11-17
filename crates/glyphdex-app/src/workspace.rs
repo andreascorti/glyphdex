@@ -242,6 +242,10 @@ pub struct Workspace {
     /// Home's "add a task" field and the due date it will use.
     home_task_input: Entity<InputState>,
     new_task_due: home_view::Due,
+    /// The Home task being edited (path, 1-based line) and its fields.
+    editing_task: Option<(String, usize)>,
+    edit_text: Entity<InputState>,
+    edit_due: Entity<InputState>,
     activity: std::collections::BTreeMap<NaiveDate, u32>,
     notice: Option<String>,
     save_task: Option<Task<()>>,
@@ -342,6 +346,8 @@ impl Workspace {
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
+        let edit_text = cx.new(|cx| InputState::new(window, cx).placeholder("Task"));
+        let edit_due = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
         let home_task_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Add a task to the Inbox, then press Enter")
         });
@@ -390,6 +396,24 @@ impl Workspace {
                     if matches!(event, InputEvent::Change) {
                         let q = state.read(cx).value().to_string();
                         this.run_search(q, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &edit_text,
+                window,
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_task_edit(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &edit_due,
+                window,
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_task_edit(window, cx);
                     }
                 },
             ),
@@ -476,6 +500,9 @@ impl Workspace {
             home_filter: Bucket::Today,
             home_task_input,
             new_task_due: home_view::Due::default_for(Bucket::Today),
+            editing_task: None,
+            edit_text,
+            edit_due,
             activity: Default::default(),
             notice: None,
             save_task: None,
@@ -831,6 +858,56 @@ impl Workspace {
         }
         self.refresh_home();
         cx.notify();
+    }
+
+    /// Change the text and due date of the task on 1-based `line` of `path`
+    /// (a note or the Inbox), keeping its other markers. The open note is
+    /// saved first and reloaded after.
+    pub fn edit_task_in_file(
+        &mut self,
+        path: &str,
+        line: usize,
+        text: &str,
+        due: Option<NaiveDate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(vault) = self.vault.clone() else {
+            return false;
+        };
+        let is_open = self.session.rel.as_deref() == Some(path);
+        if is_open {
+            self.flush_save(cx);
+        }
+        let result = vault.read(path).map_err(|e| e.to_string()).and_then(|src| {
+            let new = task_edit::edit_task(&src, line.saturating_sub(1), text, due)?;
+            vault.write_atomic(path, &new).map_err(|e| e.to_string())?;
+            Ok(new)
+        });
+        match result {
+            Ok(new) => {
+                self.notice = None;
+                if is_open {
+                    self.session = Session::open(Some(path.to_string()), new.clone());
+                    self.load_into_editor(new, window, cx);
+                    self.refresh_note();
+                }
+                if let Some(ix) = self.index.as_mut()
+                    && let Err(e) = ix.sync(&vault)
+                {
+                    eprintln!("glyphdex: index sync failed: {e}");
+                }
+                self.files = sorted_files(&vault);
+                self.refresh_home();
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                self.notice = Some(e);
+                cx.notify();
+                false
+            }
+        }
     }
 
     /// Open the drawing `id` of the open note in the canvas editor.
@@ -3188,6 +3265,179 @@ mod ui_tests {
             // The Inbox is not a note: opening its path just shows Home.
             ws.open_note(rel, window, cx);
             assert_eq!(ws.view, View::Home);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn home_tasks_can_be_edited_in_the_inbox_and_in_notes(cx: &mut TestAppContext) {
+        // Due today, so the task is in the list Home shows first.
+        let today = Local::now().date_naive();
+        let f = setup(
+            cx,
+            "taskedit",
+            &[(
+                "n.md",
+                &format!("# N\n\n- [ ] in a note \u{23eb} \u{1f4c5} {today}\n- [ ] other\n"),
+            )],
+        );
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.go_home(window, cx);
+            ws.home_task_input
+                .update(cx, |s, cx| s.set_value("generic", window, cx));
+            ws.new_task_due = home_view::Due::None;
+            ws.add_inbox_task(window, cx);
+            // Edit the note's task: open the editor, type through the real fields.
+            let (path, line) = {
+                let t = ws
+                    .tasks
+                    .iter()
+                    .find(|t| t.description == "in a note")
+                    .unwrap();
+                (t.path.clone(), t.line)
+            };
+            ws.start_task_edit(&path, line, window, cx);
+            assert_eq!(ws.edit_text.read(cx).value().as_ref(), "in a note");
+            assert_eq!(ws.edit_due.read(cx).value().as_ref(), today.to_string());
+        });
+        // Draw the editor row so its fields can take the typed text.
+        cx.update_window(f.window, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+        cx.simulate_input(f.window, " (updated)");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        let note = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert_eq!(
+            note,
+            format!("# N\n\n- [ ] in a note (updated) \u{23eb} \u{1f4c5} {today}\n- [ ] other\n"),
+            "only the text changed; priority and date are kept"
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            assert!(
+                ws.editing_task.is_none(),
+                "Enter saved and closed the editor"
+            );
+            assert!(
+                ws.tasks
+                    .iter()
+                    .any(|t| t.description == "in a note (updated)")
+            );
+            // A bad date keeps the editor open and changes nothing.
+            let t = ws
+                .tasks
+                .iter()
+                .find(|t| t.description == "other")
+                .unwrap()
+                .clone();
+            ws.start_task_edit(&t.path, t.line, window, cx);
+            ws.edit_due
+                .update(cx, |s, cx| s.set_value("soon", window, cx));
+            ws.save_task_edit(window, cx);
+            assert!(ws.editing_task.is_some());
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("must look like")
+            );
+            // A good date is added to a task that had none.
+            ws.edit_due
+                .update(cx, |s, cx| s.set_value("2026-12-01", window, cx));
+            ws.save_task_edit(window, cx);
+            assert!(ws.editing_task.is_none());
+            // The Inbox task is edited the same way and can lose its text safely.
+            let g = ws
+                .tasks
+                .iter()
+                .find(|t| t.description == "generic")
+                .unwrap()
+                .clone();
+            assert_eq!(g.path, glyphdex_core::inbox::INBOX_REL);
+            assert!(ws.edit_task_in_file(&g.path, g.line, "generic task", None, window, cx));
+            assert!(!ws.edit_task_in_file(&g.path, g.line, "   ", None, window, cx));
+            ws.cancel_task_edit(window, cx);
+        });
+        let note = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert!(
+            note.ends_with("- [ ] other \u{1f4c5} 2026-12-01\n"),
+            "{note}"
+        );
+        let inbox = fs::read_to_string(f.dir.join(".glyphdex/inbox.md")).unwrap();
+        assert!(inbox.ends_with("- [ ] generic task\n"), "{inbox}");
+    }
+
+    #[gpui_kit::test]
+    fn editing_a_task_of_the_open_note_reloads_it(cx: &mut TestAppContext) {
+        let f = setup(cx, "taskedit2", &[("n.md", "# N\n\n- [ ] open one\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("n.md", window, cx);
+            ws.go_home(window, cx);
+            let t = ws.tasks[0].clone();
+            assert!(ws.edit_task_in_file(
+                &t.path,
+                t.line,
+                "renamed",
+                NaiveDate::from_ymd_opt(2026, 12, 24),
+                window,
+                cx
+            ));
+            assert_eq!(
+                ws.session.text,
+                "# N\n\n- [ ] renamed \u{1f4c5} 2026-12-24\n"
+            );
+            assert_eq!(ws.session.state, SaveState::Clean);
+        });
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            "# N\n\n- [ ] renamed \u{1f4c5} 2026-12-24\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn open_tasks_move_to_the_inbox_with_a_backup(cx: &mut TestAppContext) {
+        let note = "- [x] done \u{2705} 2025-01-01\n- [ ] still to do \u{1f4c5} 2026-11-19\n";
+        let f = setup(cx, "movetasks", &[("Generic tasks.md", note)]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("Generic tasks.md", window, cx);
+            ws.confirm_move_open_tasks("Generic tasks.md".into(), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(f.dir.join("Generic tasks.md")).unwrap(),
+            note,
+            "nothing before the answer"
+        );
+        cx.simulate_prompt_answer("Move to Inbox");
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(f.dir.join("Generic tasks.md")).unwrap(),
+            "- [x] done \u{2705} 2025-01-01\n"
+        );
+        let inbox = fs::read_to_string(f.dir.join(".glyphdex/inbox.md")).unwrap();
+        assert!(
+            inbox.ends_with("- [ ] still to do \u{1f4c5} 2026-11-19\n"),
+            "{inbox}"
+        );
+        let backups: Vec<_> = fs::read_dir(f.dir.join(".glyphdex/backup"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), note);
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(
+                ws.session.text, "- [x] done \u{2705} 2025-01-01\n",
+                "the open note follows"
+            );
+            assert!(ws.tasks.iter().any(
+                |t| t.path == glyphdex_core::inbox::INBOX_REL && t.description == "still to do"
+            ));
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Moved 1 open task")
+            );
         });
     }
 

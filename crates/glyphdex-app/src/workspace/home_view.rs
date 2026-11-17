@@ -108,6 +108,152 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open the editor on a Home task: its text and due date in two fields.
+    pub fn start_task_edit(
+        &mut self,
+        path: &str,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.tasks.iter().find(|t| t.path == path && t.line == line) else {
+            return;
+        };
+        let (text, due) = (t.description.clone(), t.due.map(|d| d.to_string()));
+        self.editing_task = Some((path.to_string(), line));
+        self.edit_text
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+        self.edit_due
+            .update(cx, |s, cx| s.set_value(due.unwrap_or_default(), window, cx));
+        let h = self.edit_text.read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_task_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_task.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Save the open task editor: text and date go into the task's line.
+    pub fn save_task_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, line)) = self.editing_task.clone() else {
+            return;
+        };
+        let text = self.edit_text.read(cx).value().to_string();
+        let due_text = self.edit_due.read(cx).value().to_string();
+        let due = match due_text.trim() {
+            "" => None,
+            d => match NaiveDate::parse_from_str(d, "%Y-%m-%d") {
+                Ok(d) => Some(d),
+                Err(_) => {
+                    self.notice = Some(format!(
+                        "The date must look like 2026-11-20, not \u{201c}{d}\u{201d}"
+                    ));
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        if self.edit_task_in_file(&path, line, &text, due, window, cx) {
+            self.editing_task = None;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The task editor row: text, due date (typed, or a chip), Save, Cancel.
+    fn render_task_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let today = Local::now().date_naive();
+        let mut chips = div().flex().flex_wrap().items_center().gap_1();
+        for (i, (label, due)) in [
+            ("Today", Due::Today),
+            ("Tomorrow", Due::Tomorrow),
+            ("In a week", Due::InAWeek),
+            ("No date", Due::None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value = due.date(today).map(|d| d.to_string()).unwrap_or_default();
+            chips = chips.child(
+                div()
+                    .id(("edit-due-chip", i))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .text_xs()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_color(theme.muted_foreground)
+                    .hover(|c| c.bg(theme.accent))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_due
+                            .update(cx, |s, cx| s.set_value(value.clone(), window, cx));
+                    }))
+                    .child(label),
+            );
+        }
+        div()
+            .id("task-editor")
+            .my_1()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.ring)
+            .bg(theme.accent.opacity(0.4))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.cancel_task_edit(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(Input::new(&self.edit_text))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Due"),
+                    )
+                    .child(div().w(px(130.0)).child(Input::new(&self.edit_due).small()))
+                    .child(chips)
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("task-edit-cancel")
+                            .label("Cancel")
+                            .small()
+                            .ghost()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.cancel_task_edit(window, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        Button::new("task-edit-save")
+                            .label("Save")
+                            .small()
+                            .primary()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_task_edit(window, cx)),
+                            ),
+                    ),
+            )
+    }
+
     /// Delete the Inbox task on 1-based `line`.
     pub fn delete_inbox_task(&mut self, line: usize, cx: &mut Context<Self>) {
         let Some(vault) = self.vault.clone() else {
@@ -316,6 +462,11 @@ impl Workspace {
             for t in tasks {
                 let (path, line) = (t.path.clone(), t.line);
                 let inbox_line = (t.path == INBOX_REL).then_some(t.line);
+                if self.editing_task.as_ref() == Some(&(t.path.clone(), t.line)) {
+                    list = list.child(self.render_task_editor(cx));
+                    continue;
+                }
+                let edit_target = (t.path.clone(), t.line);
                 let id = SharedString::from(format!("task-{}-{}", t.path, t.line));
                 let due = if b == Bucket::Done {
                     t.done
@@ -371,6 +522,21 @@ impl Workspace {
                                     .child(label),
                             )
                         })
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "edit-task-{}-{}",
+                                edit_target.0, edit_target.1
+                            )))
+                            .icon(Icon::new(IconName::Pencil))
+                            .tooltip("Edit text and date")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.start_task_edit(&edit_target.0, edit_target.1, window, cx)
+                                },
+                            )),
+                        )
                         .when_some(inbox_line, |d, line| {
                             d.child(
                                 Button::new(SharedString::from(format!("del-inbox-{line}")))

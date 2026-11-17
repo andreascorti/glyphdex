@@ -134,6 +134,100 @@ pub fn task_rows(vault: &Vault) -> Vec<TaskRow> {
         .collect()
 }
 
+/// Where [`move_open_tasks`] keeps a copy of a note before changing it.
+pub const BACKUP_DIR: &str = ".glyphdex/backup";
+
+/// `text` without its open tasks, and those tasks as Inbox lines.
+///
+/// Open means "not done and not cancelled". A task takes its indented
+/// continuation lines with it (sub-bullets, notes); tasks inside quotes or
+/// callouts stay where they are. Moved lines are kept exactly as written
+/// (dates, priorities, tags) and made top level. `None` when there is
+/// nothing to move.
+pub fn take_open_tasks(text: &str) -> Option<(String, Vec<String>)> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let indent = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+    let mut taken = vec![false; lines.len()];
+    let mut moved: Vec<String> = Vec::new();
+    for t in Note::parse(text).tasks.iter().filter(|t| t.state.is_open()) {
+        let i = t.line.saturating_sub(1);
+        let Some(first) = lines.get(i) else { continue };
+        if taken[i] || first.trim_start().starts_with('>') {
+            continue;
+        }
+        let base = indent(first);
+        let mut end = i + 1;
+        while end < lines.len() {
+            let l = lines[end].trim_end_matches(['\n', '\r']);
+            if l.trim().is_empty() || indent(l) <= base {
+                break;
+            }
+            end += 1;
+        }
+        for (k, l) in lines[i..end].iter().enumerate() {
+            taken[i + k] = true;
+            let l = l.trim_end_matches(['\n', '\r']);
+            // The task line becomes top level; its children keep their depth.
+            moved.push(if k == 0 {
+                l.trim_start().to_string()
+            } else {
+                l[base.min(indent(l))..].to_string()
+            });
+        }
+    }
+    if moved.is_empty() {
+        return None;
+    }
+    let rest: String = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !taken[*i])
+        .map(|(_, l)| *l)
+        .collect();
+    Some((rest, moved))
+}
+
+/// Move the open tasks of note `rel` into the Inbox. Order matters: a copy of
+/// the note goes to [`BACKUP_DIR`], the tasks are added to the Inbox, and only
+/// then are they removed from the note, so an interruption can duplicate a
+/// task but never lose one. Returns how many tasks moved (0: nothing done).
+pub fn move_open_tasks(vault: &Vault, rel: &str, today: NaiveDate) -> std::io::Result<usize> {
+    let text = vault.read(rel)?;
+    let Some((rest, lines)) = take_open_tasks(&text) else {
+        return Ok(0);
+    };
+    let before = Note::parse(&text).tasks.len();
+    let moved_tasks = lines
+        .iter()
+        .filter(|l| Note::parse(l).tasks.len() == 1)
+        .count();
+    // Verify before touching anything: the note keeps every task but the moved ones.
+    if Note::parse(&rest).tasks.len() + moved_tasks > before {
+        return Err(std::io::Error::other(
+            "the task count does not add up; nothing moved",
+        ));
+    }
+    let stem = rel
+        .rsplit('/')
+        .next()
+        .unwrap_or(rel)
+        .trim_end_matches(".md");
+    let mut backup = format!("{BACKUP_DIR}/{stem}.{today}.md");
+    let mut n = 2;
+    while vault.read(&backup).is_ok() {
+        backup = format!("{BACKUP_DIR}/{stem}.{today}-{n}.md");
+        n += 1;
+    }
+    vault.write_atomic(&backup, &text)?;
+    let mut inbox = vault.read(INBOX_REL).unwrap_or_default();
+    for l in &lines {
+        inbox = with_task(&inbox, l);
+    }
+    vault.write_atomic(INBOX_REL, &inbox)?;
+    vault.write_atomic(rel, &rest)?;
+    Ok(moved_tasks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +292,83 @@ mod tests {
         // Never listed as a note, never in the scan.
         assert_eq!(v.scan().unwrap().len(), 1);
         assert_eq!(v.file_tree().unwrap().children.len(), 1);
+    }
+
+    #[test]
+    fn open_tasks_are_taken_with_their_children_and_nothing_else() {
+        let text = "# T\n- [x] done 📅 2025-01-01 ✅ 2025-01-01\n- [ ] open one 📅 2026-11-19\n  - a child\n  - [ ] nested open\n\n> - [ ] quoted stays\n- [/] in progress ⏫\n- [-] cancelled\ntext\n";
+        let (rest, moved) = take_open_tasks(text).expect("something to move");
+        assert_eq!(
+            rest,
+            "# T\n- [x] done 📅 2025-01-01 ✅ 2025-01-01\n\n> - [ ] quoted stays\n- [-] cancelled\ntext\n"
+        );
+        assert_eq!(
+            moved,
+            [
+                "- [ ] open one 📅 2026-11-19",
+                "  - a child",
+                "  - [ ] nested open",
+                "- [/] in progress ⏫"
+            ]
+        );
+        assert_eq!(take_open_tasks("- [x] a\n- [-] b\nplain\n"), None);
+        // CRLF notes lose nothing and the moved lines carry no stray \r.
+        let (rest, moved) = take_open_tasks("- [ ] a\r\n- [x] b\r\n").unwrap();
+        assert_eq!(
+            (rest.as_str(), moved.as_slice()),
+            ("- [x] b\r\n", ["- [ ] a".to_string()].as_slice())
+        );
+    }
+
+    #[test]
+    fn moving_backs_up_adds_then_removes() {
+        let (dir, v) = vault();
+        let note = "- [x] old ✅ 2025-01-01\n- [ ] keep me safe 📅 2026-11-19\n";
+        std::fs::write(dir.path().join("Generic tasks.md"), note).unwrap();
+        assert_eq!(
+            move_open_tasks(&v, "Generic tasks.md", d("2026-11-17")).unwrap(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Generic tasks.md")).unwrap(),
+            "- [x] old ✅ 2025-01-01\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                dir.path()
+                    .join(".glyphdex/backup/Generic tasks.2026-11-17.md")
+            )
+            .unwrap(),
+            note
+        );
+        let rows = task_rows(&v);
+        assert_eq!(
+            (rows.len(), rows[0].description.as_str(), rows[0].due),
+            (1, "keep me safe", Some(d("2026-11-19")))
+        );
+        // Nothing left to move: nothing is touched, no second backup.
+        assert_eq!(
+            move_open_tasks(&v, "Generic tasks.md", d("2026-11-17")).unwrap(),
+            0
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path().join(".glyphdex/backup"))
+                .unwrap()
+                .count(),
+            1
+        );
+        // A second run on another day with another open task: new backup, appended.
+        std::fs::write(dir.path().join("Generic tasks.md"), "- [ ] again\n").unwrap();
+        assert_eq!(
+            move_open_tasks(&v, "Generic tasks.md", d("2026-11-17")).unwrap(),
+            1
+        );
+        assert_eq!(task_rows(&v).len(), 2);
+        assert!(
+            dir.path()
+                .join(".glyphdex/backup/Generic tasks.2026-11-17-2.md")
+                .exists()
+        );
     }
 
     #[test]

@@ -101,6 +101,132 @@ pub fn toggle_task(source: &str, line: usize, checked: bool, today: NaiveDate) -
     Some(format!("{}{}{}", &source[..s], new_line, &source[e..]))
 }
 
+/// The symbols the Tasks plugin gives a meaning (the core parser's set).
+fn is_marker(c: char) -> bool {
+    matches!(
+        c,
+        '\u{1f4c5}'
+            | '\u{23f3}'
+            | '\u{1f6eb}'
+            | '\u{2705}'
+            | '\u{274c}'
+            | '\u{2795}'
+            | '\u{1f501}'
+            | '\u{1f53a}'
+            | '\u{23eb}'
+            | '\u{1f53c}'
+            | '\u{1f53d}'
+            | '\u{23ec}'
+    )
+}
+
+/// Byte range of the `📅 date` marker in `tail` (emoji, optional variation
+/// selector, spaces, ten date characters), if there is one.
+fn due_span(tail: &str) -> Option<std::ops::Range<usize>> {
+    let start = tail.find('\u{1f4c5}')?;
+    let mut end = start + '\u{1f4c5}'.len_utf8();
+    if tail[end..].starts_with('\u{fe0f}') {
+        end += '\u{fe0f}'.len_utf8();
+    }
+    let after = &tail[end..];
+    let trimmed = after.trim_start();
+    let date = trimmed
+        .get(..10)
+        .filter(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok())?;
+    let _ = date;
+    Some(start..end + (after.len() - trimmed.len()) + 10)
+}
+
+/// Replace the text and the due date of the task on zero-based `line`, keeping
+/// everything else on the line (checkbox state, priority, scheduled and start
+/// dates, recurrence, done date) as it is. `due: None` removes the date.
+///
+/// Safe by construction: the result is parsed again and must be exactly the
+/// old task with the new text and date. Lines that do not edit cleanly (text
+/// after a date, a leading symbol) are refused with a message, never mangled.
+pub fn edit_task(
+    source: &str,
+    line: usize,
+    text: &str,
+    due: Option<NaiveDate>,
+) -> Result<String, String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return Err("The task needs some text".into());
+    }
+    if text.chars().any(is_marker) {
+        return Err(
+            "The text contains a Tasks symbol (a date or priority emoji): use the date field"
+                .into(),
+        );
+    }
+    let moved = || "That task is no longer there: reopen Home".to_string();
+    let start = line_start(source, line).ok_or_else(moved)?;
+    let (s, mut e) = line_bounds(source, start);
+    if source[s..e].ends_with('\r') {
+        e -= 1;
+    }
+    let old_line = &source[s..e];
+    let open = checkbox_at(old_line).ok_or_else(moved)?;
+    let mark_len = old_line[open + 1..]
+        .chars()
+        .next()
+        .map_or(1, char::len_utf8);
+    let after_box = open + 2 + mark_len;
+    let body_start =
+        after_box + (old_line[after_box..].len() - old_line[after_box..].trim_start().len());
+    let head = &old_line[..body_start];
+    let body = &old_line[body_start..];
+    let first_marker = body.find(is_marker).unwrap_or(body.len());
+    if first_marker == 0 {
+        return Err("This task starts with a symbol: edit it in its note".into());
+    }
+    let mut tail = body[first_marker..].trim_end().to_string();
+    match (due_span(&tail), due) {
+        (Some(r), Some(d)) => tail.replace_range(r, &format!("\u{1f4c5} {d}")),
+        (Some(r), None) => {
+            let from = tail[..r.start].trim_end().len();
+            tail.replace_range(from..r.end, "");
+        }
+        (None, Some(d)) => {
+            let at = tail.find(['\u{2705}', '\u{274c}']).unwrap_or(tail.len());
+            let (a, b) = tail.split_at(at);
+            tail = if b.is_empty() {
+                format!("{} \u{1f4c5} {d}", a.trim_end())
+                    .trim_start()
+                    .to_string()
+            } else {
+                let lead = a.trim_end();
+                let sep = if lead.is_empty() { "" } else { " " };
+                format!("{lead}{sep}\u{1f4c5} {d} {b}")
+            };
+        }
+        (None, None) => {}
+    }
+    let new_line = if tail.trim().is_empty() {
+        format!("{head}{text}")
+    } else {
+        format!("{head}{text} {}", tail.trim())
+    };
+    let out = format!("{}{}{}", &source[..s], new_line, &source[e..]);
+
+    // Verify: exactly the old task, with the new text and date.
+    let old = glyphdex_core::Note::parse(source);
+    let new = glyphdex_core::Note::parse(&out);
+    let old_task = old
+        .tasks
+        .iter()
+        .find(|t| t.line == line + 1)
+        .ok_or_else(moved)?;
+    let mut expected = old_task.clone();
+    expected.description = text;
+    expected.due = due;
+    match new.tasks.iter().find(|t| t.line == line + 1) {
+        Some(t) if *t == expected && new.tasks.len() == old.tasks.len() => Ok(out),
+        _ => Err("This task line is too unusual to edit here: edit it in its note".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +289,88 @@ mod tests {
             Some(">> - [ ] nested quote\n")
         );
         assert_eq!(toggle_task("> just a quote\n", 0, true, today()), None);
+    }
+
+    fn d(s: &str) -> Option<NaiveDate> {
+        s.parse().ok()
+    }
+
+    #[test]
+    fn editing_changes_text_and_date_and_keeps_the_rest() {
+        let src = "intro\n- [ ] ship it \u{23eb} \u{1f501} every week \u{23f3} 2026-11-18 \u{1f4c5} 2026-11-20\n";
+        let out = edit_task(src, 1, "ship the release  today", d("2026-11-25")).unwrap();
+        assert_eq!(
+            out,
+            "intro\n- [ ] ship the release today \u{23eb} \u{1f501} every week \u{23f3} 2026-11-18 \u{1f4c5} 2026-11-25\n"
+        );
+        // Text only: the date stays.
+        assert_eq!(
+            edit_task("- [ ] a \u{1f4c5} 2026-11-20\n", 0, "b", d("2026-11-20")).unwrap(),
+            "- [ ] b \u{1f4c5} 2026-11-20\n"
+        );
+    }
+
+    #[test]
+    fn dates_can_be_added_removed_and_placed_before_a_done_date() {
+        assert_eq!(
+            edit_task("- [ ] a\n", 0, "a", d("2026-11-20")).unwrap(),
+            "- [ ] a \u{1f4c5} 2026-11-20\n"
+        );
+        assert_eq!(
+            edit_task("- [ ] a \u{23eb}\n", 0, "a", d("2026-11-20")).unwrap(),
+            "- [ ] a \u{23eb} \u{1f4c5} 2026-11-20\n"
+        );
+        assert_eq!(
+            edit_task("- [ ] a \u{1f4c5} 2026-11-20\n", 0, "a", None).unwrap(),
+            "- [ ] a\n"
+        );
+        assert_eq!(
+            edit_task(
+                "- [x] a \u{1f4c5} 2026-11-20 \u{2705} 2026-11-19\n",
+                0,
+                "a",
+                None
+            )
+            .unwrap(),
+            "- [x] a \u{2705} 2026-11-19\n"
+        );
+        assert_eq!(
+            edit_task("- [x] a \u{2705} 2026-11-19\n", 0, "a", d("2026-11-18")).unwrap(),
+            "- [x] a \u{1f4c5} 2026-11-18 \u{2705} 2026-11-19\n"
+        );
+        assert_eq!(
+            edit_task("  * [ ] n\r\nx\r\n", 0, "m", None).unwrap(),
+            "  * [ ] m\r\nx\r\n"
+        );
+        assert_eq!(
+            edit_task("> - [ ] q \u{1f4c5} 2026-01-01\n", 0, "r", d("2026-01-02")).unwrap(),
+            "> - [ ] r \u{1f4c5} 2026-01-02\n"
+        );
+    }
+
+    #[test]
+    fn unusual_or_wrong_edits_are_refused_not_mangled() {
+        let line = "- [ ] a \u{1f4c5} 2026-11-20 and more text\n";
+        assert!(
+            edit_task(line, 0, "b", d("2026-11-21")).is_err(),
+            "text after a date"
+        );
+        assert!(edit_task("- [ ] \u{23eb} starts with a symbol\n", 0, "x", None).is_err());
+        assert!(
+            edit_task("- [ ] a\n", 0, "  ", None)
+                .unwrap_err()
+                .contains("needs some text")
+        );
+        assert!(
+            edit_task("- [ ] a\n", 0, "see \u{1f4c5} 2026-01-01", None)
+                .unwrap_err()
+                .contains("symbol")
+        );
+        assert!(edit_task("plain\n", 0, "x", None).is_err());
+        assert!(edit_task("- [ ] a\n", 4, "x", None).is_err());
+        // Nothing else in the note moves.
+        let src = "- [ ] a\n- [ ] b\n";
+        assert_eq!(edit_task(src, 1, "c", None).unwrap(), "- [ ] a\n- [ ] c\n");
     }
 
     #[test]
