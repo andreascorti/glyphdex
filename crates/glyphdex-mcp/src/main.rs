@@ -9,6 +9,7 @@
 //! watcher.
 
 mod protocol;
+mod provenance;
 mod tools;
 
 use std::io::{BufRead, Write};

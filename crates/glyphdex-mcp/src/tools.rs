@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use crate::provenance;
 use chrono::NaiveDate;
 use glyphdex_core::{Index, Note, Vault, edit_view, note_ops};
 use glyphdex_draw::layout::{self, Intent};
@@ -280,6 +281,8 @@ impl Tools {
 
     pub fn create_note(&self, args: &Value) -> Out {
         self.writable()?;
+        let agent = provenance::agent(args)?;
+        let sources = provenance::sources(args)?;
         let rel = note_path(str_arg(args, "path")?)?;
         let content = opt_str(args, "content").unwrap_or("");
         check_content(content)?;
@@ -310,27 +313,19 @@ impl Tools {
                 .collect::<Result<_, _>>()?,
             Some(_) => return Err("`tags` must be a list of strings".into()),
         };
-        let mut text = String::new();
-        if !tags.is_empty() {
-            if content.starts_with("---") {
-                return Err(
-                    "pass tags either in `tags` or in the content's frontmatter, not both".into(),
-                );
-            }
-            text.push_str("---\ntags:\n");
-            for t in &tags {
-                text.push_str(&format!("  - {t}\n"));
-            }
-            text.push_str("---\n");
+        if !tags.is_empty() && content.starts_with("---") {
+            return Err(
+                "pass tags either in `tags` or in the content's frontmatter, not both".into(),
+            );
         }
-        text.push_str(content.trim_end());
-        text.push('\n');
+        let text = provenance::new_note(content, &tags, &agent, &provenance::now(), &sources);
         self.write(&rel, &text)?;
         Ok(format!("created {rel}"))
     }
 
     pub fn append_section(&self, args: &Value) -> Out {
         self.writable()?;
+        let agent = provenance::agent(args)?;
         let rel = note_path(str_arg(args, "path")?)?;
         let content = str_arg(args, "content")?;
         check_content(content)?;
@@ -366,12 +361,14 @@ impl Tools {
                 "at the end".to_string(),
             ),
         };
+        let out = provenance::refresh_generated(&out, &agent, &provenance::now());
         self.write(&rel, &out)?;
         Ok(format!("added to {rel} {where_}"))
     }
 
     pub fn add_task(&self, args: &Value) -> Out {
         self.writable()?;
+        let agent = provenance::agent(args)?;
         // No `path`: a generic task for the Inbox shown on Home (hidden file).
         let to_inbox = opt_str(args, "path").is_none();
         let rel = if to_inbox {
@@ -442,6 +439,7 @@ impl Tools {
         if after.tasks.len() != before + 1 || !found {
             return Err("the task line would not parse as a task; nothing written".into());
         }
+        let out = provenance::refresh_generated(&out, &agent, &provenance::now());
         self.write(&rel, &out)?;
         if to_inbox {
             return Ok(format!("added task to the Inbox (shown on Home): {line}"));
@@ -451,6 +449,7 @@ impl Tools {
 
     pub fn insert_drawing(&self, args: &Value) -> Out {
         self.writable()?;
+        let agent = provenance::agent(args)?;
         let rel = note_path(str_arg(args, "path")?)?;
         let intent: Intent =
             serde_json::from_value(args.get("intent").cloned().ok_or("`intent` is required")?)
@@ -468,6 +467,7 @@ impl Tools {
         };
         let (out, id) = note_ops::insert_drawing_with(&text, cursor, &json)
             .ok_or("could not add the drawing (is the note's frontmatter valid YAML?)")?;
+        let out = provenance::refresh_generated(&out, &agent, &provenance::now());
         self.write(&rel, &out)?;
         Ok(format!(
             "added drawing `{id}` to {rel} ({} boxes, {} arrows); the user can open and edit it in Glyphdex",
@@ -494,6 +494,7 @@ impl Tools {
 /// The `tools/list` entries.
 pub fn definitions() -> Value {
     let path = json!({"type": "string", "description": "Dex path of the note, e.g. `Projects/Plan` (`.md` optional)"});
+    let agent = json!({"type": "string", "description": "Who is writing, as `<producer>/<version>`, e.g. `kiro-crew/claude`. No spaces; never `human:` or `process:`. Defaults to `agent/unknown`. Recorded as OKF provenance (`generated.by`)."});
     let heading = |what: &str| json!({"type": "string", "description": format!("Heading such as `## Data flow` (or just `Data flow`). {what}")});
     json!([
         {
@@ -522,11 +523,16 @@ pub fn definitions() -> Value {
         },
         {
             "name": "create_note",
-            "description": "Create a new markdown note. Fails if the note exists. Folders are created as needed. Use [[Note title]] for links and #tags inline.",
+            "description": "Create a new markdown note. Fails if the note exists. Folders are created as needed. Use [[Note title]] for links and #tags inline. The note gets OKF frontmatter (`type: Note`, `generated`, `status: draft`): always pass `agent`, and pass `sources` when the note summarises other notes or web pages.",
             "inputSchema": {"type": "object", "properties": {
                 "path": path,
                 "content": {"type": "string", "description": "Markdown body. Do not repeat the title as a heading: Glyphdex shows the file name as the title"},
-                "tags": {"type": "array", "items": {"type": "string"}, "description": "Frontmatter tags, without #"}
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Frontmatter tags, without #"},
+                "sources": {"type": "array", "description": "What the note is based on: dex note paths (e.g. `Projects/Plan`) or http(s) URLs. Each is a string or {resource, title?}; ids s1, s2... are assigned.", "items": {"anyOf": [
+                    {"type": "string"},
+                    {"type": "object", "properties": {"resource": {"type": "string"}, "title": {"type": "string"}}, "required": ["resource"]}
+                ]}},
+                "agent": agent.clone()
             }, "required": ["path"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
         },
@@ -536,7 +542,8 @@ pub fn definitions() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "path": path,
                 "content": {"type": "string", "description": "Markdown to add"},
-                "heading": heading("Append to the end of that section; it is created at the end of the note if missing.")
+                "heading": heading("Append to the end of that section; it is created at the end of the note if missing."),
+                "agent": agent.clone()
             }, "required": ["path", "content"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
         },
@@ -549,7 +556,8 @@ pub fn definitions() -> Value {
                 "due": {"type": "string", "description": "YYYY-MM-DD"},
                 "scheduled": {"type": "string", "description": "YYYY-MM-DD"},
                 "priority": {"type": "string", "enum": ["highest", "high", "medium", "low", "lowest"]},
-                "heading": heading("Add it under that section (created if missing); default: end of the note.")
+                "heading": heading("Add it under that section (created if missing); default: end of the note."),
+                "agent": agent.clone()
             }, "required": ["text"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
         },
@@ -559,7 +567,8 @@ pub fn definitions() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "path": path,
                 "intent": layout::intent_schema(),
-                "heading": heading("Put the drawing right under that heading; default: end of the note.")
+                "heading": heading("Put the drawing right under that heading; default: end of the note."),
+                "agent": agent
             }, "required": ["path", "intent"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
         }
@@ -619,10 +628,14 @@ mod tests {
         let (d, t) = tools(&[("Old.md", "keep\n")]);
         let r = t.create_note(&json!({"path": "Ideas/New idea", "content": "# New idea\n\nbody", "tags": ["#ai", "glyph"]}));
         assert_eq!(r.unwrap(), "created Ideas/New idea.md");
-        assert_eq!(
-            read(&d, "Ideas/New idea.md"),
-            "---\ntags:\n  - ai\n  - glyph\n---\n# New idea\n\nbody\n"
+        let text = read(&d, "Ideas/New idea.md");
+        assert!(
+            text.starts_with(
+                "---\ntype: Note\ntags:\n  - ai\n  - glyph\ngenerated: { by: agent/unknown, at: "
+            ),
+            "{text}"
         );
+        assert!(text.ends_with("---\n# New idea\n\nbody\n"), "{text}");
         let tags: Vec<String> = Note::parse(&read(&d, "Ideas/New idea.md"))
             .tags
             .iter()
@@ -804,6 +817,181 @@ mod tests {
         }
         assert!(t.call("read_note", &json!({"path": "n"})).is_ok());
         assert_eq!(read(&d, "n.md"), "n\n");
+    }
+
+    fn frontmatter_of(text: &str) -> serde_json::Value {
+        let inner = text
+            .strip_prefix("---\n")
+            .unwrap()
+            .split("\n---\n")
+            .next()
+            .unwrap();
+        serde_yaml_ng::from_str(inner).expect("frontmatter parses as YAML")
+    }
+
+    #[test]
+    fn an_agent_note_carries_okf_provenance() {
+        let (d, t) = tools(&[("Plan.md", "# Plan\n")]);
+        t.create_note(&json!({"path": "Sum", "content": "# S\n\ntext", "tags": ["ai"], "agent": "kiro-crew/claude",
+            "sources": ["Plan", {"resource": "https://example.com/a#b", "title": "A: \"page\""}]}))
+            .unwrap();
+        let text = read(&d, "Sum.md");
+        let fm = frontmatter_of(&text);
+        assert_eq!(fm["type"], "Note");
+        assert_eq!(fm["status"], "draft");
+        assert_eq!(fm["tags"][0], "ai");
+        assert_eq!(fm["generated"]["by"], "kiro-crew/claude");
+        assert!(fm.get("verified").is_none());
+        let at = fm["generated"]["at"].as_str().unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
+        assert_eq!(fm["sources"][0]["id"], "s1");
+        assert_eq!(fm["sources"][0]["resource"], "/Plan.md");
+        assert_eq!(fm["sources"][1]["id"], "s2");
+        assert_eq!(fm["sources"][1]["resource"], "https://example.com/a#b");
+        assert_eq!(fm["sources"][1]["title"], "A: \"page\"");
+        let keys: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .take_while(|l| *l != "---")
+            .filter(|l| !l.starts_with([' ', '\t']))
+            .map(|l| l.split(':').next().unwrap())
+            .collect();
+        assert_eq!(keys, ["type", "tags", "generated", "status", "sources"]);
+        // Content that brings its own frontmatter gets the missing keys.
+        t.create_note(
+            &json!({"path": "Own", "content": "---\ntype: Decision\nowner: me\n---\nbody"}),
+        )
+        .unwrap();
+        let fm = frontmatter_of(&read(&d, "Own.md"));
+        assert_eq!(
+            (
+                fm["type"].as_str(),
+                fm["owner"].as_str(),
+                fm["status"].as_str()
+            ),
+            (Some("Decision"), Some("me"), Some("draft"))
+        );
+        assert!(read(&d, "Own.md").ends_with("---\nbody\n"));
+    }
+
+    #[test]
+    fn agent_and_sources_are_validated() {
+        let (d, t) = tools(&[]);
+        for bad in [
+            "human:andrea",
+            "process:cron",
+            "has space",
+            "new\nline",
+            "",
+            &"x".repeat(81),
+        ] {
+            for tool in [
+                "create_note",
+                "append_section",
+                "add_task",
+                "insert_drawing",
+            ] {
+                let mut t2 = Tools::new(Vault::open(d.path()).unwrap(), false);
+                let r = t2.call(
+                    tool,
+                    &json!({"path": "n", "agent": bad, "content": "x", "text": "x"}),
+                );
+                assert!(r.unwrap_err().contains("`agent`"), "{tool} {bad:?}");
+            }
+        }
+        assert!(t.create_note(&json!({"path": "n", "agent": 3})).is_err());
+        for bad in [
+            "../x",
+            "/abs/x",
+            ".hidden/x",
+            "ftp://h/x",
+            "file:///etc/passwd",
+            "http://",
+            "a/../b",
+            "javascript:1",
+        ] {
+            let r = t.create_note(&json!({"path": "n", "sources": [bad]}));
+            assert!(r.is_err(), "{bad}");
+        }
+        assert!(
+            t.create_note(&json!({"path": "n", "sources": "Plan"}))
+                .is_err()
+        );
+        assert!(
+            t.create_note(&json!({"path": "n", "sources": [{"title": "t"}]}))
+                .is_err()
+        );
+        assert!(
+            !d.path().join("n.md").exists(),
+            "nothing written on a bad call"
+        );
+        t.create_note(&json!({"path": "ok", "agent": "kiro-crew/claude-4.5"}))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_human_note_is_untouched_outside_the_added_text() {
+        let human = "---\ntags:\n  - mine\n---\n# H\n\n## A\n\none\n";
+        let (d, t) = tools(&[("h.md", human), ("plain.md", "# P\n")]);
+        t.append_section(
+            &json!({"path": "h", "heading": "A", "content": "two", "agent": "kiro-crew/x"}),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&d, "h.md"),
+            "---\ntags:\n  - mine\n---\n# H\n\n## A\n\none\n\ntwo\n"
+        );
+        t.add_task(&json!({"path": "plain", "text": "Do it", "agent": "kiro-crew/x"}))
+            .unwrap();
+        assert_eq!(read(&d, "plain.md"), "# P\n\n- [ ] Do it\n");
+        t.insert_drawing(&json!({"path": "plain", "intent": {"nodes": [{"id": "a", "label": "A"}]}, "agent": "kiro-crew/x"})).unwrap();
+        assert!(!read(&d, "plain.md").contains("generated"));
+    }
+
+    #[test]
+    fn an_existing_generated_block_is_refreshed_and_nothing_else() {
+        let flow = "---\ntype: Note\ngenerated: { by: old/1, at: 2020-01-01T00:00:00+00:00 }\nstatus: draft\n---\n# G\n";
+        let block = "---\ntype: Note\ngenerated:\n  by: old/1\n  at: 2020-01-01T00:00:00+00:00\nverified:\n  - by: human:a\n    at: 2020-02-01T00:00:00+00:00\n---\n# G\n";
+        let (d, _t) = tools(&[("f.md", flow), ("b.md", block)]);
+        for tool in ["append_section", "add_task"] {
+            let mut t2 = Tools::new(Vault::open(d.path()).unwrap(), false);
+            for n in ["f", "b"] {
+                t2.call(
+                    tool,
+                    &json!({"path": n, "content": "more", "text": "more", "agent": "new/2"}),
+                )
+                .unwrap();
+            }
+        }
+        for (n, orig) in [("f.md", flow), ("b.md", block)] {
+            let text = read(&d, n);
+            let fm = frontmatter_of(&text);
+            assert_eq!(fm["generated"]["by"], "new/2", "{n}");
+            let at = fm["generated"]["at"].as_str().unwrap();
+            assert!(
+                chrono::DateTime::parse_from_rfc3339(at).is_ok() && !at.starts_with("2020"),
+                "{at}"
+            );
+            let strip = |s: &str| {
+                s.lines()
+                    .filter(|l| {
+                        !l.contains("by: old")
+                            && !l.contains("by: new")
+                            && !l.contains("at: 2")
+                            && !l.contains("generated: {")
+                    })
+                    .take_while(|l| *l != "# G")
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            assert_eq!(strip(&text), strip(orig), "{n}");
+            assert!(text.contains("more"));
+        }
+        assert!(
+            read(&d, "b.md").contains("  - by: human:a\n    at: 2020-02-01"),
+            "verified kept"
+        );
+        assert!(!read(&d, "f.md").contains("verified"));
     }
 
     #[test]
