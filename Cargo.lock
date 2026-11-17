@@ -2327,6 +2327,7 @@ version = "0.0.1"
 dependencies = [
  "chrono",
  "glyphdex-core",
+ "resvg 0.46.0",
  "serde",
  "serde_json",
  "tempfile",
