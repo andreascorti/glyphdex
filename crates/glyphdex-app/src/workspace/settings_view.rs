@@ -396,6 +396,7 @@ impl Workspace {
                     ),
             )
             .child(self.render_okf_settings(cx))
+            .child(self.render_blocked_folders(cx))
             .child(
                 div()
                     .text_xs()
