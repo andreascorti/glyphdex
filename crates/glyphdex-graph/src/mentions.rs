@@ -248,7 +248,7 @@ const MASK: u8 = 1;
 
 /// Same length copy of `text` where only prose is visible: frontmatter, code,
 /// diagrams, canvas lines, inline code, links, URLs and HTML are masked.
-fn masked(text: &str, note: &Note) -> String {
+pub(crate) fn masked(text: &str, note: &Note) -> String {
     let mut m = vec![MASK; text.len()];
     for b in &note.blocks {
         if matches!(b.kind, BlockKind::Markdown | BlockKind::Task(_)) {
