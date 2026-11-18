@@ -31,6 +31,27 @@ pub fn orphans(g: &Graph) -> Vec<NodeId> {
         .collect()
 }
 
+/// A meeting note: one of its folders has "meeting" in its name (any case).
+/// Meeting notes are dated records, one per meeting, and are rarely linked.
+pub fn is_meeting_note(path: &str) -> bool {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop(); // the file name is not a folder
+    parts.iter().any(|d| d.to_lowercase().contains("meeting"))
+}
+
+/// [`orphans`] without the meeting notes: the list worth acting on.
+pub fn orphans_without_meetings(g: &Graph) -> Vec<NodeId> {
+    orphans(g)
+        .into_iter()
+        .filter(|id| {
+            g.node(*id)
+                .path
+                .as_deref()
+                .is_none_or(|p| !is_meeting_note(p))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GhostRow {
     pub target: String,
@@ -135,6 +156,14 @@ mod tests {
 
     fn id(g: &Graph, label: &str) -> NodeId {
         g.nodes.iter().find(|n| n.label == label).unwrap().id
+    }
+
+    #[test]
+    fn meeting_notes_are_found_by_their_folder() {
+        assert!(is_meeting_note("02 Meeting Notes/UIS/25-05-05.md"));
+        assert!(is_meeting_note("Team meetings/x.md"));
+        assert!(!is_meeting_note("Meeting plan.md"), "a file name is not a folder");
+        assert!(!is_meeting_note("00 Archi notes/Cockpit.md"));
     }
 
     #[test]

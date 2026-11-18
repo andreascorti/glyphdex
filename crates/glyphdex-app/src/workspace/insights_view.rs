@@ -12,7 +12,7 @@ use glyphdex_core::Vault;
 use glyphdex_core::vault::NoteFile;
 use glyphdex_graph::build::{BuildOptions, build_graph};
 use glyphdex_graph::insights::{self, Insights, InsightsOptions};
-use glyphdex_graph::lists::orphans;
+use glyphdex_graph::lists::orphans_without_meetings;
 use glyphdex_graph::model::{Graph, NodeId};
 use glyphdex_graph::proposals::{
     Filter, Kind, Origin, ProposalDraft, ProposalStore, Status, validate,
@@ -120,7 +120,7 @@ fn home_counts(vault: &Vault, files: &[NoteFile]) -> HomeCounts {
     let review = okf_review::scan(vault, files, Local::now().fixed_offset()).len();
     HomeCounts {
         notes: files.len(),
-        orphans: graph.map_or(0, |g| orphans(&g).len()),
+        orphans: graph.map_or(0, |g| orphans_without_meetings(&g).len()),
         pending,
         review,
     }
@@ -914,7 +914,7 @@ impl Workspace {
             .max_w(px(420.0))
             .child(stat("Notes", s.notes.to_string()))
             .child(stat(
-                "Notes with no link",
+                "Notes with no link (meeting notes not counted)",
                 format!("{} ({:.0}%)", s.orphans, s.orphan_share * 100.0),
             ))
             .child(stat("Links between notes", s.links.to_string()))
@@ -938,7 +938,7 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .child(card)
-            .child(section("Notes with no link", &theme))
+            .child(section("Notes with no link (meeting notes not counted)", &theme))
             .child(self.render_member_list(&d.graph, &d.ins.orphans, "orphan", cx))
     }
 }

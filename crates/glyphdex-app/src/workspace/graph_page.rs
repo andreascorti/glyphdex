@@ -355,7 +355,7 @@ impl Workspace {
                 ws.graph.content_loading = false;
                 match built {
                     Ok(g) => {
-                        ws.graph.orphans = lists::orphans(&g)
+                        ws.graph.orphans = lists::orphans_without_meetings(&g)
                             .into_iter()
                             .filter_map(|id| {
                                 let n = g.node(id);
