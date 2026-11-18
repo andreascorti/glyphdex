@@ -19,13 +19,11 @@ use crate::palette::{self, Command, Item};
 pub(super) enum Purpose {
     Go,
     MoveTo(String),
-    /// Naming a new note in this folder; nothing exists until Enter.
-    NewNote(String),
 }
 
 pub(super) struct Palette {
     pub(super) purpose: Purpose,
-    pub(super) input: Entity<InputState>,
+    input: Entity<InputState>,
     pub(super) items: Vec<Item>,
     selected: usize,
     _sub: Subscription,
@@ -115,61 +113,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The "New note" box: type the title, Enter creates the note in `folder`.
-    pub(super) fn open_new_note_prompt(
-        &mut self,
-        folder: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.palette = None;
-        let place = if folder.is_empty() {
-            "the dex root".to_string()
-        } else {
-            folder.clone()
-        };
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("Title of the new note in {place}"))
-        });
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.activate_palette(None, window, cx),
-                _ => {}
-            },
-        );
-        let h = input.read(cx).focus_handle(cx);
-        self.palette = Some(Palette {
-            purpose: Purpose::NewNote(folder),
-            input,
-            items: Vec::new(),
-            selected: 0,
-            _sub: sub,
-        });
-        window.focus(&h, cx);
-        cx.notify();
-    }
-
-    /// Why `name` cannot be a new note in `folder`; `None` when it can, or
-    /// when nothing is typed yet.
-    fn new_note_problem(&self, folder: &str, name: &str) -> Option<String> {
-        if name.trim().is_empty() {
-            return None;
-        }
-        let existing = self.files.iter().map(|f| f.rel.as_str());
-        match glyphdex_core::note_ops::new_note_rel(existing, folder, name) {
-            Err(e) => Some(e),
-            Ok(rel) => {
-                let wanted =
-                    glyphdex_core::note_ops::new_note_rel(std::iter::empty(), folder, name).ok()?;
-                (rel != wanted)
-                    .then(|| format!("\u{201c}{}\u{201d} already exists here", name.trim()))
-            }
-        }
-    }
-
     pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.take().is_some() {
             window.focus(&self.focus, cx);
@@ -219,25 +162,12 @@ impl Workspace {
     }
 
     /// Open the selected item (or item `index`), closing the palette.
-    pub(super) fn activate_palette(
+    fn activate_palette(
         &mut self,
         index: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Palette {
-            purpose: Purpose::NewNote(folder),
-            input,
-            ..
-        }) = &self.palette
-        {
-            let (folder, name) = (folder.clone(), input.read(cx).value().to_string());
-            if !name.trim().is_empty() && self.new_note_problem(&folder, &name).is_none() {
-                self.close_palette(window, cx);
-                self.create_note(&folder, &name, window, cx);
-            }
-            return;
-        }
         let Some(item) = self
             .palette
             .as_ref()
@@ -310,13 +240,6 @@ impl Workspace {
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
         let moving = matches!(p.purpose, Purpose::MoveTo(_));
-        let naming = match &p.purpose {
-            Purpose::NewNote(folder) => {
-                let name = p.input.read(cx).value().to_string();
-                Some((self.new_note_problem(folder, &name), name.trim().is_empty()))
-            }
-            _ => None,
-        };
         let theme = cx.theme().clone();
         let mut list = div()
             .id("palette-list")
@@ -434,28 +357,7 @@ impl Workspace {
                     ),
             );
         }
-        if let Some((problem, empty)) = &naming {
-            let (text, warn) = match problem {
-                Some(e) => (e.clone(), true),
-                None if *empty => (
-                    "Type a title, then press Enter to create the note".to_string(),
-                    false,
-                ),
-                None => ("Press Enter to create the note".to_string(), false),
-            };
-            list = list.child(
-                div()
-                    .px_3()
-                    .py_3()
-                    .text_sm()
-                    .text_color(if warn {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(text),
-            );
-        } else if p.items.is_empty() {
+        if p.items.is_empty() {
             list = list.child(
                 div()
                     .px_3()
@@ -527,12 +429,7 @@ impl Workspace {
                                 .border_b_1()
                                 .border_color(theme.border)
                                 .child(
-                                    Icon::new(if naming.is_some() {
-                                        IconName::FilePlus
-                                    } else {
-                                        IconName::Search
-                                    })
-                                    .text_color(theme.muted_foreground),
+                                    Icon::new(IconName::Search).text_color(theme.muted_foreground),
                                 )
                                 .child(
                                     div().flex_1().child(Input::new(&p.input).appearance(false)),
@@ -550,19 +447,8 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(hint("\u{2191}\u{2193}", "move"))
-                                .child(hint(
-                                    "\u{21b5}",
-                                    if naming.is_some() {
-                                        "create"
-                                    } else if moving {
-                                        "move here"
-                                    } else {
-                                        "open"
-                                    },
-                                ))
-                                .when(!moving && naming.is_none(), |d| {
-                                    d.child(hint(">", "commands"))
-                                })
+                                .child(hint("\u{21b5}", if moving { "move here" } else { "open" }))
+                                .when(!moving, |d| d.child(hint(">", "commands")))
                                 .child(hint("esc", "close")),
                         ),
                 )
