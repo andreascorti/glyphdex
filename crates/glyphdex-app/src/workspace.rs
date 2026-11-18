@@ -303,6 +303,8 @@ pub struct Workspace {
     /// scroll to on the next draw, and its keyboard focus.
     tree_cursor: Option<String>,
     tree_scroll: ScrollHandle,
+    /// Scroll position of the Preview, kept across re-renders of the note.
+    preview_scroll: ScrollHandle,
     tree_reveal: std::cell::Cell<Option<String>>,
     tree_focus: FocusHandle,
     /// The folder whose name is being edited in the tree, and its field.
@@ -566,6 +568,7 @@ impl Workspace {
             expanded: Default::default(),
             tree_cursor: None,
             tree_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
             tree_reveal: Default::default(),
             tree_focus: cx.focus_handle(),
             renaming: None,
@@ -646,6 +649,8 @@ impl Workspace {
         self.load_into_editor(text, window, cx);
         self.view = View::Note;
         self.notice = None;
+        // Another note starts at its top (the same note keeps its place).
+        self.preview_scroll.set_offset(point(px(0.0), px(0.0)));
         self.refresh_note();
         if self.live_enabled() {
             self.live_enter(None, window, cx);
@@ -1890,7 +1895,11 @@ impl Workspace {
         let n = &self.note;
         let this = cx.entity();
         let extensions = self.markdown_extensions(cx);
-        let view = TextView::markdown(format!("note-{}", n.generation), n.body.clone())
+        // One view per note, kept across edits: a new id would remount the
+        // view, drop its laid-out height for a frame and so reset the scroll.
+        // The parser revision (in the extensions) re-parses on every change.
+        let key = self.session.rel.as_deref().unwrap_or("demo");
+        let view = TextView::markdown(format!("note-{key}"), n.body.clone())
             .markdown_extensions(extensions)
             .selectable(true)
             .on_link_click({
@@ -1958,6 +1967,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll)
             .p_8()
             .child(col)
     }
@@ -2405,6 +2415,43 @@ mod ui_tests {
         });
         cx.run_until_parked();
         assert_eq!(fs::read_to_string(f.dir.join("t.md")).unwrap(), note);
+    }
+
+    #[gpui_kit::test]
+    fn ticking_a_checkbox_in_the_preview_keeps_its_scroll(cx: &mut TestAppContext) {
+        let mut note: String = (0..300).map(|i| format!("Paragraph {i}\n\n")).collect();
+        note.push_str("- [ ] the task\n\nend\n");
+        let f = setup(cx, "tickscroll", &[("t.md", &note), ("u.md", &note)]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("t.md", window, cx);
+            assert_eq!(ws.mode, Mode::Preview);
+        });
+        for _ in 0..3 {
+            draw(cx, &f);
+        }
+        let handle = with_ws(cx, &f, |ws, _, _| ws.preview_scroll.clone());
+        handle.set_offset(point(px(0.0), px(-3000.0)));
+        draw(cx, &f);
+        let before = handle.offset().y;
+        assert!(before < px(-1000.0), "scrolled down: {before:?}");
+        with_ws(cx, &f, |ws, window, cx| {
+            let at = ws.note.body.find("[ ] the task").expect("task");
+            ws.toggle_task_at(at, true, window, cx);
+        });
+        for _ in 0..4 {
+            draw(cx, &f);
+        }
+        assert!(
+            fs::read_to_string(f.dir.join("t.md"))
+                .unwrap()
+                .contains("- [x] the task"),
+            "ticked"
+        );
+        assert_eq!(handle.offset().y, before, "the preview did not jump");
+        // Opening another note starts it at its top.
+        with_ws(cx, &f, |ws, window, cx| ws.open_path("u.md", window, cx));
+        draw(cx, &f);
+        assert_eq!(handle.offset().y, px(0.0), "a new note starts at the top");
     }
 
     #[gpui_kit::test]
