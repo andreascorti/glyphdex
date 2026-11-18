@@ -1769,7 +1769,7 @@ pub(super) fn card_notes(d: &PageData, i: usize, max: usize) -> (Vec<(usize, Str
             linked.push((j, m.label.clone()));
         }
     }
-    linked.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    linked.sort_by_key(|(_, label)| label.to_lowercase());
     let more = linked.len().saturating_sub(max);
     linked.truncate(max);
     (linked, more)
