@@ -213,7 +213,6 @@ impl Workspace {
             Command::Settings => self.open_settings(window, cx),
             Command::ChooseDex => self.choose_dex(window, cx),
             Command::ImportObsidian => self.import_obsidian(window, cx),
-            Command::RecoverDates => self.recover_dates(window, cx),
             Command::ExportMarkdown => self.export(Format::Markdown, window, cx),
             Command::ExportConfluence => self.export(Format::Confluence, window, cx),
             Command::ExportOkf => self.export_okf(window, cx),

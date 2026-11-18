@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use glyphdex_core::note_order::{Created, Order, TreeSort, recover_created};
+use glyphdex_core::note_order::{Created, Order, TreeSort};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -220,45 +220,6 @@ impl Workspace {
         }
     }
 
-    /// Read the real creation dates once: pick the Obsidian vault this dex was
-    /// copied from (only read), then sort by date created.
-    pub fn recover_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault.is_none() {
-            return;
-        }
-        let pick = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Read creation dates from this vault".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = pick.await else {
-                return;
-            };
-            let Some(src) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |ws, cx| ws.recover_dates_from(&src, cx));
-        })
-        .detach();
-    }
-
-    pub(super) fn recover_dates_from(&mut self, src: &std::path::Path, cx: &mut Context<Self>) {
-        let Some(vault) = self.vault.clone() else {
-            return;
-        };
-        self.notice = Some(match recover_created(&vault, Some(src)) {
-            Ok(0) => "No new creation dates found".into(),
-            Ok(n) => {
-                self.set_tree_sort(TreeSort::Created, cx);
-                format!("Recovered the creation date of {n} notes; sorted by date created")
-            }
-            Err(e) => format!("Could not read creation dates: {e}"),
-        });
-        cx.notify();
-    }
-
     /// The sort menu in the tree header.
     pub(super) fn render_sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws = cx.entity();
@@ -280,12 +241,7 @@ impl Workspace {
                             }),
                     );
                 }
-                let ws = ws.clone();
-                menu.separator().item(
-                    PopupMenuItem::new("Recover creation dates\u{2026}").on_click(
-                        move |_, window, cx| ws.update(cx, |w, cx| w.recover_dates(window, cx)),
-                    ),
-                )
+                menu
             })
     }
 

@@ -2563,21 +2563,12 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
-    fn creation_dates_are_recovered_and_recorded_for_new_notes(cx: &mut TestAppContext) {
+    fn a_new_note_records_its_creation_date(cx: &mut TestAppContext) {
         use glyphdex_core::note_order::{Created, TreeSort};
-        let src = tempdir("treesort-src");
-        fs::write(src.join("a.md"), "").unwrap();
         let f = setup(cx, "treesort-rec", &[("a.md", ""), ("b.md", "")]);
         with_ws(cx, &f, |ws, window, cx| {
-            ws.recover_dates_from(&src, cx);
-            assert_eq!(ws.config.tree_sort, TreeSort::Created);
-            assert!(
-                ws.notice.as_deref().unwrap_or("").contains("1 notes"),
-                "{:?}",
-                ws.notice
-            );
+            ws.set_tree_sort(TreeSort::Created, cx);
             let v = ws.vault.clone().unwrap();
-            assert!(Created::load(&v).get("a.md").is_some());
             ws.new_note(window, cx);
             assert!(
                 Created::load(&v).get("Untitled.md").is_some(),
@@ -2589,10 +2580,6 @@ mod ui_tests {
                 "the newest note is last"
             );
         });
-        assert!(
-            fs::read_to_string(src.join("a.md")).unwrap().is_empty(),
-            "the source is only read"
-        );
     }
 
     #[gpui_kit::test]
