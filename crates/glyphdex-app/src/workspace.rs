@@ -1482,6 +1482,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Empty the sidebar search box; the folder tree shows again.
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.run_search(String::new(), cx);
+    }
+
+    /// Open a sidebar search result, then reset the search so the tree
+    /// shows where the note is.
+    fn open_search_hit(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path(path, window, cx);
+        self.clear_search(window, cx);
+    }
+
     fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.results = match (&self.index, query.trim().is_empty()) {
             (Some(ix), false) => ix.search(&query, 40).unwrap_or_default(),
@@ -1539,26 +1552,25 @@ impl Workspace {
         } else {
             for (i, h) in self.results.iter().enumerate() {
                 let path = h.path.clone();
-                list =
-                    list.child(
-                        div()
-                            .id(("hit", i))
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .hover(|d| d.bg(theme.accent))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_path(&path, window, cx)
-                            }))
-                            .child(div().text_sm().child(h.title.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(h.snippet.clone()),
-                            ),
-                    );
+                list = list.child(
+                    div()
+                        .id(("hit", i))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .hover(|d| d.bg(theme.accent))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_search_hit(&path, window, cx)
+                        }))
+                        .child(div().text_sm().child(h.title.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(h.snippet.clone()),
+                        ),
+                );
             }
         }
 
@@ -1637,7 +1649,18 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(&self.search)))
+                    .child(
+                        div()
+                            .flex_1()
+                            // Esc empties the box and brings the folder tree back.
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                if ev.keystroke.key == "escape" && !this.query.is_empty() {
+                                    this.clear_search(window, cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(Input::new(&self.search).cleanable(true)),
+                    )
                     .child(
                         Button::new("new-note")
                             .icon(Icon::new(IconName::FilePlus))
@@ -3839,6 +3862,44 @@ mod ui_tests {
             }
         }
         assert!(seen, "the watcher reported the new note within 6 s");
+    }
+
+    #[gpui_kit::test]
+    fn the_search_box_resets_after_opening_a_result_and_on_escape(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "searchreset",
+            &[("g.md", "gateway notes\n"), ("h.md", "other\n")],
+        );
+        cx.run_until_parked();
+        let type_query = |cx: &mut TestAppContext| {
+            with_ws(cx, &f, |ws, window, cx| {
+                ws.search
+                    .update(cx, |s, cx| s.set_value("gateway", window, cx));
+                let q = ws.search.read(cx).value().to_string();
+                ws.run_search(q, cx);
+                assert_eq!(ws.results.len(), 1);
+            });
+        };
+        type_query(cx);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_search_hit("g.md", window, cx);
+            assert_eq!(ws.session.rel.as_deref(), Some("g.md"));
+            assert!(ws.query.is_empty() && ws.results.is_empty());
+            assert_eq!(ws.search.read(cx).value().as_ref(), "");
+        });
+        // Esc in the box clears it too.
+        type_query(cx);
+        with_ws(cx, &f, |ws, window, cx| {
+            let h = ws.search.read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+        });
+        cx.simulate_keystrokes(f.window, "escape");
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, cx| {
+            assert!(ws.query.is_empty(), "Esc cleared the query");
+            assert_eq!(ws.search.read(cx).value().as_ref(), "");
+        });
     }
 
     #[gpui_kit::test]
