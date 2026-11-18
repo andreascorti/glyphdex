@@ -479,7 +479,7 @@ pub fn run(explicit: Option<PathBuf>) {
     if let Some(button) = item.button(mtm) {
         let data = NSData::with_bytes(ICON);
         if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
-            img.setSize(NSSize::new(18.0, 18.0));
+            img.setSize(NSSize::new(22.0, 22.0));
             img.setTemplate(true);
             button.setImage(Some(&img));
         }
