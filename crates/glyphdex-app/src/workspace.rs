@@ -3017,6 +3017,44 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn dragging_in_name_order_switches_to_manual_from_what_is_shown(cx: &mut TestAppContext) {
+        use glyphdex_core::note_order::{Order, TreeSort};
+        let f = setup(cx, "dnd4", &[("a.md", ""), ("b.md", ""), ("c.md", "")]);
+        with_ws(cx, &f, |ws, _, _| {
+            // A stale hand-made order from earlier must not leak in.
+            let v = ws.vault.clone().unwrap();
+            let mut o = Order::default();
+            let all: Vec<String> = ["c.md", "b.md", "a.md"].map(String::from).to_vec();
+            o.place("", &all, "c.md", None);
+            o.save(&v).unwrap();
+            assert_eq!(ws.config.tree_sort, TreeSort::Name);
+        });
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        let c = vcx.debug_bounds("tree-c.md").expect("c row").center();
+        let b = vcx.debug_bounds("tree-b.md").expect("b row").center();
+        vcx.simulate_mouse_down(c, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(
+            point(c.x + px(5.0), c.y - px(5.0)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_move(b, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(b, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.config.tree_sort, TreeSort::Manual);
+            assert_eq!(
+                tree_notes(ws, ""),
+                ["a.md", "c.md", "b.md"],
+                "from the name order shown"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
     fn keyboard_shortcuts(cx: &mut TestAppContext) {
         let f = setup(cx, "keys", &[("a.md", "a\n")]);
         cx.run_until_parked();

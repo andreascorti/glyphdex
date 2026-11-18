@@ -183,6 +183,13 @@ impl Workspace {
         };
         let shown = self.shown_notes(&folder);
         let mut order = Order::load(&vault);
+        if self.config.tree_sort != TreeSort::Manual {
+            // Reordering from another order: start from what the user sees,
+            // and keep the tree in hand-made order from now on.
+            order.clear_folder(&folder);
+            self.set_tree_sort(TreeSort::Manual, cx);
+            self.notice = Some("Notes are now in your own order (change it with \u{2195})".into());
+        }
         order.place(
             &folder,
             &shown,
@@ -495,20 +502,29 @@ impl Workspace {
                     })
                 })
                 .when_some(drop_folder, |d, folder| {
-                    // Ordering by hand: a note dropped on a note goes just
-                    // above it (a line shows where); otherwise into the folder.
-                    let before = (manual && !is_dir).then(|| node.rel.clone());
-                    d.drag_over::<DraggedNote>(move |st, _, _, _| {
-                        if manual && !is_dir {
+                    // A note dropped on a note of its own folder (or on any
+                    // note in Manual order) goes just above it, a line shows
+                    // where; otherwise the note moves into the folder.
+                    let target = (!is_dir).then(|| node.rel.clone());
+                    let reorders = move |dragged: &str, target: &Option<String>| {
+                        target.as_deref().is_some_and(|t| {
+                            manual || note_ops::folder_of(t) == note_ops::folder_of(dragged)
+                        })
+                    };
+                    let over_target = target.clone();
+                    d.drag_over::<DraggedNote>(move |st, n, _, _| {
+                        if reorders(&n.rel, &over_target) {
                             st.border_t_2().border_color(ring)
                         } else {
                             st.bg(accent)
                         }
                     })
                     .on_drop(cx.listener(
-                        move |this, n: &DraggedNote, window, cx| match &before {
-                            Some(target) => this.drop_note_before(&n.rel, target, window, cx),
-                            None => this.move_note(&n.rel, &folder, window, cx),
+                        move |this, n: &DraggedNote, window, cx| match &target {
+                            Some(t) if reorders(&n.rel, &target) => {
+                                this.drop_note_before(&n.rel, t, window, cx)
+                            }
+                            _ => this.move_note(&n.rel, &folder, window, cx),
                         },
                     ))
                 })

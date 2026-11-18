@@ -257,6 +257,12 @@ impl Order {
         self.0.get(folder).map_or(&[], Vec::as_slice)
     }
 
+    /// Forget the hand-made order of `folder`, so the next [`Self::place`]
+    /// starts from what is shown.
+    pub fn clear_folder(&mut self, folder: &str) {
+        self.0.remove(folder);
+    }
+
     /// Put note `name` just before `before` (or last) in `folder`, whose
     /// notes are shown now as `shown`. A folder never ordered by hand starts
     /// from what is shown, so nothing else moves.
