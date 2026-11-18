@@ -1,4 +1,8 @@
-# Glyphdex
+<p align="center">
+  <img src="assets/logo/glyphdex-symbol-256.png" alt="Glyphdex logo" width="128" height="128">
+</p>
+
+<h1 align="center">Glyphdex</h1>
 
 A local-first notes app for macOS, written in Rust on [GPUI](https://www.gpui.rs) with [gpui-component](https://github.com/longbridge/gpui-component). It replaces Obsidian for one person's real use: markdown notes with hand-drawn diagrams inside them, tasks gathered on a Home dashboard, wikilinks, search, a knowledge graph, and agents that can write notes through MCP.
 
