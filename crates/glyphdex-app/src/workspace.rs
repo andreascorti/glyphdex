@@ -181,6 +181,14 @@ static BRAND_ICON: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyL
     std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, BRAND_ICON_PNG.to_vec()))
 });
 
+/// The larger symbol at the top of Home: the same export at 112 px, shown at
+/// 56 px (retina 2x).
+const HOME_LOGO_PNG: &[u8] = include_bytes!("../assets/brand/glyphdex-symbol-112.png");
+const HOME_LOGO_SIZE: f32 = 56.0;
+static HOME_LOGO: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
+    std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, HOME_LOGO_PNG.to_vec()))
+});
+
 /// A note ready to render: body without frontmatter plus its drawings.
 pub struct LoadedNote {
     /// Bumped per load so the markdown view and parse cache never go stale.
@@ -5915,6 +5923,15 @@ mod ui_tests {
         cx.run_until_parked();
         let shown = with_ws(cx, &f, |ws, _, cx| ws.editor.read(cx).value().to_string());
         assert_eq!(shown, "start\n[[Project plan]]\n[[Weekly project review]]");
+    }
+
+    #[test]
+    fn home_logo_is_a_png_twice_its_display_size() {
+        let b = HOME_LOGO_PNG;
+        assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+        let dim = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
+        assert_eq!((dim(16), dim(20)), (112, 112), "IHDR width and height");
+        assert_eq!(dim(16) as f32, HOME_LOGO_SIZE * 2.0);
     }
 
     #[test]

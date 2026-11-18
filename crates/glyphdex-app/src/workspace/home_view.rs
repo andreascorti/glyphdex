@@ -675,18 +675,29 @@ impl Workspace {
                     .gap_6()
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
                             .child(
-                                div()
-                                    .text_3xl()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(headline),
+                                img(super::HOME_LOGO.clone())
+                                    .size(px(super::HOME_LOGO_SIZE))
+                                    .flex_none(),
                             )
                             .child(
                                 div()
-                                    .mt_1()
-                                    .text_base()
-                                    .text_color(theme.muted_foreground)
-                                    .child(summary),
+                                    .child(
+                                        div()
+                                            .text_3xl()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(headline),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt_1()
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child(summary),
+                                    ),
                             ),
                     )
                     .children(self.render_insights_card(cx))
