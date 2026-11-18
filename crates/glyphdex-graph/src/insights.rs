@@ -13,7 +13,7 @@ use glyphdex_core::{Note, Vault};
 use serde::{Deserialize, Serialize};
 
 use crate::build::{BuildOptions, build_graph};
-use crate::lists::orphans_without_meetings;
+use crate::lists::loose_orphans;
 use crate::mentions::{load_texts, masked};
 use crate::metrics::Metrics;
 use crate::model::{EdgeKind, Graph, NodeId, NodeKind, Status};
@@ -1144,8 +1144,8 @@ pub struct Stats {
 
 pub fn stats(g: &Graph) -> Stats {
     let notes = g.nodes.iter().filter(|n| n.kind == NodeKind::Note).count();
-    // Meeting notes are not counted: they are dated records, not loose ideas.
-    let orphans = orphans_without_meetings(g).len();
+    // A note in a folder is placed, so only unfiled, unlinked notes count.
+    let orphans = loose_orphans(g).len();
     let links = g
         .edges
         .iter()
@@ -1273,7 +1273,7 @@ pub fn analyze(g: &Graph, texts: &[(String, String)], o: &InsightsOptions) -> In
         missing_notes: missing_notes(g, texts, &o.entity),
         timeline: timeline(g, texts, &o.timeline),
         stats: stats(g),
-        orphans: orphans_without_meetings(g),
+        orphans: loose_orphans(g),
         growth: None,
         clusters,
     }
