@@ -3155,6 +3155,119 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn deleting_a_linked_note_asks_what_becomes_of_its_links(cx: &mut TestAppContext) {
+        let notes = [
+            ("Plan.md", "p\n"),
+            ("b.md", "see [[Plan]] and [[Plan|the plan]].\n"),
+            ("c.md", "- [ ] read [[Plan]] today\n"),
+            ("d.md", "nothing here\n"),
+        ];
+        // Plain text: the prompt names the notes, the links keep their words.
+        let f = setup(cx, "delplain", &notes);
+        let bin = fake_trash(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("b.md", window, cx);
+            ws.confirm_delete("Plan.md".into(), Entry::Note, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(f.dir.join("Plan.md").exists(), "nothing before the answer");
+        cx.simulate_prompt_answer("Keep as plain text");
+        cx.run_until_parked();
+        assert!(bin.join("Plan.md").exists());
+        assert_eq!(
+            fs::read_to_string(f.dir.join("b.md")).unwrap(),
+            "see Plan and the plan.\n"
+        );
+        assert_eq!(
+            fs::read_to_string(f.dir.join("c.md")).unwrap(),
+            "- [ ] read Plan today\n"
+        );
+        assert_eq!(
+            fs::read_to_string(f.dir.join("d.md")).unwrap(),
+            "nothing here\n"
+        );
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(
+                ws.session.text, "see Plan and the plan.\n",
+                "the open note follows"
+            );
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("plain text in 2 notes")
+            );
+        });
+        let _ = fs::remove_dir_all(bin);
+
+        // Remove: the links are taken out of the text.
+        let f = setup(cx, "delremove", &notes);
+        let bin = fake_trash(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.confirm_delete("Plan.md".into(), Entry::Note, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Remove the links");
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(f.dir.join("b.md")).unwrap(),
+            "see and.\n"
+        );
+        assert_eq!(
+            fs::read_to_string(f.dir.join("c.md")).unwrap(),
+            "- [ ] read today\n"
+        );
+        let _ = fs::remove_dir_all(bin);
+
+        // Cancel: nothing changes anywhere.
+        let f = setup(cx, "delcancel2", &notes);
+        let bin = fake_trash(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.confirm_delete("Plan.md".into(), Entry::Note, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(f.dir.join("Plan.md").exists());
+        assert_eq!(
+            fs::read_to_string(f.dir.join("b.md")).unwrap(),
+            "see [[Plan]] and [[Plan|the plan]].\n"
+        );
+        let _ = fs::remove_dir_all(bin);
+    }
+
+    #[gpui_kit::test]
+    fn deleting_a_folder_rewrites_only_links_from_outside_it(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "deldirlinks",
+            &[
+                ("Old/a.md", "to [[b]]\n"),
+                ("Old/b.md", "b\n"),
+                ("keep.md", "see [[a]] and [[keep]]\n"),
+            ],
+        );
+        let bin = fake_trash(cx, &f);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.confirm_delete("Old".into(), Entry::Folder, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Keep as plain text");
+        cx.run_until_parked();
+        assert!(bin.join("Old/a.md").exists());
+        assert_eq!(
+            fs::read_to_string(bin.join("Old/a.md")).unwrap(),
+            "to [[b]]\n",
+            "trashed notes untouched"
+        );
+        assert_eq!(
+            fs::read_to_string(f.dir.join("keep.md")).unwrap(),
+            "see a and [[keep]]\n"
+        );
+        let _ = fs::remove_dir_all(bin);
+    }
+
+    #[gpui_kit::test]
     fn cancelling_the_delete_prompt_keeps_the_note(cx: &mut TestAppContext) {
         let f = setup(cx, "delcancel", &[("a.md", "a\n")]);
         let bin = fake_trash(cx, &f);

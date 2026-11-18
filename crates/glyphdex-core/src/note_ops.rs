@@ -258,6 +258,105 @@ pub fn rebase(rel: &str, old_dir: &str, new_dir: &str) -> Option<String> {
     Some(join_folder(new_dir, rest))
 }
 
+/// What becomes of the links to a deleted note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlink {
+    /// `[[Plan|the plan]]` becomes `the plan`, `[[Plan]]` becomes `Plan`.
+    PlainText,
+    /// The link is taken out of the text.
+    Remove,
+}
+
+/// Indexes (in `files`) of the notes `targets` (vault paths).
+fn target_indexes(files: &[NoteFile], targets: &[String]) -> Vec<usize> {
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| targets.contains(&f.rel))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The links of `text` that resolve (against `files`) to one of `targets`.
+fn links_to<'a>(
+    note: &'a Note,
+    files: &[NoteFile],
+    targets: &[String],
+) -> Vec<&'a crate::note::WikiLink> {
+    let idx = target_indexes(files, targets);
+    note.links
+        .iter()
+        .filter(|l| {
+            !l.target.trim().is_empty()
+                && crate::links::resolve_link(files, &l.target).is_some_and(|i| idx.contains(&i))
+        })
+        .collect()
+}
+
+/// How many links in `text` point at one of the notes `targets`.
+pub fn count_links_to(text: &str, files: &[NoteFile], targets: &[String]) -> usize {
+    links_to(&Note::parse(text), files, targets).len()
+}
+
+/// Rewrite every link of `text` that points at one of `targets` (notes about
+/// to be deleted, resolved against `files` as they are before), `how` says
+/// into what. Every other byte is kept. `None` when nothing changed.
+pub fn unlink_many(
+    text: &str,
+    files: &[NoteFile],
+    targets: &[String],
+    how: Unlink,
+) -> Option<String> {
+    let note = Note::parse(text);
+    let links = links_to(&note, files, targets);
+    if links.is_empty() {
+        return None;
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for l in links {
+        // An embed `![[x]]` goes with its `!`.
+        let start = if l.embed && text[..l.span.start].ends_with('!') {
+            l.span.start - 1
+        } else {
+            l.span.start
+        };
+        let mut range = start..l.span.end;
+        let replacement = match how {
+            Unlink::PlainText => {
+                let shown = l.alias.as_deref().map(str::trim).filter(|a| !a.is_empty());
+                let written = l.target.trim();
+                shown
+                    .unwrap_or_else(|| written.strip_suffix(".md").unwrap_or(written))
+                    .to_string()
+            }
+            Unlink::Remove => {
+                // Take one space with it, so no double space or space before
+                // punctuation is left behind.
+                let before_space = text[..range.start].ends_with(' ');
+                let next = text[range.end..].chars().next();
+                if before_space
+                    && next
+                        .is_none_or(|c| c == ' ' || c == '\n' || c == '\r' || ".,;:!?)".contains(c))
+                {
+                    range.start -= 1;
+                } else if next == Some(' ')
+                    && (range.start == 0 || text[..range.start].ends_with('\n'))
+                {
+                    range.end += 1;
+                }
+                String::new()
+            }
+        };
+        edits.push((range, replacement));
+    }
+    let mut out = text.to_string();
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    for (r, t) in edits {
+        out.replace_range(r, &t);
+    }
+    Some(out)
+}
+
 /// [`relink`] for several moves at once (a renamed folder moves every note
 /// inside it). Each link resolves against `files` as they were before.
 pub fn relink_many(text: &str, files: &[NoteFile], moves: &[(String, String)]) -> Option<String> {
@@ -799,5 +898,34 @@ mod tests {
     #[test]
     fn invalid_frontmatter_is_refused() {
         assert_eq!(insert_drawing("---\nbroken: [\n---\nx\n", None), None);
+    }
+
+    #[test]
+    fn links_to_a_deleted_note_become_plain_text_or_go() {
+        let files: Vec<NoteFile> = ["Plan.md", "Area/Other.md", "Keep.md"]
+            .iter()
+            .map(|r| NoteFile {
+                rel: r.to_string(),
+                mtime_ns: 0,
+                size: 0,
+            })
+            .collect();
+        let gone = vec!["Plan.md".to_string(), "Area/Other.md".to_string()];
+        let text = "See [[Plan]], [[Plan|the plan]] and [[Area/Other#Top]].\n![[Plan]]\nAlso [[Keep]] and [[Missing]].\n- [ ] read [[Plan]]\n";
+        assert_eq!(count_links_to(text, &files, &gone), 5);
+        assert_eq!(
+            unlink_many(text, &files, &gone, Unlink::PlainText).unwrap(),
+            "See Plan, the plan and Area/Other.\nPlan\nAlso [[Keep]] and [[Missing]].\n- [ ] read Plan\n"
+        );
+        assert_eq!(
+            unlink_many(text, &files, &gone, Unlink::Remove).unwrap(),
+            "See, and.\n\nAlso [[Keep]] and [[Missing]].\n- [ ] read\n"
+        );
+        // A note without such links is not touched.
+        assert_eq!(
+            unlink_many("only [[Keep]]\n", &files, &gone, Unlink::Remove),
+            None
+        );
+        assert_eq!(count_links_to("only [[Keep]]\n", &files, &gone), 0);
     }
 }

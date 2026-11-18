@@ -86,6 +86,15 @@ impl Workspace {
             }
         };
         eprintln!("glyphdex: confirm delete {rel:?} ({entry:?})");
+        let targets = match entry {
+            Entry::Note => vec![rel.clone()],
+            Entry::Folder => self.notes_under(&rel),
+        };
+        let linking = self.notes_linking_to(&targets);
+        if !linking.is_empty() {
+            self.confirm_delete_linked(rel, entry, name, &linking, window, cx);
+            return;
+        }
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Move \u{201c}{name}\u{201d} to the Trash?"),
@@ -104,6 +113,146 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Notes outside `targets` that link to one of them, with how many links.
+    fn notes_linking_to(&self, targets: &[String]) -> Vec<(String, usize)> {
+        let Some(vault) = &self.vault else {
+            return Vec::new();
+        };
+        self.files
+            .iter()
+            .filter(|f| !targets.contains(&f.rel))
+            .filter_map(|f| {
+                let text = vault.read(&f.rel).ok()?;
+                let n = note_ops::count_links_to(&text, &self.files, targets);
+                (n > 0).then(|| (f.rel.clone(), n))
+            })
+            .collect()
+    }
+
+    /// The delete prompt when other notes link here: say so, and let the user
+    /// choose what becomes of those links.
+    fn confirm_delete_linked(
+        &mut self,
+        rel: String,
+        entry: Entry,
+        name: String,
+        linking: &[(String, usize)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let links: usize = linking.iter().map(|(_, n)| n).sum();
+        let mut names: Vec<&str> = linking.iter().map(|(r, _)| note_ops::stem(r)).collect();
+        names.sort_unstable();
+        let shown = if names.len() > 5 {
+            format!("{}, and {} more", names[..5].join(", "), names.len() - 5)
+        } else {
+            names.join(", ")
+        };
+        let what = if entry == Entry::Folder {
+            "its notes"
+        } else {
+            "it"
+        };
+        let detail = format!(
+            "{n} note{s} link{v} to {what} ({links} link{ls}): {shown}.\n\n\
+             Keep as plain text: [[{name}]] becomes {name}.\n\
+             Remove the links: the links are taken out of the text.\n\n\
+             The {kind} goes to the Trash; you can drag it back out.",
+            n = linking.len(),
+            s = if linking.len() == 1 { "" } else { "s" },
+            v = if linking.len() == 1 { "s" } else { "" },
+            ls = if links == 1 { "" } else { "s" },
+            kind = if entry == Entry::Folder {
+                "folder"
+            } else {
+                "note"
+            },
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Move \u{201c}{name}\u{201d} to the Trash?"),
+            Some(&detail),
+            &["Keep as plain text", "Remove the links", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let how = match answer.await {
+                Ok(0) => note_ops::Unlink::PlainText,
+                Ok(1) => note_ops::Unlink::Remove,
+                _ => return,
+            };
+            this.update_in(cx, |ws, window, cx| {
+                ws.delete_and_unlink(&rel, entry, how, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Move `rel` to the Trash, then rewrite the links other notes had to it
+    /// (`how`). The links change only once the delete succeeded.
+    pub(super) fn delete_and_unlink(
+        &mut self,
+        rel: &str,
+        entry: Entry,
+        how: note_ops::Unlink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let files_before = self.files.clone();
+        let targets = match entry {
+            Entry::Note => vec![rel.to_string()],
+            Entry::Folder => self.notes_under(rel),
+        };
+        self.delete_entry(rel, entry, window, cx);
+        if vault.resolve(rel).is_ok_and(|p| p.exists()) {
+            return; // the delete failed; its notice says why
+        }
+        let mut updated = 0;
+        let mut failed = Vec::new();
+        for f in files_before.iter().filter(|f| !targets.contains(&f.rel)) {
+            let Ok(text) = vault.read(&f.rel) else {
+                continue;
+            };
+            let Some(out) = note_ops::unlink_many(&text, &files_before, &targets, how) else {
+                continue;
+            };
+            match vault.write_atomic(&f.rel, &out) {
+                Ok(()) => {
+                    updated += 1;
+                    if self.session.rel.as_deref() == Some(f.rel.as_str()) {
+                        self.session = Session::open(Some(f.rel.clone()), out.clone());
+                        self.load_into_editor(out, window, cx);
+                        self.refresh_note();
+                    }
+                }
+                Err(_) => failed.push(note_ops::stem(&f.rel).to_string()),
+            }
+        }
+        self.rescan_vault(&vault);
+        let name = match entry {
+            Entry::Note => note_ops::stem(rel),
+            Entry::Folder => note_ops::base_name(rel),
+        };
+        let notes = format!("{updated} note{}", if updated == 1 { "" } else { "s" });
+        let mut msg = match how {
+            note_ops::Unlink::PlainText => format!(
+                "Moved \u{201c}{name}\u{201d} to the Trash; its links are plain text in {notes}"
+            ),
+            note_ops::Unlink::Remove => format!(
+                "Moved \u{201c}{name}\u{201d} to the Trash; its links were removed from {notes}"
+            ),
+        };
+        if !failed.is_empty() {
+            msg.push_str(&format!(". Not updated: {}", failed.join(", ")));
+        }
+        self.notice = Some(msg);
+        cx.notify();
     }
 
     /// Ask, then move the open tasks of note `rel` into the Inbox.

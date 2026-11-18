@@ -12,7 +12,7 @@ Your notes stay plain markdown files in a folder (the **dex**). They open in Obs
 
 - **Notes.** Live preview editing: the markdown syntax shows only on the line you are editing. A source mode is also available (Cmd+E). Edits autosave. Wikilinks with autocomplete, backlinks, and renames that update every link.
 - **Inline drawings.** Boxes-and-arrows diagrams sit inside the note and are edited on a canvas. They are Excalidraw-compatible, and the import converts the drawings of an Obsidian vault.
-- **Tasks and Home.** Tasks written in any note (Obsidian Tasks syntax, `📅` due, `⏫` priority) are gathered on Home in buckets: overdue, today, this week, later. Home also has an activity heatmap. You can tick tasks or edit their text and date from Home. Generic tasks that belong to no note go in a hidden Inbox.
+- **Tasks and Home.** Tasks written in any note (Obsidian Tasks syntax, `📅` due, `⏫` priority) are gathered on Home in buckets: overdue, today, this week, later. Home also has an activity heatmap. You can tick tasks or edit their text and date from Home. In a note, type `due` after a task to pick its due date (`scheduled` and `start` work too). Generic tasks that belong to no note go in a hidden Inbox.
 - **Finding things.** A sidebar folder tree that can be ordered by name, date created, date modified or by hand. Full-text search. A Cmd+K palette for notes, text and commands. Tabs, each with back and forward.
 - **Knowledge graph.** A graph of the whole dex and of each note's neighbours, plus orphans and ghosts (links to notes that do not exist). Suggested links (unlinked mentions, similar notes, agent proposals) are reviewed in a queue. Nothing is written until you accept. An Insights page shows clusters, gaps and a meeting timeline.
 - **Export.** Markdown + SVG, Confluence, or an [OKF](https://github.com/GoogleCloudPlatform/open-knowledge-format) bundle of the whole dex.
@@ -44,7 +44,7 @@ Outside the dex:
 
 - Every write is atomic: a temp file, then a rename.
 - A note that changed on disk while you edited it is never overwritten. Your edits are kept and the app says so.
-- Deleting a note or folder moves it to the macOS Trash.
+- Deleting a note or folder moves it to the macOS Trash. When other notes link to it, you are asked whether their links become plain text or are removed.
 - Agents and the suggestion queue only propose. A note changes only when you accept, and every accept can be undone.
 
 ### Crates
