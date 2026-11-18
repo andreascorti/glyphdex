@@ -15,8 +15,11 @@ gpui-kit.workspace = true
 glyphdex-core = { path = "../glyphdex-core" }
 glyphdex-draw = { path = "../glyphdex-draw" }
 glyphdex-export = { path = "../glyphdex-export" }
+glyphdex-graph = { path = "../glyphdex-graph" }
 glyphdex-live = { path = "../glyphdex-live" }
 serde_json = "1"
+# The `verified` edit works on the frontmatter mapping (same pin as glyphdex-core).
+serde_yaml_ng = "=0.10.0"
 markdown = "1"
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
 # Deleting moves to the system Trash (recoverable), never unlinks.

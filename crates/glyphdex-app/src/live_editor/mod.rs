@@ -479,6 +479,35 @@ impl LiveEditor {
         window.notify_text_selection_changed(&self.focus);
     }
 
+    /// Replace `range` with `text` as ONE undo step, for a command that edits
+    /// the note text (not the user typing). The selection keeps its place in
+    /// the text around the edit.
+    pub fn replace_range(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sel = self.buf.selection();
+        let (start, end) = (range.start, range.end);
+        let new_end = start + text.len();
+        let map = |o: usize| -> usize {
+            if o >= end {
+                o - (end - start) + text.len()
+            } else {
+                o.min(new_end)
+            }
+        };
+        self.marked = None;
+        self.replace(range, text, EditKind::Other, window, cx);
+        self.buf.set_selection(Selection {
+            anchor: map(sel.anchor),
+            head: map(sel.head),
+        });
+        window.notify_text_selection_changed(&self.focus);
+    }
+
     // ----- movement -----------------------------------------------------------
 
     /// Move the caret to `to`, extending the selection when `select`.

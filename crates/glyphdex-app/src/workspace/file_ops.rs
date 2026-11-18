@@ -106,6 +106,90 @@ impl Workspace {
         .detach();
     }
 
+    /// Ask, then move the open tasks of note `rel` into the Inbox.
+    pub(super) fn confirm_move_open_tasks(
+        &mut self,
+        rel: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        self.flush_save(cx);
+        let n = vault
+            .read(&rel)
+            .ok()
+            .and_then(|t| glyphdex_core::inbox::take_open_tasks(&t))
+            .map_or(0, |(_, lines)| {
+                lines
+                    .iter()
+                    .filter(|l| glyphdex_core::Note::parse(l).tasks.len() == 1)
+                    .count()
+            });
+        if n == 0 {
+            self.notice = Some(format!(
+                "\u{201c}{}\u{201d} has no open tasks",
+                note_ops::stem(&rel)
+            ));
+            cx.notify();
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!(
+                "Move {n} open task{} to the Inbox?",
+                if n == 1 { "" } else { "s" }
+            ),
+            Some(&format!(
+                "They are taken out of \u{201c}{}\u{201d} and added to the Inbox on Home. A copy of the note is kept in .glyphdex/backup first.",
+                note_ops::stem(&rel)
+            )),
+            &["Move to Inbox", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |ws, window, cx| ws.move_open_tasks(&rel, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Move the open tasks of note `rel` into the Inbox, now.
+    pub(super) fn move_open_tasks(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        self.flush_save(cx);
+        let today = chrono::Local::now().date_naive();
+        match glyphdex_core::inbox::move_open_tasks(&vault, rel, today) {
+            Ok(0) => self.notice = Some("No open tasks to move".into()),
+            Ok(n) => {
+                if self.session.rel.as_deref() == Some(rel)
+                    && let Ok(text) = vault.read(rel)
+                {
+                    self.session = Session::open(Some(rel.to_string()), text.clone());
+                    self.load_into_editor(text, window, cx);
+                    self.refresh_note();
+                }
+                self.rescan_vault(&vault);
+                self.notice = Some(format!(
+                    "Moved {n} open task{} to the Inbox. A copy of the note is in .glyphdex/backup",
+                    if n == 1 { "" } else { "s" }
+                ));
+            }
+            Err(e) => self.notice = Some(format!("Could not move the tasks: {e}")),
+        }
+        cx.notify();
+    }
+
     /// Move a note or folder to the Trash, now. The open note is closed first
     /// when it is (inside) what goes, after saving pending edits.
     pub(super) fn delete_entry(
@@ -369,7 +453,7 @@ pub(super) fn row_menu(
         let r = rel.clone();
         match entry {
             Entry::Note => {
-                let (open, rename, del) = (r.clone(), r.clone(), r);
+                let (open, rename, del, tasks) = (r.clone(), r.clone(), r.clone(), r);
                 menu.item(item(
                     "Open",
                     IconName::FileText,
@@ -381,6 +465,13 @@ pub(super) fn row_menu(
                     Rc::new(move |w, window, cx| {
                         w.open_path(&rename, window, cx);
                         w.focus_title(window, cx);
+                    }),
+                ))
+                .item(item(
+                    "Move open tasks to Inbox\u{2026}",
+                    IconName::ListChecks,
+                    Rc::new(move |w, window, cx| {
+                        w.confirm_move_open_tasks(tasks.clone(), window, cx)
                     }),
                 ))
                 .separator()

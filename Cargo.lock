@@ -2273,6 +2273,7 @@ dependencies = [
  "glyphdex-core",
  "glyphdex-draw",
  "glyphdex-export",
+ "glyphdex-graph",
  "glyphdex-live",
  "gpui-kit",
  "gpui-pre",
@@ -2280,6 +2281,7 @@ dependencies = [
  "markdown",
  "nucleo-matcher",
  "serde_json",
+ "serde_yaml_ng",
  "tempfile",
  "trash",
 ]
@@ -2310,11 +2312,24 @@ dependencies = [
 name = "glyphdex-export"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "glyphdex-core",
  "glyphdex-draw",
  "jsonschema",
  "pulldown-cmark",
  "resvg 0.46.0",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "glyphdex-graph"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "glyphdex-core",
+ "resvg 0.46.0",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -2335,7 +2350,10 @@ dependencies = [
  "chrono",
  "glyphdex-core",
  "glyphdex-draw",
+ "glyphdex-graph",
+ "serde",
  "serde_json",
+ "serde_yaml_ng",
  "tempfile",
 ]
 
@@ -2346,6 +2364,7 @@ dependencies = [
  "block2 0.6.2",
  "chrono",
  "glyphdex-core",
+ "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",

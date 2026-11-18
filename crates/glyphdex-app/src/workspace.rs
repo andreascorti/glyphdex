@@ -40,10 +40,18 @@ use crate::{
 };
 
 mod file_ops;
+mod graph_page;
 mod home_view;
+mod insights_view;
 mod live_view;
+mod nav_rail;
+mod okf_review;
+mod okf_verify;
+mod okf_view;
 mod palette_view;
 mod settings_view;
+mod suggestions_view;
+mod toast;
 mod tree_view;
 
 use file_ops::Entry;
@@ -60,6 +68,7 @@ gpui_kit::actions!(
         NewFolder,
         ExportMarkdown,
         ExportConfluence,
+        ExportOkf,
         OpenSettings,
         OpenDex,
         OpenPalette
@@ -205,6 +214,14 @@ enum View {
     Canvas,
     /// Dex folder and appearance.
     Settings,
+    /// Notes that need a person's review (OKF).
+    Review,
+    /// The review queue of suggested links (knowledge graph).
+    Suggestions,
+    /// Clusters, gaps, timeline and overview of the dex.
+    Insights,
+    /// The knowledge graph, with the orphans and ghosts lists.
+    Graph,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,8 +256,18 @@ pub struct Workspace {
     tasks: Vec<TaskRow>,
     /// The Home task filter.
     home_filter: Bucket,
+    /// Home's "add a task" field and the due date it will use.
+    home_task_input: Entity<InputState>,
+    new_task_due: home_view::Due,
+    /// The Home task being edited (path, 1-based line) and its fields.
+    editing_task: Option<(String, usize)>,
+    edit_text: Entity<InputState>,
+    edit_due: Entity<InputState>,
     activity: std::collections::BTreeMap<NaiveDate, u32>,
     notice: Option<String>,
+    /// The notice on screen and the serial of its dismiss timer (see `toast`).
+    notice_watch: Option<(String, u64)>,
+    notice_serial: u64,
     save_task: Option<Task<()>>,
     /// The drawing payload removed from the editor view (see `edit_view`).
     hidden: Option<Hidden>,
@@ -275,6 +302,14 @@ pub struct Workspace {
     watching: bool,
     /// The Cmd+K palette, while open.
     palette: Option<palette_view::Palette>,
+    /// OKF settings fields, the "Needs review" list and the trust badge.
+    okf: okf_view::OkfUi,
+    /// The Suggestions view: proposals, filters, this session's accepts.
+    sugg: suggestions_view::SuggestUi,
+    /// The Insights page and the Home card.
+    insights: insights_view::InsightsUi,
+    /// The Graph page and the local graph panel.
+    graph: graph_page::GraphUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -339,6 +374,11 @@ impl Workspace {
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes…"));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ops::UNTITLED));
+        let edit_text = cx.new(|cx| InputState::new(window, cx).placeholder("Task"));
+        let edit_due = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+        let home_task_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Add a task to the Inbox, then press Enter")
+        });
         let folder_input = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
 
@@ -388,6 +428,33 @@ impl Workspace {
                 },
             ),
             cx.subscribe_in(
+                &edit_text,
+                window,
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_task_edit(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &edit_due,
+                window,
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_task_edit(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &home_task_input,
+                window,
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.add_inbox_task(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
                 &title_input,
                 window,
                 |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
@@ -420,6 +487,9 @@ impl Workspace {
             })
         });
 
+        let graph_cache = index_file
+            .as_deref()
+            .map(crate::graph_view::data::cache_path_for);
         let files = vault.as_ref().map(sorted_files).unwrap_or_default();
         let index = vault.as_ref().and_then(|v| {
             // No file given (tests, or no cache dir): keep the index in memory.
@@ -459,8 +529,15 @@ impl Workspace {
             backlinks: Vec::new(),
             tasks: Vec::new(),
             home_filter: Bucket::Today,
+            home_task_input,
+            new_task_due: home_view::Due::default_for(Bucket::Today),
+            editing_task: None,
+            edit_text,
+            edit_due,
             activity: Default::default(),
             notice: None,
+            notice_watch: None,
+            notice_serial: 0,
             save_task: None,
             hidden: None,
             tree: None,
@@ -481,6 +558,10 @@ impl Workspace {
             config_path: None,
             watching: watch,
             palette: None,
+            okf: okf_view::OkfUi::new(window, cx),
+            sugg: suggestions_view::SuggestUi::new(window, cx),
+            insights: insights_view::InsightsUi::new(),
+            graph: graph_page::GraphUi::new(graph_cache, window, cx),
             _subscriptions: subscriptions,
         };
         ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
@@ -491,9 +572,11 @@ impl Workspace {
             ws.restore_tree();
         }
         ws.sync_completion_index();
+        ws.okf_sync_inputs(window, cx);
         ws.load_into_editor(DEMO_NOTE.to_string(), window, cx);
         window.focus(&ws.focus, cx);
         ws.refresh_home();
+        ws.refresh_home_insights(cx);
         ws
     }
 
@@ -553,6 +636,7 @@ impl Workspace {
             (Some(ix), Some(rel)) => ix.backlinks(rel).unwrap_or_default(),
             _ => Vec::new(),
         };
+        self.refresh_okf_badge();
     }
 
     fn refresh_home(&mut self) {
@@ -560,7 +644,12 @@ impl Workspace {
         if let Some(ix) = &self.index {
             self.tasks = ix.tasks().unwrap_or_default();
         }
+        // Generic tasks from the hidden Inbox file sit beside the ones in notes.
+        if let Some(v) = &self.vault {
+            self.tasks.extend(glyphdex_core::inbox::task_rows(v));
+        }
         self.sync_completion_index();
+        self.refresh_suggestion_count();
     }
 
     /// The dex snapshot behind smart completion follows the notes and tags.
@@ -579,6 +668,7 @@ impl Workspace {
 
     fn set_home_filter(&mut self, b: Bucket, cx: &mut Context<Self>) {
         self.home_filter = b;
+        self.new_task_due = home_view::Due::default_for(b);
         cx.notify();
     }
 
@@ -606,6 +696,7 @@ impl Workspace {
     pub fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_save(cx);
         self.refresh_home();
+        self.refresh_home_insights(cx);
         self.view = View::Home;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -614,7 +705,10 @@ impl Workspace {
     /// Open the note at vault path `rel` (from a `glyphdex://` link); a
     /// notice when it is not in the vault (any more).
     pub fn open_note(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.files.iter().any(|f| f.rel == rel) {
+        if rel == glyphdex_core::inbox::INBOX_REL {
+            // The Inbox is not a note: its tasks are on Home.
+            self.go_home(window, cx);
+        } else if self.files.iter().any(|f| f.rel == rel) {
             self.open_path(rel, window, cx);
         } else {
             self.go_home(window, cx);
@@ -806,6 +900,56 @@ impl Workspace {
         }
         self.refresh_home();
         cx.notify();
+    }
+
+    /// Change the text and due date of the task on 1-based `line` of `path`
+    /// (a note or the Inbox), keeping its other markers. The open note is
+    /// saved first and reloaded after.
+    pub fn edit_task_in_file(
+        &mut self,
+        path: &str,
+        line: usize,
+        text: &str,
+        due: Option<NaiveDate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(vault) = self.vault.clone() else {
+            return false;
+        };
+        let is_open = self.session.rel.as_deref() == Some(path);
+        if is_open {
+            self.flush_save(cx);
+        }
+        let result = vault.read(path).map_err(|e| e.to_string()).and_then(|src| {
+            let new = task_edit::edit_task(&src, line.saturating_sub(1), text, due)?;
+            vault.write_atomic(path, &new).map_err(|e| e.to_string())?;
+            Ok(new)
+        });
+        match result {
+            Ok(new) => {
+                self.notice = None;
+                if is_open {
+                    self.session = Session::open(Some(path.to_string()), new.clone());
+                    self.load_into_editor(new, window, cx);
+                    self.refresh_note();
+                }
+                if let Some(ix) = self.index.as_mut()
+                    && let Err(e) = ix.sync(&vault)
+                {
+                    eprintln!("glyphdex: index sync failed: {e}");
+                }
+                self.files = sorted_files(&vault);
+                self.refresh_home();
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                self.notice = Some(e);
+                cx.notify();
+                false
+            }
+        }
     }
 
     /// Open the drawing `id` of the open note in the canvas editor.
@@ -1096,6 +1240,64 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Export the whole dex as an OKF bundle: pick a destination folder, then
+    /// [`Self::export_okf_to`].
+    pub fn export_okf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault.is_none() {
+            self.notice = Some("Open a dex to export it".into());
+            cx.notify();
+            return;
+        }
+        self.flush_save(cx);
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Export OKF bundle".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(dest) = paths.into_iter().next()
+            {
+                this.update(cx, |ws, cx| ws.export_okf_to(&dest, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Write the dex as an OKF bundle into a folder inside `dest`, on a
+    /// background thread, and show it in Finder.
+    pub fn export_okf_to(&mut self, dest: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return;
+        };
+        let dest = dest.to_path_buf();
+        let rules = self.config.okf_type_rules();
+        self.notice = Some("Exporting OKF bundle\u{2026}".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let now = chrono::Local::now().fixed_offset();
+            let result = cx
+                .background_executor()
+                .spawn(async move { glyphdex_export::okf::export_okf(&root, &dest, &rules, now) })
+                .await;
+            this.update(cx, |ws, cx| {
+                ws.notice = Some(match result {
+                    Ok(report) => {
+                        // The headless test platform has no Finder to reveal in.
+                        #[cfg(not(test))]
+                        cx.reveal_path(&report.dir);
+                        export::okf_summary(&report)
+                    }
+                    Err(e) => e.to_string(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Ask, then remove drawing `id` from the open note.
     pub fn confirm_delete_drawing(
         &mut self,
@@ -1208,6 +1410,7 @@ impl Workspace {
             return;
         };
         self.rescan_vault(&vault);
+        self.graph_vault_changed(cx);
         let Some(rel) = self.session.rel.clone() else {
             cx.notify();
             return;
@@ -1396,34 +1599,6 @@ impl Workspace {
             .p_2()
             .child(
                 div()
-                    .id("home")
-                    .h(px(32.0))
-                    .px_2()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(self.view == View::Home, |d| d.bg(theme.sidebar_accent))
-                    .hover(|d| d.bg(theme.sidebar_accent))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_home();
-                        this.view = View::Home;
-                        cx.notify();
-                    }))
-                    .child(
-                        img(BRAND_ICON.clone())
-                            .size(px(BRAND_ICON_SIZE))
-                            .flex_none()
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .child("Glyphdex"),
-            )
-            .child(
-                div()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1444,15 +1619,6 @@ impl Workspace {
                                 let parent = this.new_note_folder();
                                 this.new_folder(&parent, window, cx)
                             })),
-                    )
-                    .child(
-                        Button::new("settings")
-                            .icon(Icon::new(IconName::Settings))
-                            .tooltip("Settings (Cmd+,)")
-                            .ghost()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            ),
                     ),
             )
             .child(tools)
@@ -1503,6 +1669,10 @@ impl Workspace {
         let title = match self.view {
             View::Home => "Home".to_string(),
             View::Settings => "Settings".to_string(),
+            View::Review => "Needs review".to_string(),
+            View::Suggestions => "Suggestions".to_string(),
+            View::Insights => "Insights".to_string(),
+            View::Graph => "Graph".to_string(),
             View::Note | View::Canvas => String::new(),
         };
         let status = if matches!(self.view, View::Note | View::Canvas) {
@@ -1547,6 +1717,12 @@ impl Workspace {
                             .child(status),
                     )
                     .when(self.view == View::Note, |d| {
+                        d.children(self.render_trust_badge(cx))
+                            .when(self.okf.can_verify, |d| {
+                                d.child(self.render_verify_button(cx))
+                            })
+                    })
+                    .when(self.view == View::Note, |d| {
                         let ws = cx.entity();
                         d.child(
                             Button::new("export")
@@ -1562,8 +1738,17 @@ impl Workspace {
                                                 ws.update(cx, |w, cx| w.export(format, window, cx))
                                             })
                                     };
+                                    let ws_okf = ws.clone();
                                     menu.item(item(Format::Markdown))
                                         .item(item(Format::Confluence))
+                                        .item(
+                                            PopupMenuItem::new("OKF bundle (whole dex)\u{2026}")
+                                                .on_click(move |_, window, cx| {
+                                                    ws_okf.update(cx, |w, cx| {
+                                                        w.export_okf(window, cx)
+                                                    })
+                                                }),
+                                        )
                                 }),
                         )
                         .child(
@@ -1691,15 +1876,6 @@ impl Workspace {
             });
 
         let mut col = div().max_w(px(920.0)).child(view);
-        if let Some(notice) = &self.notice {
-            col = col.child(
-                div()
-                    .mt_3()
-                    .text_sm()
-                    .text_color(rgb(0xd1242f))
-                    .child(notice.clone()),
-            );
-        }
         if !n.problems.is_empty() {
             col = col.child(
                 div()
@@ -1744,6 +1920,9 @@ impl Workspace {
             }
             col = col.child(panel);
         }
+        if let Some(local) = self.render_local_graph(cx) {
+            col = col.child(local);
+        }
         div()
             .id("preview")
             .flex_1()
@@ -1781,11 +1960,18 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.live_check(cx);
         self.live_editor_check(cx);
+        self.graph_check(cx);
+        self.notice_check(cx);
+        self.graph_fit_first(window);
         let theme = cx.theme().clone();
         let palette = self.render_palette(cx);
         let body = match (self.view, self.mode) {
             (View::Home, _) => self.render_home(cx).into_any_element(),
             (View::Settings, _) => self.render_settings(cx).into_any_element(),
+            (View::Review, _) => self.render_review(cx).into_any_element(),
+            (View::Suggestions, _) => self.render_suggestions(cx).into_any_element(),
+            (View::Insights, _) => self.render_insights(cx).into_any_element(),
+            (View::Graph, _) => self.render_graph_page(cx).into_any_element(),
             (View::Note, Mode::Preview) => div()
                 .flex_1()
                 .min_h_0()
@@ -1865,12 +2051,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ExportConfluence, window, cx| {
                 this.export(Format::Confluence, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ExportOkf, window, cx| this.export_okf(window, cx)))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
                 let parent = this.new_note_folder();
                 this.new_folder(&parent, window, cx)
             }))
             .bg(theme.background)
             .text_color(theme.foreground)
+            .child(self.render_nav_rail(cx))
             .child(self.render_sidebar(window, cx))
             .child(
                 div()
@@ -1883,6 +2071,7 @@ impl Render for Workspace {
                     .child(body),
             )
             .children(palette)
+            .children(self.render_toast(cx))
     }
 }
 
@@ -1897,6 +2086,11 @@ mod ui_tests {
     // `super::*` brings GPUI's `test` macro; its expansion emits `#[test]`,
     // which must be Rust's built-in one.
     use std::prelude::v1::test;
+
+    mod graph_view_tests;
+    mod insights_view_tests;
+    mod okf_view_tests;
+    mod suggestions_view_tests;
 
     fn tempdir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -2780,6 +2974,55 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn exporting_an_okf_bundle_writes_outside_the_vault_only(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "export-okf",
+            &[("Plan.md", "# Plan\n\nhello [[Plan]]\n")],
+        );
+        let out = tempdir("export-okf-out");
+        with_ws(cx, &f, |ws, _window, cx| ws.export_okf_to(&out, cx));
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _window, _cx| {
+            let n = ws.notice.clone().unwrap_or_default();
+            assert!(n.starts_with("Exported OKF bundle"), "{n}");
+            assert!(n.contains("1 notes") && n.contains("0 violations"), "{n}");
+        });
+        let bundle = fs::read_dir(&out).unwrap().next().unwrap().unwrap().path();
+        assert!(bundle.to_string_lossy().ends_with(" (okf)"));
+        assert!(
+            fs::read_to_string(bundle.join("Plan.md"))
+                .unwrap()
+                .contains("[Plan](/Plan.md)")
+        );
+        assert!(bundle.join("index.md").exists() && bundle.join("log.md").exists());
+        with_ws(cx, &f, |ws, _window, cx| {
+            let inside = ws.vault.as_ref().unwrap().root().to_path_buf();
+            ws.export_okf_to(&inside, cx);
+        });
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _window, _cx| {
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("outside the dex")
+            );
+        });
+        let in_vault: Vec<_> = fs::read_dir(&f.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(
+            in_vault,
+            [std::ffi::OsString::from("Plan.md")],
+            "vault untouched"
+        );
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[gpui_kit::test]
     fn exporting_writes_outside_the_vault_only(cx: &mut TestAppContext) {
         let f = setup(cx, "export", &[("Plan.md", "# Plan\n\nhello\n")]);
         let out = tempdir("export-out");
@@ -3053,6 +3296,288 @@ mod ui_tests {
             assert!(
                 ws.expanded.contains("Area"),
                 "a crumb opens its folder in the tree"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn generic_tasks_added_on_home_live_in_a_hidden_inbox_beside_note_tasks(
+        cx: &mut TestAppContext,
+    ) {
+        let today = Local::now().date_naive();
+        let f = setup(
+            cx,
+            "inbox",
+            &[(
+                "n.md",
+                &format!("# N\n\n- [ ] in a note \u{1f4c5} {today}\n"),
+            )],
+        );
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.go_home(window, cx);
+            let c = crate::agenda::counts(&ws.tasks, today, FIRST_DAY);
+            assert_eq!(c[1], 1, "the task written in a note is still reported");
+            // Focus the field and type through the real input path.
+            let h = ws.home_task_input.read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+        });
+        cx.simulate_input(f.window, "Call  Marine");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+
+        let hidden = f.dir.join(".glyphdex/inbox.md");
+        let saved = fs::read_to_string(&hidden).expect("the inbox file");
+        assert!(
+            saved.ends_with(&format!("- [ ] Call Marine \u{1f4c5} {today}\n")),
+            "{saved}"
+        );
+        // It is not a note: not in the list, the tree or the scan.
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md"))
+                .unwrap()
+                .matches("Call")
+                .count(),
+            0
+        );
+        with_ws(cx, &f, |ws, _, cx| {
+            assert_eq!(ws.files.len(), 1);
+            assert!(
+                ws.tree_rows()
+                    .iter()
+                    .all(|(_, n)| !n.rel.starts_with(".glyphdex"))
+            );
+            let c = crate::agenda::counts(&ws.tasks, today, FIRST_DAY);
+            assert_eq!(c[1], 2, "today now holds both");
+            assert_eq!(
+                ws.home_task_input.read(cx).value().as_ref(),
+                "",
+                "field cleared"
+            );
+            assert!(ws.notice.is_none());
+            // The default date follows the list being viewed.
+            ws.set_home_filter(Bucket::NoDate, cx);
+            assert_eq!(ws.new_task_due, home_view::Due::None);
+            ws.set_home_filter(Bucket::Today, cx);
+            assert_eq!(ws.new_task_due, home_view::Due::Today);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn inbox_tasks_can_be_ticked_and_deleted_from_home(cx: &mut TestAppContext) {
+        let today = Local::now().date_naive();
+        let f = setup(cx, "inbox2", &[("n.md", "# N\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.new_task_due = home_view::Due::Tomorrow;
+            for t in ["first", "second"] {
+                ws.home_task_input
+                    .update(cx, |s, cx| s.set_value(t, window, cx));
+                ws.add_inbox_task(window, cx);
+            }
+            assert_eq!(ws.tasks.len(), 2);
+            let rel = glyphdex_core::inbox::INBOX_REL;
+            assert!(ws.tasks.iter().all(|t| t.path == rel));
+            // Ticking uses the same path as any note: `[x]` and a done date.
+            let line = ws.tasks[0].line;
+            ws.toggle_task_in_file(rel, line, true, window, cx);
+            assert!(
+                ws.tasks
+                    .iter()
+                    .find(|t| t.line == line)
+                    .is_some_and(|t| !t.open)
+            );
+            let text = fs::read_to_string(ws.vault_root().unwrap().join(rel)).unwrap();
+            assert!(text.contains("- [x] first"), "{text}");
+            assert!(text.contains(&format!("\u{2705} {today}")), "{text}");
+            // Deleting removes only that line.
+            ws.delete_inbox_task(line, cx);
+            let text = fs::read_to_string(ws.vault_root().unwrap().join(rel)).unwrap();
+            assert!(!text.contains("first") && text.contains("second"), "{text}");
+            assert_eq!(ws.tasks.len(), 1);
+            // A stale line number never deletes something else.
+            ws.delete_inbox_task(99, cx);
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Could not delete")
+            );
+            assert_eq!(ws.tasks.len(), 1);
+            // The Inbox is not a note: opening its path just shows Home.
+            ws.open_note(rel, window, cx);
+            assert_eq!(ws.view, View::Home);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn home_tasks_can_be_edited_in_the_inbox_and_in_notes(cx: &mut TestAppContext) {
+        // Due today, so the task is in the list Home shows first.
+        let today = Local::now().date_naive();
+        let f = setup(
+            cx,
+            "taskedit",
+            &[(
+                "n.md",
+                &format!("# N\n\n- [ ] in a note \u{23eb} \u{1f4c5} {today}\n- [ ] other\n"),
+            )],
+        );
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.go_home(window, cx);
+            ws.home_task_input
+                .update(cx, |s, cx| s.set_value("generic", window, cx));
+            ws.new_task_due = home_view::Due::None;
+            ws.add_inbox_task(window, cx);
+            // Edit the note's task: open the editor, type through the real fields.
+            let (path, line) = {
+                let t = ws
+                    .tasks
+                    .iter()
+                    .find(|t| t.description == "in a note")
+                    .unwrap();
+                (t.path.clone(), t.line)
+            };
+            ws.start_task_edit(&path, line, window, cx);
+            assert_eq!(ws.edit_text.read(cx).value().as_ref(), "in a note");
+            assert_eq!(ws.edit_due.read(cx).value().as_ref(), today.to_string());
+        });
+        // Draw the editor row so its fields can take the typed text.
+        cx.update_window(f.window, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+        cx.simulate_input(f.window, " (updated)");
+        cx.simulate_keystrokes(f.window, "enter");
+        cx.run_until_parked();
+        let note = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert_eq!(
+            note,
+            format!("# N\n\n- [ ] in a note (updated) \u{23eb} \u{1f4c5} {today}\n- [ ] other\n"),
+            "only the text changed; priority and date are kept"
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            assert!(
+                ws.editing_task.is_none(),
+                "Enter saved and closed the editor"
+            );
+            assert!(
+                ws.tasks
+                    .iter()
+                    .any(|t| t.description == "in a note (updated)")
+            );
+            // A bad date keeps the editor open and changes nothing.
+            let t = ws
+                .tasks
+                .iter()
+                .find(|t| t.description == "other")
+                .unwrap()
+                .clone();
+            ws.start_task_edit(&t.path, t.line, window, cx);
+            ws.edit_due
+                .update(cx, |s, cx| s.set_value("soon", window, cx));
+            ws.save_task_edit(window, cx);
+            assert!(ws.editing_task.is_some());
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("must look like")
+            );
+            // A good date is added to a task that had none.
+            ws.edit_due
+                .update(cx, |s, cx| s.set_value("2026-12-01", window, cx));
+            ws.save_task_edit(window, cx);
+            assert!(ws.editing_task.is_none());
+            // The Inbox task is edited the same way and can lose its text safely.
+            let g = ws
+                .tasks
+                .iter()
+                .find(|t| t.description == "generic")
+                .unwrap()
+                .clone();
+            assert_eq!(g.path, glyphdex_core::inbox::INBOX_REL);
+            assert!(ws.edit_task_in_file(&g.path, g.line, "generic task", None, window, cx));
+            assert!(!ws.edit_task_in_file(&g.path, g.line, "   ", None, window, cx));
+            ws.cancel_task_edit(window, cx);
+        });
+        let note = fs::read_to_string(f.dir.join("n.md")).unwrap();
+        assert!(
+            note.ends_with("- [ ] other \u{1f4c5} 2026-12-01\n"),
+            "{note}"
+        );
+        let inbox = fs::read_to_string(f.dir.join(".glyphdex/inbox.md")).unwrap();
+        assert!(inbox.ends_with("- [ ] generic task\n"), "{inbox}");
+    }
+
+    #[gpui_kit::test]
+    fn editing_a_task_of_the_open_note_reloads_it(cx: &mut TestAppContext) {
+        let f = setup(cx, "taskedit2", &[("n.md", "# N\n\n- [ ] open one\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("n.md", window, cx);
+            ws.go_home(window, cx);
+            let t = ws.tasks[0].clone();
+            assert!(ws.edit_task_in_file(
+                &t.path,
+                t.line,
+                "renamed",
+                NaiveDate::from_ymd_opt(2026, 12, 24),
+                window,
+                cx
+            ));
+            assert_eq!(
+                ws.session.text,
+                "# N\n\n- [ ] renamed \u{1f4c5} 2026-12-24\n"
+            );
+            assert_eq!(ws.session.state, SaveState::Clean);
+        });
+        assert_eq!(
+            fs::read_to_string(f.dir.join("n.md")).unwrap(),
+            "# N\n\n- [ ] renamed \u{1f4c5} 2026-12-24\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn open_tasks_move_to_the_inbox_with_a_backup(cx: &mut TestAppContext) {
+        let note = "- [x] done \u{2705} 2025-01-01\n- [ ] still to do \u{1f4c5} 2026-11-19\n";
+        let f = setup(cx, "movetasks", &[("Generic tasks.md", note)]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("Generic tasks.md", window, cx);
+            ws.confirm_move_open_tasks("Generic tasks.md".into(), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(f.dir.join("Generic tasks.md")).unwrap(),
+            note,
+            "nothing before the answer"
+        );
+        cx.simulate_prompt_answer("Move to Inbox");
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(f.dir.join("Generic tasks.md")).unwrap(),
+            "- [x] done \u{2705} 2025-01-01\n"
+        );
+        let inbox = fs::read_to_string(f.dir.join(".glyphdex/inbox.md")).unwrap();
+        assert!(
+            inbox.ends_with("- [ ] still to do \u{1f4c5} 2026-11-19\n"),
+            "{inbox}"
+        );
+        let backups: Vec<_> = fs::read_dir(f.dir.join(".glyphdex/backup"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), note);
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(
+                ws.session.text, "- [x] done \u{2705} 2025-01-01\n",
+                "the open note follows"
+            );
+            assert!(ws.tasks.iter().any(
+                |t| t.path == glyphdex_core::inbox::INBOX_REL && t.description == "still to do"
+            ));
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Moved 1 open task")
             );
         });
     }

@@ -127,6 +127,13 @@ impl Workspace {
             Command::ImportObsidian => self.import_obsidian(window, cx),
             Command::ExportMarkdown => self.export(Format::Markdown, window, cx),
             Command::ExportConfluence => self.export(Format::Confluence, window, cx),
+            Command::ExportOkf => self.export_okf(window, cx),
+            Command::MarkVerified => self.mark_verified(window, cx),
+            Command::NeedsReview => self.open_review(window, cx),
+            Command::ReviewSuggestions => self.open_suggestions(window, cx),
+            Command::FindSuggestions => self.find_suggestions(window, cx),
+            Command::Insights => self.open_insights(window, cx),
+            Command::OpenGraph => self.open_graph(window, cx),
             Command::ToggleEdit => {
                 if self.view == View::Note {
                     self.toggle_mode(window, cx);

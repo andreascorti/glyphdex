@@ -13,7 +13,7 @@ const KNOWN: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
 const INSTRUCTIONS: &str = "Glyphdex is the user's notes app. Their notes live in a dex: a folder of markdown notes (Obsidian-compatible). \
 Use search_notes or list_notes before creating, to avoid duplicates. Tools only add: they never delete or rewrite existing text. \
-Use [[Note title]] for links between notes. For diagrams the user may want to edit, use insert_drawing instead of ASCII art.";
+Use [[Note title]] for links between notes. To connect notes, read with graph_overview, graph_neighbors, graph_unlinked_mentions and graph_similar, then record each connection with graph_propose (evidence copied verbatim from the note); the user reviews proposals and no note is changed. For diagrams the user may want to edit, use insert_drawing instead of ASCII art.";
 
 pub struct Server {
     tools: Tools,
@@ -117,7 +117,7 @@ mod tests {
             &mut s,
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         );
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
         let ok = call(
             &mut s,
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_note","arguments":{"path":"B","content":"# B"}}}),

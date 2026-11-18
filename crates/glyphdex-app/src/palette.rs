@@ -25,11 +25,18 @@ pub enum Command {
     ImportObsidian,
     ExportMarkdown,
     ExportConfluence,
+    ExportOkf,
     ToggleEdit,
+    MarkVerified,
+    NeedsReview,
+    ReviewSuggestions,
+    FindSuggestions,
+    Insights,
+    OpenGraph,
 }
 
 impl Command {
-    pub const ALL: [Command; 10] = [
+    pub const ALL: [Command; 17] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -37,9 +44,16 @@ impl Command {
         Command::ToggleEdit,
         Command::ExportMarkdown,
         Command::ExportConfluence,
+        Command::ExportOkf,
         Command::Settings,
         Command::ChooseDex,
         Command::ImportObsidian,
+        Command::MarkVerified,
+        Command::NeedsReview,
+        Command::ReviewSuggestions,
+        Command::FindSuggestions,
+        Command::Insights,
+        Command::OpenGraph,
     ];
 
     pub fn label(self) -> &'static str {
@@ -53,7 +67,14 @@ impl Command {
             Command::ImportObsidian => "Create dex from an Obsidian vault\u{2026}",
             Command::ExportMarkdown => "Export note as Markdown + SVG\u{2026}",
             Command::ExportConfluence => "Export note for Confluence\u{2026}",
+            Command::ExportOkf => "Export OKF bundle",
             Command::ToggleEdit => "Toggle edit / preview",
+            Command::MarkVerified => "Mark as verified",
+            Command::NeedsReview => "Needs review",
+            Command::ReviewSuggestions => "Review suggestions",
+            Command::FindSuggestions => "Find suggestions",
+            Command::Insights => "Insights",
+            Command::OpenGraph => "Open graph",
         }
     }
 
@@ -67,7 +88,15 @@ impl Command {
             Command::ChooseDex => "\u{21e7}\u{2318}O",
             Command::ExportMarkdown => "\u{21e7}\u{2318}E",
             Command::ToggleEdit => "\u{2318}E",
-            Command::ImportObsidian | Command::ExportConfluence => "",
+            Command::ImportObsidian
+            | Command::ExportConfluence
+            | Command::ExportOkf
+            | Command::MarkVerified
+            | Command::NeedsReview
+            | Command::ReviewSuggestions
+            | Command::FindSuggestions
+            | Command::Insights
+            | Command::OpenGraph => "",
         }
     }
 }

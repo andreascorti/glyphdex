@@ -62,6 +62,7 @@ impl Workspace {
         *self = Workspace::new(Some(vault), index_file, watching, window, cx);
         self.config_path = config_path;
         self.config = config;
+        self.okf_sync_inputs(window, cx);
         self.trasher = trasher;
         self.view = View::Home;
         self.notice = Some(match saved {
@@ -394,6 +395,8 @@ impl Workspace {
                             ),
                     ),
             )
+            .child(self.render_okf_settings(cx))
+            .child(self.render_blocked_folders(cx))
             .child(
                 div()
                     .text_xs()

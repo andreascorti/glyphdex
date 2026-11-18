@@ -20,14 +20,18 @@ mod canvas_editor;
 mod canvas_perf;
 mod canvas_plugin;
 mod canvas_tool;
+mod clean;
 mod completion;
 mod export;
+mod graph_view;
 mod home;
 mod import;
 mod live_editor;
 mod live_preview;
+mod menubar_launch;
 mod palette;
 mod session;
+mod suggestions;
 mod task_edit;
 mod theme;
 mod tree_nav;
@@ -46,6 +50,10 @@ fn main() {
     // `glyphdex --import <obsidian vault> <new dex folder>`: create a dex
     // without opening a window (the same as Settings, Create dex from vault).
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // `glyphdex --clean <dex> [--apply]`: apply the safe suggestions.
+    if args.get(1).is_some_and(|a| a == "--clean") {
+        std::process::exit(clean::main(&args));
+    }
     if args.get(1).is_some_and(|a| a == "--import") {
         let (Some(src), Some(dest)) = (args.get(2), args.get(3)) else {
             eprintln!("usage: glyphdex --import <obsidian vault> <new dex folder>");
@@ -102,6 +110,7 @@ fn main() {
         Theme::sync_system_appearance(None, cx);
         theme::set_appearance(appearance, cx.window_appearance().into(), cx);
         app_menu::install(cx);
+        menubar_launch::ensure_running();
         // A launch from a link opens the link's vault instead of the demo.
         let first_link = queue.lock().ok().and_then(|q| q.first().cloned());
         let link_vault = first_link
