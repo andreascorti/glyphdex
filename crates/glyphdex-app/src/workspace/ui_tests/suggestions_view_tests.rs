@@ -429,3 +429,85 @@ fn related_suggestions_are_added_and_accepted_into_a_related_section(cx: &mut Te
     cx.simulate_keystrokes(f.window, "cmd-z");
     assert_eq!(read(&f, "a.md"), notes[0].1);
 }
+
+#[gpui_kit::test]
+fn reject_low_confidence_clears_the_noise_and_keeps_the_rest(cx: &mut TestAppContext) {
+    let f = found(cx, "sg-noise");
+    // Lower a few scores by hand: those are the noise.
+    let (low, high) = with_ws(cx, &f, |ws, _, _| {
+        let store = ws.sugg_store().unwrap();
+        let all = store.load().unwrap().proposals;
+        assert!(all.len() >= 3, "{} proposals", all.len());
+        let mut low = Vec::new();
+        for (i, p) in all.iter().enumerate() {
+            let mut p = p.clone();
+            p.confidence = if i == 0 { 0.9 } else { 0.5 };
+            if i != 0 {
+                low.push(p.id.clone());
+            }
+            // The latest line of an id wins in the proposal log.
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(
+                    ws.vault
+                        .as_ref()
+                        .unwrap()
+                        .root()
+                        .join(".glyphdex/graph/proposals.jsonl"),
+                )
+                .unwrap();
+            use std::io::Write as _;
+            writeln!(f, "{}", serde_json::to_string(&p).unwrap()).unwrap();
+        }
+        ws.reload_suggestions();
+        (low, all[0].id.clone())
+    });
+    with_ws(cx, &f, |ws, _, cx| {
+        assert_eq!(crate::suggestions::noise(&ws.sugg.all).len(), low.len());
+        ws.sugg_ask_reject_noise(cx);
+        assert_eq!(
+            ws.sugg.confirm_noise.as_ref().map(Vec::len),
+            Some(low.len())
+        );
+    });
+    draw(cx, &f);
+    // The notes are never touched by this.
+    let before: Vec<String> = ["Design Tokens.md", "a/Plan.md", "b/Other.md"]
+        .iter()
+        .map(|r| read(&f, r))
+        .collect();
+    with_ws(cx, &f, |ws, _, cx| ws.sugg_confirm_reject_noise(cx));
+    with_ws(cx, &f, |ws, _, _| {
+        assert!(ws.sugg.confirm_noise.is_none());
+        assert!(crate::suggestions::noise(&ws.sugg.all).is_empty());
+        let pending: Vec<_> = ws
+            .sugg
+            .all
+            .iter()
+            .filter(|p| p.status == Status::Pending)
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(
+            pending,
+            vec![high.clone()],
+            "only the confident one is left"
+        );
+        assert!(ws.notice.as_deref().unwrap_or("").contains("Rejected"));
+    });
+    let after: Vec<String> = ["Design Tokens.md", "a/Plan.md", "b/Other.md"]
+        .iter()
+        .map(|r| read(&f, r))
+        .collect();
+    assert_eq!(before, after);
+    // A new scan does not bring the rejected ones back.
+    run_palette(cx, &f, ">find suggestions");
+    with_ws(cx, &f, |ws, _, _| {
+        let back = ws
+            .sugg
+            .all
+            .iter()
+            .filter(|p| p.status == Status::Pending && low.contains(&p.id))
+            .count();
+        assert_eq!(back, 0);
+    });
+}

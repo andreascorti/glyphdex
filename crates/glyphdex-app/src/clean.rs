@@ -29,6 +29,8 @@ pub const DEFAULT_MIN_RELATED: f32 = 2.0;
 #[derive(Debug, Clone)]
 pub struct Options {
     pub apply: bool,
+    /// Only reject the pending suggestions below `suggestions::NOISE_BELOW`.
+    pub reject_low: bool,
     pub min_link: f32,
     pub min_related: f32,
 }
@@ -37,6 +39,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             apply: false,
+            reject_low: false,
             min_link: DEFAULT_MIN_LINK,
             min_related: DEFAULT_MIN_RELATED,
         }
@@ -161,6 +164,23 @@ fn selected(d: &ProposalDraft, o: &Options) -> bool {
 
 pub fn run(dex: &Path, o: &Options) -> std::io::Result<Report> {
     let vault = Vault::open(dex)?;
+    if o.reject_low {
+        let mut r = Report::default();
+        let store = ProposalStore::open(dex)?;
+        let ids = crate::suggestions::noise(&store.load()?.proposals);
+        r.lines.push(format!(
+            "{} pending suggestions scored below {}",
+            ids.len(),
+            crate::suggestions::NOISE_BELOW
+        ));
+        if o.apply {
+            store.set_status_many(&ids, Status::Rejected, None)?;
+            r.lines.push(format!("rejected {}", ids.len()));
+        } else {
+            r.lines.push("dry run: nothing was written".into());
+        }
+        return Ok(r);
+    }
     let mut drafts = mention_drafts(&vault);
     let related = related_drafts(&vault, &drafts, RELATED_PER_NOTE, RELATED_MIN_SCORE);
     let mut r = Report {
@@ -248,6 +268,7 @@ pub fn main(args: &[std::ffi::OsString]) -> i32 {
     while let Some(a) = it.next() {
         match a.to_string_lossy().as_ref() {
             "--apply" => o.apply = true,
+            "--reject-low" => o.reject_low = true,
             "--min-link" | "--min-related" => {
                 let Some(v) = it.next().and_then(|v| v.to_str()?.parse::<f32>().ok()) else {
                     eprintln!("glyphdex: {} needs a number", a.to_string_lossy());
@@ -264,7 +285,7 @@ pub fn main(args: &[std::ffi::OsString]) -> i32 {
     }
     let Some(dex) = dex else {
         eprintln!(
-            "usage: glyphdex --clean <dex> [--apply] [--min-link {DEFAULT_MIN_LINK}] [--min-related {DEFAULT_MIN_RELATED}]"
+            "usage: glyphdex --clean <dex> [--apply] [--reject-low] [--min-link {DEFAULT_MIN_LINK}] [--min-related {DEFAULT_MIN_RELATED}]"
         );
         return 2;
     };

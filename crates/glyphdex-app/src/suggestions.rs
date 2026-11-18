@@ -347,6 +347,19 @@ pub fn visible<'a>(all: &'a [Proposal], f: &ListFilter) -> Vec<&'a Proposal> {
     v
 }
 
+/// Below this confidence a pending suggestion counts as noise: a short title, a
+/// lowercase match, or a weak similarity. "Reject low confidence" clears them.
+pub const NOISE_BELOW: f32 = 0.7;
+
+/// Ids of the pending proposals below [`NOISE_BELOW`], whatever the filters.
+pub fn noise(all: &[Proposal]) -> Vec<String> {
+    all.iter()
+        .filter(|p| p.status == Status::Pending && p.confidence < NOISE_BELOW)
+        .filter(|p| matches!(p.kind, Kind::Link | Kind::Related))
+        .map(|p| p.id.clone())
+        .collect()
+}
+
 /// Every source folder with at least one proposal, sorted.
 pub fn folders(all: &[Proposal]) -> Vec<String> {
     let mut v: Vec<String> = all

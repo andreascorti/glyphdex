@@ -212,6 +212,35 @@ fn add_many_matches_add_one_by_one() {
     assert_eq!(s.add_many(&batch).unwrap(), vec![false; 5]);
 }
 
+#[test]
+fn set_status_many_rejects_in_one_pass_and_remembers_the_pairs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ProposalStore::open(dir.path()).unwrap();
+    for t in ["a1.md", "a2.md", "a3.md"] {
+        assert!(s.add(&prop(t, 0.5)).unwrap());
+    }
+    let ids: Vec<String> = ["a1.md", "a3.md", "nope.md"]
+        .iter()
+        .map(|t| proposal_id(Kind::Link, "a.md", t))
+        .collect();
+    assert_eq!(s.set_status_many(&ids, Status::Rejected, None).unwrap(), 2);
+    assert!(s.is_rejected("a.md", "a1.md").unwrap());
+    assert!(s.is_rejected("a.md", "a3.md").unwrap());
+    assert!(!s.is_rejected("a.md", "a2.md").unwrap());
+    let pending = s
+        .list(&Filter {
+            status: Some(Status::Pending),
+            include_low_confidence: true,
+            ..Filter::default()
+        })
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(s.load().unwrap().malformed, 0);
+    // A rejected pair is not proposed again.
+    assert!(!s.add(&prop("a1.md", 0.5)).unwrap());
+    assert_eq!(s.set_status_many(&[], Status::Rejected, None).unwrap(), 0);
+}
+
 fn setup() -> (tempfile::TempDir, glyphdex_core::Vault) {
     vault(&[
         (

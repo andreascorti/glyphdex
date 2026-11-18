@@ -346,6 +346,57 @@ impl ProposalStore {
         Ok(out)
     }
 
+    /// Sets the status of many proposals with one lock and one disk sync per
+    /// file. Unknown ids are skipped; returns how many changed. Rejecting also
+    /// remembers each pair, like `set_status`.
+    pub fn set_status_many(
+        &self,
+        ids: &[String],
+        status: Status,
+        reason: Option<String>,
+    ) -> io::Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let _lock = self.lock()?;
+        let want: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut proposals = String::new();
+        let mut rejected = String::new();
+        let mut changed = 0;
+        for mut p in self.load()?.proposals {
+            if !want.contains(p.id.as_str()) {
+                continue;
+            }
+            p.status = status;
+            if reason.is_some() {
+                p.reason = reason.clone();
+            }
+            if status == Status::Rejected {
+                let line = RejectedLine {
+                    source: p.source.clone(),
+                    target: p.target.clone(),
+                    kind: p.kind,
+                    at: now(),
+                    reason: p.reason.clone(),
+                };
+                rejected.push_str(&serde_json::to_string(&line).map_err(io::Error::other)?);
+                rejected.push('\n');
+            }
+            proposals.push_str(&serde_json::to_string(&p).map_err(io::Error::other)?);
+            proposals.push('\n');
+            changed += 1;
+        }
+        // The rejection memory first: if the second write fails, the pairs
+        // are already remembered and the proposals stay pending.
+        if !rejected.is_empty() {
+            append_line(&self.rejected_path(), rejected.trim_end_matches('\n'))?;
+        }
+        if !proposals.is_empty() {
+            append_line(&self.proposals_path(), proposals.trim_end_matches('\n'))?;
+        }
+        Ok(changed)
+    }
+
     pub fn list(&self, f: &Filter) -> io::Result<Vec<Proposal>> {
         let mut v: Vec<Proposal> = self
             .load()?

@@ -938,7 +938,10 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .child(card)
-            .child(section("Notes with no link (meeting notes not counted)", &theme))
+            .child(section(
+                "Notes with no link (meeting notes not counted)",
+                &theme,
+            ))
             .child(self.render_member_list(&d.graph, &d.ins.orphans, "orphan", cx))
     }
 }

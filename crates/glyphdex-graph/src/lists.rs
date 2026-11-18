@@ -162,7 +162,10 @@ mod tests {
     fn meeting_notes_are_found_by_their_folder() {
         assert!(is_meeting_note("02 Meeting Notes/UIS/25-05-05.md"));
         assert!(is_meeting_note("Team meetings/x.md"));
-        assert!(!is_meeting_note("Meeting plan.md"), "a file name is not a folder");
+        assert!(
+            !is_meeting_note("Meeting plan.md"),
+            "a file name is not a folder"
+        );
         assert!(!is_meeting_note("00 Archi notes/Cockpit.md"));
     }
 

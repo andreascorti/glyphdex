@@ -54,6 +54,8 @@ pub(super) struct SuggestUi {
     pub edit_input: Entity<InputState>,
     /// "Accept all" waiting for confirmation: the ids it will accept.
     pub confirm_all: Option<Vec<String>>,
+    /// "Reject low confidence" waiting for confirmation: the ids it will reject.
+    pub confirm_noise: Option<Vec<String>>,
     /// Pending count for the sidebar (`None`: no proposal file yet).
     pub pending: Option<usize>,
     pub focus: FocusHandle,
@@ -86,6 +88,7 @@ impl SuggestUi {
             editing: None,
             edit_input,
             confirm_all: None,
+            confirm_noise: None,
             pending: None,
             focus: cx.focus_handle(),
             task: None,
@@ -97,7 +100,7 @@ impl SuggestUi {
 impl Workspace {
     // ----- state ---------------------------------------------------------------
 
-    fn sugg_store(&self) -> Result<ProposalStore, String> {
+    pub(super) fn sugg_store(&self) -> Result<ProposalStore, String> {
         let root = self
             .vault
             .as_ref()
@@ -443,6 +446,30 @@ impl Workspace {
             .filter(|p| matches!(p.kind, Kind::Link | Kind::Related))
             .map(|p| p.id.clone())
             .collect()
+    }
+
+    pub fn sugg_ask_reject_noise(&mut self, cx: &mut Context<Self>) {
+        let ids = suggestions::noise(&self.sugg.all);
+        self.sugg.confirm_noise = Some(ids).filter(|v| !v.is_empty());
+        self.sugg.confirm_all = None;
+        cx.notify();
+    }
+
+    /// Reject every low confidence suggestion in one write. Rejected pairs are
+    /// remembered, so the next "Find suggestions" does not bring them back.
+    pub fn sugg_confirm_reject_noise(&mut self, cx: &mut Context<Self>) {
+        let Some(ids) = self.sugg.confirm_noise.take() else {
+            return;
+        };
+        match self.sugg_store().and_then(|s| {
+            s.set_status_many(&ids, Status::Rejected, None)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(n) => self.notice = Some(format!("Rejected {n} low confidence suggestions")),
+            Err(e) => self.notice = Some(e),
+        }
+        self.reload_suggestions();
+        cx.notify();
     }
 
     pub fn sugg_ask_accept_all(&mut self, cx: &mut Context<Self>) {
@@ -939,6 +966,7 @@ impl Workspace {
             }
         }
         let batch = self.sugg_folder_batch();
+        let noise_n = suggestions::noise(&self.sugg.all).len();
         let status = match (&self.sugg.finding, &self.sugg.summary) {
             (Some(p), _) => p.clone(),
             (None, Some(s)) => s.clone(),
@@ -983,6 +1011,40 @@ impl Workspace {
                         .small()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sugg.confirm_all = None;
+                            cx.notify();
+                        })),
+                )
+        });
+        let confirm_noise = self.sugg.confirm_noise.as_ref().map(|ids| {
+            div()
+                .id("sugg-confirm-noise")
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.ring)
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().flex_1().text_sm().child(format!(
+                    "Reject {} suggestions scored below 0.7? No note changes, and they will not be suggested again.",
+                    ids.len()
+                )))
+                .child(
+                    Button::new("sugg-noise-yes")
+                        .label(format!("Reject {}", ids.len()))
+                        .primary()
+                        .small()
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.sugg_confirm_reject_noise(cx)),
+                        ),
+                )
+                .child(
+                    Button::new("sugg-noise-no")
+                        .label("Cancel")
+                        .outline()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sugg.confirm_noise = None;
                             cx.notify();
                         })),
                 )
@@ -1050,6 +1112,18 @@ impl Workspace {
                                 ),
                         )
                     })
+                    .when(noise_n > 0, |d| {
+                        d.child(
+                            Button::new("sugg-reject-noise")
+                                .label(format!("Reject low confidence ({noise_n})"))
+                                .tooltip("Reject every pending suggestion scored below 0.7")
+                                .outline()
+                                .small()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.sugg_ask_reject_noise(cx)),
+                                ),
+                        )
+                    })
                     .when(!self.sugg.applied.is_empty(), |d| {
                         d.child(
                             Button::new("sugg-undo-run")
@@ -1063,6 +1137,7 @@ impl Workspace {
                     }),
             )
             .children(confirm)
+            .children(confirm_noise)
             .child(list)
             .when(shown < total, |d| {
                 d.child(
