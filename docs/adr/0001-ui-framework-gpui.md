@@ -63,7 +63,7 @@ GPUI, with a Rust core.
 
 ## Spike evidence (2026-11-13)
 
-A viability spike (see `research/gpui-viability-spike.md`) confirmed GPUI builds and renders on the user's Mac: both the `gpui-standalone` fork and canonical Zed `gpui` compiled their full trees (Metal platform + shaders) cleanly. Capability risk is low.
+A viability spike (see `history/research/gpui-viability-spike.md`) confirmed GPUI builds and renders on the user's Mac: both the `gpui-standalone` fork and canonical Zed `gpui` compiled their full trees (Metal platform + shaders) cleanly. Capability risk is low.
 
 Distribution risk is real and now evidenced, not assumed:
 - No clean published crate; the canonical path is a git dependency on the Zed monorepo (a moving target), plus several third-party snapshot forks. Maintainers reportedly paused community-facing GPUI work in early 2026.

@@ -4,7 +4,7 @@ The markdown editing experience. This is most of the app and the biggest MVP ris
 
 ## Editing mode: live preview (from Obsidian)
 
-**Status:** shipped as block editing, not per-line concealment (ADR 0008). Edit has two flavours, Source and Live preview (default, saved as `edit_mode` in the settings file); in Live the block you click shows its markdown, every other block is rendered. Limits are listed in the ADR.
+**Status:** shipped. Live preview is Glyphdex's own editor (ADR 0009, crates `glyphdex-live` and `glyphdex-app/src/live_editor`): one continuous editor where the syntax shows only on the caret lines, with smart completion (ADR 0010). Source (raw markdown) is the other flavour. The older block editing (ADR 0008) is still selectable as "blocks" in `edit_mode`.
 
 A single surface where markdown renders formatted in place while you type, and the raw syntax reveals only on the line/block the cursor is in. Not a split source/preview pane by default.
 
@@ -38,9 +38,9 @@ glyphdex-specific blocks layered on top: canvas placeholder `{canvas: id}`, merm
 
 ## The editor foundation: reuse, do not hand-build
 
-Measured evidence (see `research/gpui-text-input-spike.md`) showed GPUI gives shaping + IME but no editor. But an existing production library covers it: `gpui-component` / `gpui-kit` (longbridge, Apache-2.0) ships a rope-backed editor stable at 200K lines, IME, edit history, selection, scrolling, Tree-sitter highlighting, and native Markdown, plus the app chrome. See `research/gpui-editor-libraries.md` and ADR 0007.
+Measured evidence (see `history/research/gpui-text-input-spike.md`) showed GPUI gives shaping + IME but no editor. But an existing production library covers it: `gpui-component` / `gpui-kit` (longbridge, Apache-2.0) ships a rope-backed editor stable at 200K lines, IME, edit history, selection, scrolling, Tree-sitter highlighting, and native Markdown, plus the app chrome. See `history/research/gpui-editor-libraries.md` and ADR 0007.
 
-Decision (accepted): build on gpui-component rather than recode the editor. The behaviors below still define the target; most are provided rather than built. The gating question (can its document view host glyphdex's inline canvas block, A-prime) is RESOLVED YES: gpui-component's TextView exposes a public `MarkdownPlugin` trait with a block `render -> impl IntoElement`, and ships `frontmatter.rs` as a working block-plugin example. The inline canvas is implemented as such a plugin. See `research/gpui-embed-canvas-spike.md` and ADR 0007.
+Decision (accepted): build on gpui-component rather than recode the editor. The behaviors below still define the target; most are provided rather than built. The gating question (can its document view host glyphdex's inline canvas block, A-prime) is RESOLVED YES: gpui-component's TextView exposes a public `MarkdownPlugin` trait with a block `render -> impl IntoElement`, and ships `frontmatter.rs` as a working block-plugin example. The inline canvas is implemented as such a plugin. See `history/research/gpui-embed-canvas-spike.md` and ADR 0007.
 
 ## Undo/redo (unified)
 

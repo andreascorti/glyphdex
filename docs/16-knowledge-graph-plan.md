@@ -1,6 +1,6 @@
 # knowledge graph: plan
 
-Status: plan only, nothing built. Written 2026-11-17.
+Status: implemented (merged 2026-11-18): crate `glyphdex-graph`, the Graph, Suggestions and Insights pages in the app, the graph MCP tools. Defaults: ADR 0011. Agent mapping: `18-graph-mapping.md`. Written 2026-11-17 as a plan; the text below is the plan.
 
 ## What the user wants
 
@@ -85,7 +85,7 @@ Recommended: a `## Related` section at the end of the note with `[[links]]` line
 - **Cost of the first mapping run:** estimate first, budget cap, incremental afterwards.
 - **Notes cluttered by accepted links:** one dedicated section, reasons kept short, an "undo all from this run" in the queue.
 
-## Decisions I need from you
+## Decisions asked at planning time
 
 1. Accepted connections go in a `## Related` section (recommended) or somewhere else?
 2. Draw folders as edges by default (recommended, because the dex has few links), or only on demand?

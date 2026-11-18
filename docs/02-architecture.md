@@ -17,7 +17,7 @@ The user chose the high-standard path: go fully native and reimplement the drawe
 
 GPUI is the framework behind Zed: retained-mode, GPU-accelerated, proven to deliver a low-power editor of real quality. It is the only path where the drawing surface itself renders natively.
 
-Post-spike refinement (see `research/`): glyphdex does NOT hand-build the editor or the app chrome. The `gpui-kit`/`gpui-component` library (Apache-2.0) supplies the editor, IME, markdown, highlighting, theming, and shell, and pins the GPUI release, which also removes the raw "thin docs / read Zed's source" cost that worried the original decision. glyphdex still reimplements the drawer (the drawing surface), which is its distinctive work.
+Post-spike refinement (see `history/research/`): glyphdex does NOT hand-build the editor or the app chrome. The `gpui-kit`/`gpui-component` library (Apache-2.0) supplies the editor, IME, markdown, highlighting, theming, and shell, and pins the GPUI release, which also removes the raw "thin docs / read Zed's source" cost that worried the original decision. glyphdex still reimplements the drawer (the drawing surface), which is its distinctive work.
 
 Honest note recorded in the ADR: a large share of the battery win comes not from Rust but from not running the timer-based plugins the user never used.
 

@@ -1,0 +1,127 @@
+# Glyphdex
+
+A local-first notes app for macOS, written in Rust on [GPUI](https://www.gpui.rs) with [gpui-component](https://github.com/longbridge/gpui-component). It replaces Obsidian for one person's real use: markdown notes with hand-drawn diagrams inside them, tasks gathered on a Home dashboard, wikilinks, search, a knowledge graph, and agents that can write notes through MCP.
+
+Your notes stay plain markdown files in a folder (the **dex**). They open in Obsidian too, and nothing needs a server or an account.
+
+## What it does
+
+- **Notes.** Live preview editing: the markdown syntax shows only on the line you are editing. A source mode is also available (Cmd+E). Edits autosave. Wikilinks with autocomplete, backlinks, and renames that update every link.
+- **Inline drawings.** Boxes-and-arrows diagrams sit inside the note and are edited on a canvas. They are Excalidraw-compatible, and the import converts the drawings of an Obsidian vault.
+- **Tasks and Home.** Tasks written in any note (Obsidian Tasks syntax, `📅` due, `⏫` priority) are gathered on Home in buckets: overdue, today, this week, later. Home also has an activity heatmap. You can tick tasks or edit their text and date from Home. Generic tasks that belong to no note go in a hidden Inbox.
+- **Finding things.** A sidebar folder tree that can be ordered by name, date created, date modified or by hand. Full-text search. A Cmd+K palette for notes, text and commands. Tabs, each with back and forward.
+- **Knowledge graph.** A graph of the whole dex and of each note's neighbours, plus orphans and ghosts (links to notes that do not exist). Suggested links (unlinked mentions, similar notes, agent proposals) are reviewed in a queue. Nothing is written until you accept. An Insights page shows clusters, gaps and a meeting timeline.
+- **Export.** Markdown + SVG, Confluence, or an [OKF](https://github.com/GoogleCloudPlatform/open-knowledge-format) bundle of the whole dex.
+- **Menu bar helper.** Shows today's and overdue task counts and lets you tick tasks. It starts with the app.
+- **MCP server.** An assistant can read, search and create notes, tasks and drawings, and propose graph links.
+
+## How it works
+
+### The dex on disk
+
+A dex is a folder of `.md` files, and the files are the source of truth. A drawing is stored as JSON in the note's frontmatter (`canvases: <id>: {...}`). The body has a `{canvas: <id>}` line where the drawing appears. The prose therefore stays readable in any editor.
+
+What Glyphdex adds lives in a hidden `.glyphdex/` folder inside the dex. Obsidian, the tree and search all ignore it:
+
+| Path | What it holds |
+|---|---|
+| `.glyphdex/inbox.md` | Generic tasks created on Home, as ordinary task lines |
+| `.glyphdex/backup/` | Copies of a note taken before its open tasks are moved to the Inbox |
+| `.glyphdex/created.json` | Real creation dates of notes. Copying a folder resets the file dates, so they are kept here |
+| `.glyphdex/order.json` | The hand-made order of notes in each folder |
+| `.glyphdex/graph/` | Link proposals and the agent mapping state |
+| `.glyphdex/okf/` | OKF provenance for notes, so human notes are never rewritten |
+
+Outside the dex:
+- Settings are in `~/Library/Application Support/Glyphdex/config.json`. The app, the menu bar helper and the MCP server share them.
+- The search index is a SQLite FTS5 file in `~/Library/Caches/glyphdex/`. It can be deleted at any time and is rebuilt.
+
+### Safety rules
+
+- Every write is atomic: a temp file, then a rename.
+- A note that changed on disk while you edited it is never overwritten. Your edits are kept and the app says so.
+- Deleting a note or folder moves it to the macOS Trash.
+- Agents and the suggestion queue only propose. A note changes only when you accept, and every accept can be undone.
+
+### Crates
+
+| Crate | Role |
+|---|---|
+| `glyphdex-core` | Note model, vault, SQLite index, tasks, Inbox, settings, tree order, OKF. No UI |
+| `glyphdex-draw` | The drawing engine: Excalidraw schema, connector binding, editing commands, SVG, intent-to-diagram layout. No UI |
+| `glyphdex-live` | The pure core of the live editor: buffer and undo, markdown per line, lists, completion |
+| `glyphdex-graph` | The knowledge graph: build, metrics, layout, mentions, similar notes, proposals, insights |
+| `glyphdex-export` | Markdown + SVG, Confluence (ADF) and OKF bundle export |
+| `glyphdex-app` | The GPUI app: window, editor, canvas, Home, tree, graph pages, palette |
+| `glyphdex-menubar` | The macOS menu bar helper (AppKit), a separate small process |
+| `glyphdex-mcp` | The MCP server over stdio |
+
+Most logic sits in pure modules with unit tests, and the app wiring is covered by headless UI tests. The design and the decisions behind it are in `docs/`: start with `docs/00-overview.md`, then the ADRs in `docs/adr/`.
+
+## Build and run
+
+Requirements: macOS 13+ and Xcode command line tools. The Rust toolchain is pinned in `rust-toolchain.toml` (1.100.0), so rustup installs it on the first build.
+
+```bash
+# Build the app and the menu bar helper as .app bundles in target/bundle/
+scripts/bundle-macos.sh            # release; pass "debug" for a debug build
+scripts/bundle-menubar-macos.sh
+
+# Run on a dex (or with no argument: the dex chosen in Settings)
+./target/bundle/Glyphdex.app/Contents/MacOS/glyphdex ~/path/to/dex
+```
+
+To start from an Obsidian vault, use Settings, then "Create dex from an Obsidian vault". The vault is only read. Everything is copied into a new folder, drawings are converted, and creation dates are kept. From the terminal:
+
+```bash
+glyphdex --import <obsidian vault> <new dex folder>
+glyphdex --clean <dex> [--apply]   # apply the safe link suggestions; dry run without --apply
+```
+
+### MCP server
+
+```bash
+cargo build --release -p glyphdex-mcp
+```
+
+Add it to your assistant's MCP settings:
+
+```json
+{ "mcpServers": { "glyphdex": { "command": "/path/to/target/release/glyphdex-mcp", "args": ["--dex", "/path/to/dex"] } } }
+```
+
+Options:
+- `--read-only`: no writes.
+- `--blocked-folder <path>`: hide a folder from agents. Folders can also be hidden in Settings, under Knowledge.
+
+The tools are `list_notes`, `read_note`, `search_notes`, `create_note`, `append_section`, `add_task`, `insert_drawing`, the `graph_*` tools and the `okf_*` tools. The running app picks up changes through its file watcher. To have agents map the whole dex, follow `scripts/graph-mapping/README.md`.
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| Cmd+K / Cmd+P | Palette: notes, text, `>` for commands |
+| Cmd+N, Cmd+Shift+N | New note, new folder |
+| Cmd+E | Toggle edit / preview |
+| Cmd+Shift+D | Insert a drawing |
+| Cmd+O / Cmd+Shift+F | Focus the sidebar search (Esc clears it) |
+| Cmd+Shift+H | Home |
+| Cmd+T, Cmd+W | New tab, close tab (Cmd+click a note opens it in a new tab) |
+| Cmd+[, Cmd+] | Back, forward in the tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab |
+| F2 | Rename the note |
+| Cmd+Shift+E | Export as markdown + SVG |
+| Cmd+, | Settings |
+| Cmd+Shift+O | Choose the dex |
+
+## Development
+
+Run the checks in order before every commit:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Tests never touch your settings or your dex: they use temporary folders and no config file. When you try a build by hand, give it a scratch `HOME` so your real settings stay untouched.

@@ -1,6 +1,6 @@
 # OKF (Open Knowledge Format): plan
 
-Status: plan only, nothing built. Written 2026-11-17. Based on OKF v0.2, read in full from `SPEC.md` of the canonical repo `GoogleCloudPlatform/open-knowledge-format`.
+Status: implemented (merged 2026-11-18): `glyphdex_core::okf`, the OKF bundle export, "Mark as verified", "Needs review" and the trust badge in the app, the `okf_*` MCP tools. Written 2026-11-17 as a plan, based on OKF v0.2, read in full from `SPEC.md` of the canonical repo `GoogleCloudPlatform/open-knowledge-format`.
 
 ## Decision
 

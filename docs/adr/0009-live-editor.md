@@ -5,7 +5,7 @@ Date: 2026-11-16
 
 ## Context
 
-ADR 0008 chose block editing because gpui-component 0.9.1 cannot hide syntax, size headings per line or host widgets in an editor (docs/15). The result is not live: the unit is the block. `docs/15-live-preview-plan.md` approved building the editor ourselves.
+ADR 0008 chose block editing because gpui-component 0.9.1 cannot hide syntax, size headings per line or host widgets in an editor (docs/15). The result is not live: the unit is the block. `docs/history/15-live-preview-plan.md` approved building the editor ourselves.
 
 ## Decision
 

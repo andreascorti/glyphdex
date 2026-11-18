@@ -1,6 +1,6 @@
 # diagram engine
 
-A from-scratch replacement for Excalidraw, scoped to what the vault actually contains (see `01-feature-inventory.md`). The user's drawings are boxes-and-arrows architecture diagrams, not freehand sketches, which narrows this enormously.
+A from-scratch replacement for Excalidraw, scoped to what the vault actually contains (see `history/01-feature-inventory.md`). The user's drawings are boxes-and-arrows architecture diagrams, not freehand sketches, which narrows this enormously.
 
 ## One model, two renderers (A4)
 
