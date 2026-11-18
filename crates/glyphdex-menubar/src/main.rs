@@ -1,8 +1,9 @@
 //! glyphdex menu bar helper: shows today / overdue task counts and opens
-//! Glyphdex on click. A separate process from the GPUI app; read-only on the vault.
+//! Glyphdex on click. A separate process from the GPUI app; it only writes to tick a task done.
 
 mod complete;
 mod counts;
+mod watch;
 
 #[cfg(target_os = "macos")]
 mod mac;

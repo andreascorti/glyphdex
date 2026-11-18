@@ -1,8 +1,9 @@
 //! AppKit glue: accessory app, NSStatusItem, NSMenu, refresh timer.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use chrono::Local;
@@ -41,6 +42,42 @@ struct State {
     cards: Vec<Card>,
     /// A short message for the top of the menu, with when it was set.
     notice: Option<(String, Instant)>,
+    /// Watchers on the dex and the settings file, and the dex they watch.
+    watch: Option<crate::watch::Watch>,
+    watched: Option<PathBuf>,
+}
+
+/// A file event refresh is queued on the main thread and not yet run: further
+/// bursts do not queue a second one.
+static FS_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// The menu target, handed to the watcher thread only to call
+/// `performSelectorOnMainThread:` on it (thread safe); it lives for the whole
+/// process (held by STATE and the timer).
+struct MainTarget(*const AnyObject);
+unsafe impl Send for MainTarget {}
+impl MainTarget {
+    fn refresh_on_main_thread(&self) {
+        // SAFETY: see the type; AppKit work happens only on the main thread.
+        unsafe {
+            let _: () = msg_send![
+                &*self.0,
+                performSelectorOnMainThread: sel!(refreshFs:),
+                withObject: None::<&AnyObject>,
+                waitUntilDone: false
+            ];
+        }
+    }
+}
+
+fn start_watch(target: &Target, dex: Option<&Path>) -> crate::watch::Watch {
+    let t = MainTarget(target as *const Target as *const AnyObject);
+    let cfg = glyphdex_core::config::default_path();
+    crate::watch::start(dex, cfg.as_deref(), crate::watch::DEBOUNCE, move || {
+        if !FS_PENDING.swap(true, Ordering::SeqCst) {
+            t.refresh_on_main_thread();
+        }
+    })
 }
 
 /// How long a notice stays at the top of the menu.
@@ -117,7 +154,7 @@ define_class!(
                     });
                 }
             }
-            refresh(self.mtm());
+            refresh(self.mtm(), "task completed");
         }
 
         #[unsafe(method(openSettings:))]
@@ -127,7 +164,29 @@ define_class!(
 
         #[unsafe(method(refresh:))]
         fn refresh_action(&self, _sender: Option<&AnyObject>) {
-            refresh(self.mtm());
+            refresh(self.mtm(), "menu");
+        }
+
+        #[unsafe(method(refreshTimer:))]
+        fn refresh_timer(&self, _sender: Option<&AnyObject>) {
+            refresh(self.mtm(), "timer");
+        }
+
+        #[unsafe(method(refreshWake:))]
+        fn refresh_wake(&self, _sender: Option<&AnyObject>) {
+            refresh(self.mtm(), "wake");
+        }
+
+        #[unsafe(method(refreshDay:))]
+        fn refresh_day(&self, _sender: Option<&AnyObject>) {
+            refresh(self.mtm(), "new day");
+        }
+
+        /// The watcher saw a change in the dex or the settings.
+        #[unsafe(method(refreshFs:))]
+        fn refresh_fs(&self, _sender: Option<&AnyObject>) {
+            FS_PENDING.store(false, Ordering::SeqCst);
+            refresh(self.mtm(), "files changed");
         }
 
         #[unsafe(method(quit:))]
@@ -191,7 +250,7 @@ fn title(c: Counts) -> Option<Retained<NSAttributedString>> {
     Some(Retained::into_super(m))
 }
 
-fn refresh(mtm: MainThreadMarker) {
+fn refresh(mtm: MainThreadMarker, reason: &str) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let Some(s) = s.as_mut() else { return };
@@ -200,6 +259,11 @@ fn refresh(mtm: MainThreadMarker) {
         if s.explicit.is_none() {
             s.vault =
                 glyphdex_core::config::resolve_dex(None, &glyphdex_core::config::Config::load());
+        }
+        if s.watch.is_none() || s.watched != s.vault {
+            // First run, or another dex was chosen: drop the old watchers.
+            s.watch = Some(start_watch(&s.target, s.vault.as_deref()));
+            s.watched = s.vault.clone();
         }
         let a = match &s.vault {
             None => Agenda::default(),
@@ -212,7 +276,7 @@ fn refresh(mtm: MainThreadMarker) {
             },
         };
         eprintln!(
-            "glyphdex-menubar: {today} today={} overdue={} scan={:?}",
+            "glyphdex-menubar: refresh ({reason}) {today} today={} overdue={} scan={:?}",
             a.counts.today,
             a.counts.overdue,
             started.elapsed()
@@ -435,23 +499,25 @@ pub fn run(explicit: Option<PathBuf>) {
             target: target.clone(),
             cards: Vec::new(),
             notice: None,
+            watch: None,
+            watched: None,
         })
     });
 
-    refresh(mtm);
+    refresh(mtm, "start");
 
-    // Every 60 s, plus wake from sleep and calendar-day change (midnight).
+    // Safety net next to the file watcher: every 60 s, plus wake from sleep and calendar-day change (midnight).
     unsafe {
         let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
             60.0,
             &target,
-            sel!(refresh:),
+            sel!(refreshTimer:),
             None,
             true,
         );
         NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
             &target,
-            sel!(refresh:),
+            sel!(refreshDay:),
             Some(ns_string!("NSCalendarDayChangedNotification")),
             None,
         );
@@ -459,7 +525,7 @@ pub fn run(explicit: Option<PathBuf>) {
             .notificationCenter()
             .addObserver_selector_name_object(
                 &target,
-                sel!(refresh:),
+                sel!(refreshWake:),
                 Some(ns_string!("NSWorkspaceDidWakeNotification")),
                 None,
             );

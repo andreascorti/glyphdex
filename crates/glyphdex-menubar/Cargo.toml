@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 glyphdex-core = { path = "../glyphdex-core" }
+notify = "=8.2.0"
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
