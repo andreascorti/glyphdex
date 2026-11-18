@@ -1049,24 +1049,37 @@ impl Workspace {
             .map_or_else(String::new, |r| note_ops::folder_of(r).to_string())
     }
 
-    /// Create an "Untitled" note next to the open note, open it, and put the
-    /// caret in its title so the user names it by typing (Cmd+N).
+    /// Cmd+N: ask for a title, then create the note next to the open note.
+    /// Nothing is created until a title is entered.
     pub fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.new_note_folder();
         self.new_note_in(&folder, window, cx);
     }
 
-    /// Create an "Untitled" note in `folder` ("" for the root) and name it
-    /// from its title, as [`Self::new_note`].
+    /// Ask for the title of a new note in `folder` ("" for the root); the
+    /// note is created when the user confirms a title (see [`Self::create_note`]).
     pub fn new_note_in(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(vault) = self.vault.clone() else {
+        if self.vault.is_none() {
             self.notice = Some("Choose your dex in Settings to create notes".into());
             cx.notify();
             return;
+        }
+        self.open_new_note_prompt(folder.to_string(), window, cx);
+    }
+
+    /// Create the note `name` in `folder` and open it for writing.
+    pub(super) fn create_note(
+        &mut self,
+        folder: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
         };
-        let folder = folder.to_string();
         let existing = self.files.iter().map(|f| f.rel.as_str());
-        let rel = match note_ops::new_note_rel(existing, &folder, note_ops::UNTITLED) {
+        let rel = match note_ops::new_note_rel(existing, folder, name) {
             Ok(rel) => rel,
             Err(e) => {
                 self.notice = Some(e);
@@ -1084,7 +1097,6 @@ impl Workspace {
         if self.mode == Mode::Preview {
             self.toggle_mode(window, cx);
         }
-        self.focus_title(window, cx);
         cx.notify();
     }
 
@@ -2622,8 +2634,22 @@ mod ui_tests {
         cx.run_until_parked();
     }
 
+    /// Type `name` in the open "new note" box and press Enter.
+    fn submit_new_note_name(cx: &mut TestAppContext, f: &Fixture, name: &str) {
+        with_ws(cx, f, |ws, window, cx| {
+            let input = ws
+                .palette
+                .as_ref()
+                .expect("the name box is open")
+                .input
+                .clone();
+            input.update(cx, |s, cx| s.set_value(name, window, cx));
+            ws.activate_palette(None, window, cx);
+        });
+    }
+
     #[gpui_kit::test]
-    fn new_note_starts_untitled_and_is_named_from_its_title(cx: &mut TestAppContext) {
+    fn a_new_note_waits_for_its_title(cx: &mut TestAppContext) {
         let f = setup(
             cx,
             "newnote",
@@ -2632,38 +2658,40 @@ mod ui_tests {
         with_ws(cx, &f, |ws, window, cx| {
             ws.open_path("Area/a.md", window, cx);
             ws.new_note(window, cx);
-            assert_eq!(ws.session.rel.as_deref(), Some("Area/Untitled.md"));
-            assert_eq!(ws.mode, Mode::Edit);
-            assert_eq!(ws.title_input.read(cx).value().as_ref(), "Untitled");
+            // Asking for a note creates nothing yet.
+            assert!(ws.palette.is_some());
+            assert_eq!(ws.session.rel.as_deref(), Some("Area/a.md"));
         });
-        assert_eq!(
-            fs::read_to_string(f.dir.join("Area/Untitled.md")).unwrap(),
-            ""
-        );
-
-        // A clashing name is refused and the title reverts.
-        set_title(cx, &f, "Idea");
-        with_ws(cx, &f, |ws, _, cx| {
-            assert!(
-                ws.notice
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains("already exists")
-            );
-            assert_eq!(ws.title_input.read(cx).value().as_ref(), "Untitled");
-        });
-        assert_eq!(
-            fs::read_to_string(f.dir.join("Area/Idea.md")).unwrap(),
-            "x\n"
-        );
-
-        set_title(cx, &f, "Plans");
-        assert!(f.dir.join("Area/Plans.md").exists());
         assert!(!f.dir.join("Area/Untitled.md").exists());
-        with_ws(cx, &f, |ws, _, _| {
+
+        // An empty title, a clashing one and an invalid one create nothing.
+        for bad in ["", "   ", "idea", "a/b"] {
+            submit_new_note_name(cx, &f, bad);
+            with_ws(cx, &f, |ws, _, _| {
+                assert!(ws.palette.is_some(), "{bad:?} keeps the box open");
+            });
+        }
+        let notes = fs::read_dir(f.dir.join("Area")).unwrap().count();
+        assert_eq!(notes, 2);
+
+        submit_new_note_name(cx, &f, "Plans");
+        assert_eq!(fs::read_to_string(f.dir.join("Area/Plans.md")).unwrap(), "");
+        with_ws(cx, &f, |ws, _, cx| {
+            assert!(ws.palette.is_none());
             assert_eq!(ws.session.rel.as_deref(), Some("Area/Plans.md"));
-            assert!(ws.files.iter().any(|n| n.rel == "Area/Plans.md"));
+            assert_eq!(ws.mode, Mode::Edit);
+            assert_eq!(ws.title_input.read(cx).value().as_ref(), "Plans");
         });
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_name_box_creates_no_note(cx: &mut TestAppContext) {
+        let f = setup(cx, "newnoteesc", &[("a.md", "a\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.new_note(window, cx);
+            ws.close_palette(window, cx);
+        });
+        assert_eq!(fs::read_dir(&f.dir).unwrap().count(), 1);
     }
 
     #[gpui_kit::test]
@@ -2804,10 +2832,10 @@ mod ui_tests {
         cx.simulate_keystrokes(f.window, "cmd-n");
         cx.run_until_parked();
         with_ws(cx, &f, |ws, _, _| {
-            assert_eq!(ws.session.rel.as_deref(), Some("Untitled.md"), "Cmd+N");
-            assert_eq!(ws.mode, Mode::Edit);
+            assert!(ws.palette.is_some(), "Cmd+N asks for a title");
+            assert_eq!(ws.files.len(), 1, "nothing created yet");
         });
-        // Typing goes into the title; Enter renames and moves to the body.
+        // Typing goes into the title box; Enter creates the note and moves to its body.
         cx.simulate_input(f.window, "Shortcuts");
         cx.simulate_keystrokes(f.window, "enter");
         cx.run_until_parked();
@@ -2815,6 +2843,10 @@ mod ui_tests {
             f.dir.join("Shortcuts.md").exists(),
             "named by typing the title"
         );
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.rel.as_deref(), Some("Shortcuts.md"));
+            assert_eq!(ws.mode, Mode::Edit);
+        });
         cx.simulate_keystrokes(f.window, "cmd-e");
         cx.run_until_parked();
         with_ws(cx, &f, |ws, _, _| {
