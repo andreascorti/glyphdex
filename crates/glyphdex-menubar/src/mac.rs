@@ -1,8 +1,9 @@
 //! AppKit glue: accessory app, NSStatusItem, NSMenu, refresh timer.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use chrono::Local;
@@ -39,7 +40,48 @@ struct State {
     target: Retained<Target>,
     /// The cards in the open menu, indexed by their item's tag.
     cards: Vec<Card>,
+    /// A short message for the top of the menu, with when it was set.
+    notice: Option<(String, Instant)>,
+    /// Watchers on the dex and the settings file, and the dex they watch.
+    watch: Option<crate::watch::Watch>,
+    watched: Option<PathBuf>,
 }
+
+/// A file event refresh is queued on the main thread and not yet run: further
+/// bursts do not queue a second one.
+static FS_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// The menu target, handed to the watcher thread only to call
+/// `performSelectorOnMainThread:` on it (thread safe); it lives for the whole
+/// process (held by STATE and the timer).
+struct MainTarget(*const AnyObject);
+unsafe impl Send for MainTarget {}
+impl MainTarget {
+    fn refresh_on_main_thread(&self) {
+        // SAFETY: see the type; AppKit work happens only on the main thread.
+        unsafe {
+            let _: () = msg_send![
+                &*self.0,
+                performSelectorOnMainThread: sel!(refreshFs:),
+                withObject: None::<&AnyObject>,
+                waitUntilDone: false
+            ];
+        }
+    }
+}
+
+fn start_watch(target: &Target, dex: Option<&Path>) -> crate::watch::Watch {
+    let t = MainTarget(target as *const Target as *const AnyObject);
+    let cfg = glyphdex_core::config::default_path();
+    crate::watch::start(dex, cfg.as_deref(), crate::watch::DEBOUNCE, move || {
+        if !FS_PENDING.swap(true, Ordering::SeqCst) {
+            t.refresh_on_main_thread();
+        }
+    })
+}
+
+/// How long a notice stays at the top of the menu.
+const NOTICE_SECS: u64 = 30;
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -78,6 +120,43 @@ define_class!(
             }
         }
 
+        /// A card's "Mark as done": tick the task in its note, then refresh.
+        #[unsafe(method(completeCard:))]
+        fn complete_card(&self, sender: Option<&AnyObject>) {
+            let Some(tag) = sender
+                .and_then(|s| s.downcast_ref::<NSMenuItem>())
+                .map(|mi| mi.tag())
+            else {
+                return;
+            };
+            let job = STATE.with(|s| {
+                let s = s.borrow();
+                let s = s.as_ref()?;
+                Some((s.vault.clone()?, s.cards.get(tag as usize)?.clone()))
+            });
+            let Some((vault, card)) = job else { return };
+            let today = Local::now().date_naive();
+            match crate::complete::complete_task(&vault, &card, today) {
+                Ok(()) => eprintln!("glyphdex-menubar: completed {}:{}", card.note, card.line + 1),
+                Err(e) => {
+                    eprintln!("glyphdex-menubar: cannot complete {}: {e:?}", card.note);
+                    let msg = match e {
+                        crate::complete::CompleteError::Changed => crate::complete::CHANGED,
+                        crate::complete::CompleteError::Io(io) => {
+                            eprintln!("glyphdex-menubar: io error: {io}");
+                            "Could not save the note"
+                        }
+                    };
+                    STATE.with(|s| {
+                        if let Some(s) = s.borrow_mut().as_mut() {
+                            s.notice = Some((msg.to_string(), Instant::now()));
+                        }
+                    });
+                }
+            }
+            refresh(self.mtm(), "task completed");
+        }
+
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
             open_url(glyphdex_core::open_url::SETTINGS_LINK);
@@ -85,7 +164,29 @@ define_class!(
 
         #[unsafe(method(refresh:))]
         fn refresh_action(&self, _sender: Option<&AnyObject>) {
-            refresh(self.mtm());
+            refresh(self.mtm(), "menu");
+        }
+
+        #[unsafe(method(refreshTimer:))]
+        fn refresh_timer(&self, _sender: Option<&AnyObject>) {
+            refresh(self.mtm(), "timer");
+        }
+
+        #[unsafe(method(refreshWake:))]
+        fn refresh_wake(&self, _sender: Option<&AnyObject>) {
+            refresh(self.mtm(), "wake");
+        }
+
+        #[unsafe(method(refreshDay:))]
+        fn refresh_day(&self, _sender: Option<&AnyObject>) {
+            refresh(self.mtm(), "new day");
+        }
+
+        /// The watcher saw a change in the dex or the settings.
+        #[unsafe(method(refreshFs:))]
+        fn refresh_fs(&self, _sender: Option<&AnyObject>) {
+            FS_PENDING.store(false, Ordering::SeqCst);
+            refresh(self.mtm(), "files changed");
         }
 
         #[unsafe(method(quit:))]
@@ -149,7 +250,7 @@ fn title(c: Counts) -> Option<Retained<NSAttributedString>> {
     Some(Retained::into_super(m))
 }
 
-fn refresh(mtm: MainThreadMarker) {
+fn refresh(mtm: MainThreadMarker, reason: &str) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let Some(s) = s.as_mut() else { return };
@@ -158,6 +259,11 @@ fn refresh(mtm: MainThreadMarker) {
         if s.explicit.is_none() {
             s.vault =
                 glyphdex_core::config::resolve_dex(None, &glyphdex_core::config::Config::load());
+        }
+        if s.watch.is_none() || s.watched != s.vault {
+            // First run, or another dex was chosen: drop the old watchers.
+            s.watch = Some(start_watch(&s.target, s.vault.as_deref()));
+            s.watched = s.vault.clone();
         }
         let a = match &s.vault {
             None => Agenda::default(),
@@ -170,7 +276,7 @@ fn refresh(mtm: MainThreadMarker) {
             },
         };
         eprintln!(
-            "glyphdex-menubar: {today} today={} overdue={} scan={:?}",
+            "glyphdex-menubar: refresh ({reason}) {today} today={} overdue={} scan={:?}",
             a.counts.today,
             a.counts.overdue,
             started.elapsed()
@@ -181,7 +287,22 @@ fn refresh(mtm: MainThreadMarker) {
                 None => b.setTitle(ns_string!("")),
             }
         }
-        s.cards = build_menu(mtm, &s.menu, &s.target, &a, today, s.vault.is_some());
+        if s.notice
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed().as_secs() >= NOTICE_SECS)
+        {
+            s.notice = None;
+        }
+        let notice = s.notice.as_ref().map(|(m, _)| m.as_str());
+        s.cards = build_menu(
+            mtm,
+            &s.menu,
+            &s.target,
+            &a,
+            today,
+            s.vault.is_some(),
+            notice,
+        );
     });
 }
 
@@ -220,9 +341,16 @@ fn build_menu(
     a: &Agenda,
     today: chrono::NaiveDate,
     has_dex: bool,
+    notice: Option<&str>,
 ) -> Vec<Card> {
     menu.removeAllItems();
     let mut cards = Vec::new();
+    if let Some(msg) = notice {
+        let n = menu_item(mtm, msg, None, target);
+        n.setEnabled(false);
+        menu.addItem(&n);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
     let open = menu_item(mtm, "Open Glyphdex", Some(sel!(openApp:)), target);
     open.setKeyEquivalent(ns_string!("o"));
     menu.addItem(&open);
@@ -251,7 +379,8 @@ fn build_menu(
         header.setEnabled(false);
         menu.addItem(&header);
         for c in list.iter().take(MAX_CARDS) {
-            let mi = menu_item(mtm, "", Some(sel!(openCard:)), target);
+            // Clicking the card opens its submenu: Mark as done, Open note.
+            let mi = menu_item(mtm, "", None, target);
             let first = format!("{}{}\n", c.priority_mark(), clip(&c.description));
             let second = c.subtitle(today);
             mi.setAttributedTitle(Some(&attributed(&[
@@ -262,6 +391,17 @@ fn build_menu(
                 "{}\n{}",
                 c.description, c.note
             ))));
+            let sub = NSMenu::new(mtm);
+            sub.setAutoenablesItems(false);
+            for (name, action) in [
+                ("Mark as done", sel!(completeCard:)),
+                ("Open note", sel!(openCard:)),
+            ] {
+                let it = menu_item(mtm, name, Some(action), target);
+                it.setTag(cards.len() as isize);
+                sub.addItem(&it);
+            }
+            mi.setSubmenu(Some(&sub));
             mi.setTag(cards.len() as isize);
             cards.push(c.clone());
             menu.addItem(&mi);
@@ -358,23 +498,26 @@ pub fn run(explicit: Option<PathBuf>) {
             menu,
             target: target.clone(),
             cards: Vec::new(),
+            notice: None,
+            watch: None,
+            watched: None,
         })
     });
 
-    refresh(mtm);
+    refresh(mtm, "start");
 
-    // Every 60 s, plus wake from sleep and calendar-day change (midnight).
+    // Safety net next to the file watcher: every 60 s, plus wake from sleep and calendar-day change (midnight).
     unsafe {
         let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
             60.0,
             &target,
-            sel!(refresh:),
+            sel!(refreshTimer:),
             None,
             true,
         );
         NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
             &target,
-            sel!(refresh:),
+            sel!(refreshDay:),
             Some(ns_string!("NSCalendarDayChangedNotification")),
             None,
         );
@@ -382,7 +525,7 @@ pub fn run(explicit: Option<PathBuf>) {
             .notificationCenter()
             .addObserver_selector_name_object(
                 &target,
-                sel!(refresh:),
+                sel!(refreshWake:),
                 Some(ns_string!("NSWorkspaceDidWakeNotification")),
                 None,
             );
