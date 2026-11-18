@@ -20,6 +20,7 @@ mod canvas_editor;
 mod canvas_perf;
 mod canvas_plugin;
 mod canvas_tool;
+mod clean;
 mod completion;
 mod export;
 mod graph_view;
@@ -49,6 +50,10 @@ fn main() {
     // `glyphdex --import <obsidian vault> <new dex folder>`: create a dex
     // without opening a window (the same as Settings, Create dex from vault).
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // `glyphdex --clean <dex> [--apply]`: apply the safe suggestions.
+    if args.get(1).is_some_and(|a| a == "--clean") {
+        std::process::exit(clean::main(&args));
+    }
     if args.get(1).is_some_and(|a| a == "--import") {
         let (Some(src), Some(dest)) = (args.get(2), args.get(3)) else {
             eprintln!("usage: glyphdex --import <obsidian vault> <new dex folder>");

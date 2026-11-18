@@ -51,6 +51,7 @@ mod okf_view;
 mod palette_view;
 mod settings_view;
 mod suggestions_view;
+mod toast;
 mod tree_view;
 
 use file_ops::Entry;
@@ -264,6 +265,9 @@ pub struct Workspace {
     edit_due: Entity<InputState>,
     activity: std::collections::BTreeMap<NaiveDate, u32>,
     notice: Option<String>,
+    /// The notice on screen and the serial of its dismiss timer (see `toast`).
+    notice_watch: Option<(String, u64)>,
+    notice_serial: u64,
     save_task: Option<Task<()>>,
     /// The drawing payload removed from the editor view (see `edit_view`).
     hidden: Option<Hidden>,
@@ -532,6 +536,8 @@ impl Workspace {
             edit_due,
             activity: Default::default(),
             notice: None,
+            notice_watch: None,
+            notice_serial: 0,
             save_task: None,
             hidden: None,
             tree: None,
@@ -1870,15 +1876,6 @@ impl Workspace {
             });
 
         let mut col = div().max_w(px(920.0)).child(view);
-        if let Some(notice) = &self.notice {
-            col = col.child(
-                div()
-                    .mt_3()
-                    .text_sm()
-                    .text_color(rgb(0xd1242f))
-                    .child(notice.clone()),
-            );
-        }
         if !n.problems.is_empty() {
             col = col.child(
                 div()
@@ -1964,6 +1961,7 @@ impl Render for Workspace {
         self.live_check(cx);
         self.live_editor_check(cx);
         self.graph_check(cx);
+        self.notice_check(cx);
         self.graph_fit_first(window);
         let theme = cx.theme().clone();
         let palette = self.render_palette(cx);
@@ -2073,6 +2071,7 @@ impl Render for Workspace {
                     .child(body),
             )
             .children(palette)
+            .children(self.render_toast(cx))
     }
 }
 

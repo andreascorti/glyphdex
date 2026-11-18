@@ -411,3 +411,47 @@ fn verifying_removes_a_note_from_needs_review(cx: &mut TestAppContext) {
         assert_eq!(ws.okf.review.rows.as_ref().map(Vec::len), Some(0))
     });
 }
+
+#[gpui_kit::test]
+fn a_notice_is_a_toast_that_goes_away_by_itself(cx: &mut TestAppContext) {
+    use crate::workspace::toast::TOAST_FOR;
+    let f = setup(cx, "toast", &[("n.md", OKF_NOTE)]);
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.config.okf_human_id = Some("ana".into());
+        ws.open(0, window, cx);
+        ws.mark_verified(window, cx);
+        assert!(
+            ws.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("Marked as verified")
+        );
+    });
+    draw(cx, &f);
+    with_ws(cx, &f, |ws, _, _| {
+        assert!(ws.notice_watch.is_some(), "timer armed")
+    });
+    cx.executor()
+        .advance_clock(TOAST_FOR + Duration::from_millis(100));
+    cx.run_until_parked();
+    with_ws(cx, &f, |ws, _, _| {
+        assert!(ws.notice.is_none(), "the toast went away");
+    });
+    // A newer notice is not cut short by an older timer.
+    with_ws(cx, &f, |ws, _, cx| {
+        ws.notice = Some("first".into());
+        cx.notify();
+    });
+    draw(cx, &f);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    with_ws(cx, &f, |ws, _, cx| {
+        ws.notice = Some("second".into());
+        cx.notify();
+    });
+    draw(cx, &f);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    with_ws(cx, &f, |ws, _, _| {
+        assert_eq!(ws.notice.as_deref(), Some("second"))
+    });
+}
