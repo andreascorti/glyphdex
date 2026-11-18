@@ -1585,9 +1585,9 @@ impl Workspace {
                 .small()
                 .selected(g.local_depth == n)
                 .tooltip(if n == 1 {
-                    "Direct neighbours"
+                    "Notes linked directly to this one"
                 } else {
-                    "Neighbours of neighbours"
+                    "Also the notes linked to those (two links away)"
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.graph_set_depth(n, cx)))
         };
@@ -1608,6 +1608,12 @@ impl Workspace {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child("Local graph"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Links away"),
                     )
                     .child(depth_btn("graph-depth-1", 1, cx))
                     .child(depth_btn("graph-depth-2", 2, cx)),

@@ -130,6 +130,15 @@ pub fn scan(vault: &Vault, files: &[NoteFile], now: DateTime<FixedOffset>) -> Ve
     rows
 }
 
+/// Whether the note is one an agent generated and no person has verified yet.
+/// Only these offer "Verify": notes written by hand or already in the dex are
+/// the user's own, so there is nothing to confirm.
+pub fn can_verify(text: &str, sidecar: Option<&Sidecar>) -> bool {
+    let fm = merged(text, sidecar);
+    fm.generated.as_ref().is_some_and(|g| is_agent(&g.by))
+        && !fm.verified.iter().any(|v| v.by.starts_with("human:"))
+}
+
 /// The trust badge of a note: only when it has trust frontmatter (`generated`
 /// or `verified`) or a sidecar with content; plain human notes have none.
 pub fn badge(text: &str, sidecar: Option<&Sidecar>) -> Option<TrustTier> {

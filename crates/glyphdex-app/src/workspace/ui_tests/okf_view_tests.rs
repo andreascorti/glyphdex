@@ -5,7 +5,7 @@ use super::*;
 use glyphdex_core::config::OkfTypeRule;
 use glyphdex_core::okf::{Sidecar, TrustTier};
 
-const OKF_NOTE: &str = "---\ntype: Note\nzeta: keep\n---\n# Title\n\nbody\n";
+const OKF_NOTE: &str = "---\ntype: Note\ngenerated: {by: kiro-crew/test, at: 2026-11-10T09:00:00+01:00}\nzeta: keep\n---\n# Title\n\nbody\n";
 
 fn set_input(
     cx: &mut TestAppContext,
@@ -154,19 +154,75 @@ fn the_palette_verifies_a_note_with_okf_frontmatter_in_place(cx: &mut TestAppCon
         assert!(ws.notice.as_deref().unwrap_or("").contains("human:ana"));
         assert_eq!(ws.okf.badge, Some(TrustTier::HumanReviewed));
     });
-    // Each call adds one more entry.
+    // A verified note has nothing left to verify: a second call changes nothing.
     run_palette(cx, &f, ">mark as verified");
-    assert_eq!(verified_count(&saved(&f)), 2);
+    assert_eq!(verified_count(&saved(&f)), 1);
+    with_ws(cx, &f, |ws, _, _| {
+        assert!(!ws.okf.can_verify);
+        assert!(ws.notice.as_deref().unwrap_or("").contains("Only notes"));
+    });
 }
 
 #[gpui_kit::test]
-fn a_plain_note_keeps_its_bytes_and_gets_a_sidecar_entry(cx: &mut TestAppContext) {
+fn only_agent_generated_notes_can_be_verified(cx: &mut TestAppContext) {
+    // A hand written note, a note with OKF keys but no agent, and one a person
+    // already verified: none offers Verify, and the command refuses.
     let plain = "# Plain\n\nno frontmatter\n";
-    let f = setup(cx, "okfver2", &[("n.md", plain)]);
+    let human =
+        "---\ntype: Note\ngenerated: {by: human:ana, at: 2026-11-10T09:00:00+01:00}\n---\n# H\n";
+    let done = "---\ntype: Note\ngenerated: {by: kiro/1, at: 2026-11-10T09:00:00+01:00}\nverified: {by: human:ana, at: 2026-11-11T09:00:00+01:00}\n---\n# D\n";
+    let f = setup(
+        cx,
+        "okfver2",
+        &[
+            ("a.md", plain),
+            ("b.md", human),
+            ("c.md", done),
+            ("d.md", OKF_NOTE),
+        ],
+    );
+    for (ix, rel, can) in [
+        (0, "a.md", false),
+        (1, "b.md", false),
+        (2, "c.md", false),
+        (3, "d.md", true),
+    ] {
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.config.okf_human_id = Some("ana".into());
+            ws.open(ix, window, cx);
+            assert_eq!(ws.session.rel.as_deref(), Some(rel));
+            assert_eq!(ws.okf.can_verify, can, "{rel}");
+            if !can {
+                ws.mark_verified(window, cx);
+                assert!(ws.notice.as_deref().unwrap_or("").contains("Only notes"));
+            }
+        });
+        draw(cx, &f);
+    }
+    let on_disk = |name: &str| std::fs::read_to_string(f.dir.join(name)).unwrap();
+    assert_eq!(on_disk("a.md"), plain, "a plain note is never touched");
+    assert_eq!(on_disk("b.md"), human);
+    assert_eq!(on_disk("c.md"), done);
+    assert!(!f.dir.join(".glyphdex").exists(), "no sidecar written");
+}
+
+#[gpui_kit::test]
+fn an_agent_note_known_only_from_its_sidecar_is_verified_in_the_sidecar(cx: &mut TestAppContext) {
+    let plain = "# Plain\n\nwritten by an agent, no keys in the note\n";
+    let f = setup(cx, "okfver2b", &[("n.md", plain)]);
+    {
+        let v = Vault::open(&f.dir).unwrap();
+        let mut sc = Sidecar::load(&v, "n.md").unwrap();
+        sc.generated = Some(glyphdex_core::okf::Stamp {
+            by: "kiro/1".into(),
+            at: Some("2026-11-10T09:00:00+01:00".into()),
+        });
+        sc.save(&v, "n.md").unwrap();
+    }
     with_ws(cx, &f, |ws, window, cx| {
         ws.config.okf_human_id = Some("ana".into());
         ws.open(0, window, cx);
-        assert_eq!(ws.okf.badge, None, "no badge for a plain human note");
+        assert!(ws.okf.can_verify);
     });
     run_palette(cx, &f, ">verified");
     assert_eq!(saved(&f), plain, "the note is not touched");
@@ -176,6 +232,7 @@ fn a_plain_note_keeps_its_bytes_and_gets_a_sidecar_entry(cx: &mut TestAppContext
     assert_eq!(sc.verified[0].by, "human:ana");
     with_ws(cx, &f, |ws, _, _| {
         assert_eq!(ws.okf.badge, Some(TrustTier::HumanReviewed));
+        assert!(!ws.okf.can_verify, "verified once, nothing left to do");
     });
 }
 
@@ -236,8 +293,7 @@ fn verify_keeps_a_drawing_payload_out_of_the_editor_and_in_the_file(cx: &mut Tes
     assert!(!editor_text(cx, &f).contains("elements"));
 }
 
-const EDIT_NOTE_OKF: &str =
-    "---\ntype: Note\ncanvases:\n  d: {\"elements\":[]}\n---\n# Title\n\nbody\n\n{canvas: d}\n";
+const EDIT_NOTE_OKF: &str = "---\ntype: Note\ngenerated: {by: kiro-crew/test, at: 2026-11-10T09:00:00+01:00}\ncanvases:\n  d: {\"elements\":[]}\n---\n# Title\n\nbody\n\n{canvas: d}\n";
 
 #[gpui_kit::test]
 fn verify_outside_a_note_says_so_and_changes_nothing(cx: &mut TestAppContext) {

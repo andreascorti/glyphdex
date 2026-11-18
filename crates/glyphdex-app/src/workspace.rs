@@ -1712,7 +1712,9 @@ impl Workspace {
                     )
                     .when(self.view == View::Note, |d| {
                         d.children(self.render_trust_badge(cx))
-                            .child(self.render_verify_button(cx))
+                            .when(self.okf.can_verify, |d| {
+                                d.child(self.render_verify_button(cx))
+                            })
                     })
                     .when(self.view == View::Note, |d| {
                         let ws = cx.entity();
