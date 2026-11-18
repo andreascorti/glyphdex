@@ -1676,6 +1676,9 @@ impl LiveEditor {
             anchor: map(sel.anchor),
             head: map(sel.head),
         });
+        // Ticking is a click on a checkbox, not typing at the caret: the view
+        // stays where it is, even when the caret is far above or below it.
+        self.scroll_to_caret = false;
         window.notify_text_selection_changed(&self.focus);
     }
 

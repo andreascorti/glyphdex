@@ -4618,6 +4618,41 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn ticking_a_checkbox_far_from_the_caret_keeps_the_view_in_place(cx: &mut TestAppContext) {
+        let mut note: String = (0..400).map(|i| format!("line {i}\n")).collect();
+        note.push_str("- [ ] the task\nend\n");
+        let f = open_drawn(cx, "le13b", &[("n.md", &note)]);
+        let ed = live_editor(cx, &f);
+        // Scroll to the end, with the caret left at the top of the note.
+        cx.simulate_keystrokes(f.window, "cmd-up");
+        draw(cx, &f);
+        for _ in 0..40 {
+            cx.simulate_keystrokes(f.window, "pagedown");
+            draw(cx, &f);
+        }
+        for _ in 0..30 {
+            draw(cx, &f);
+        }
+        cx.update(|cx| ed.update(cx, |e, cx| e.set_caret_for_test(0, cx)));
+        draw(cx, &f);
+        let before = cx.update(|cx| ed.read(cx).scroll_for_test());
+        assert!(before > px(100.0), "scrolled down: {before:?}");
+        let p = cx
+            .update(|cx| ed.read(cx).checkbox_point_for_test(400))
+            .expect("the task is on screen");
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        v.simulate_mouse_down(p, MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_up(p, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        for _ in 0..4 {
+            draw(cx, &f);
+        }
+        assert!(editor_text(cx, &f).contains("- [x] the task"), "ticked");
+        let after = cx.update(|cx| ed.read(cx).scroll_for_test());
+        assert_eq!(after, before, "the view did not jump to the caret");
+    }
+
+    #[gpui_kit::test]
     fn a_bullet_is_not_clickable_and_a_click_on_it_places_the_caret(cx: &mut TestAppContext) {
         let note = "intro\n- plain bullet\n\nend\n";
         let f = open_drawn(cx, "le14", &[("n.md", note)]);
