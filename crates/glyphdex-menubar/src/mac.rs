@@ -39,7 +39,12 @@ struct State {
     target: Retained<Target>,
     /// The cards in the open menu, indexed by their item's tag.
     cards: Vec<Card>,
+    /// A short message for the top of the menu, with when it was set.
+    notice: Option<(String, Instant)>,
 }
+
+/// How long a notice stays at the top of the menu.
+const NOTICE_SECS: u64 = 30;
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -76,6 +81,43 @@ define_class!(
             if let Some(note) = note {
                 open_link(Some(&note));
             }
+        }
+
+        /// A card's "Mark as done": tick the task in its note, then refresh.
+        #[unsafe(method(completeCard:))]
+        fn complete_card(&self, sender: Option<&AnyObject>) {
+            let Some(tag) = sender
+                .and_then(|s| s.downcast_ref::<NSMenuItem>())
+                .map(|mi| mi.tag())
+            else {
+                return;
+            };
+            let job = STATE.with(|s| {
+                let s = s.borrow();
+                let s = s.as_ref()?;
+                Some((s.vault.clone()?, s.cards.get(tag as usize)?.clone()))
+            });
+            let Some((vault, card)) = job else { return };
+            let today = Local::now().date_naive();
+            match crate::complete::complete_task(&vault, &card, today) {
+                Ok(()) => eprintln!("glyphdex-menubar: completed {}:{}", card.note, card.line + 1),
+                Err(e) => {
+                    eprintln!("glyphdex-menubar: cannot complete {}: {e:?}", card.note);
+                    let msg = match e {
+                        crate::complete::CompleteError::Changed => crate::complete::CHANGED,
+                        crate::complete::CompleteError::Io(io) => {
+                            eprintln!("glyphdex-menubar: io error: {io}");
+                            "Could not save the note"
+                        }
+                    };
+                    STATE.with(|s| {
+                        if let Some(s) = s.borrow_mut().as_mut() {
+                            s.notice = Some((msg.to_string(), Instant::now()));
+                        }
+                    });
+                }
+            }
+            refresh(self.mtm());
         }
 
         #[unsafe(method(openSettings:))]
@@ -181,7 +223,22 @@ fn refresh(mtm: MainThreadMarker) {
                 None => b.setTitle(ns_string!("")),
             }
         }
-        s.cards = build_menu(mtm, &s.menu, &s.target, &a, today, s.vault.is_some());
+        if s.notice
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed().as_secs() >= NOTICE_SECS)
+        {
+            s.notice = None;
+        }
+        let notice = s.notice.as_ref().map(|(m, _)| m.as_str());
+        s.cards = build_menu(
+            mtm,
+            &s.menu,
+            &s.target,
+            &a,
+            today,
+            s.vault.is_some(),
+            notice,
+        );
     });
 }
 
@@ -220,9 +277,16 @@ fn build_menu(
     a: &Agenda,
     today: chrono::NaiveDate,
     has_dex: bool,
+    notice: Option<&str>,
 ) -> Vec<Card> {
     menu.removeAllItems();
     let mut cards = Vec::new();
+    if let Some(msg) = notice {
+        let n = menu_item(mtm, msg, None, target);
+        n.setEnabled(false);
+        menu.addItem(&n);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
     let open = menu_item(mtm, "Open Glyphdex", Some(sel!(openApp:)), target);
     open.setKeyEquivalent(ns_string!("o"));
     menu.addItem(&open);
@@ -251,7 +315,8 @@ fn build_menu(
         header.setEnabled(false);
         menu.addItem(&header);
         for c in list.iter().take(MAX_CARDS) {
-            let mi = menu_item(mtm, "", Some(sel!(openCard:)), target);
+            // Clicking the card opens its submenu: Mark as done, Open note.
+            let mi = menu_item(mtm, "", None, target);
             let first = format!("{}{}\n", c.priority_mark(), clip(&c.description));
             let second = c.subtitle(today);
             mi.setAttributedTitle(Some(&attributed(&[
@@ -262,6 +327,17 @@ fn build_menu(
                 "{}\n{}",
                 c.description, c.note
             ))));
+            let sub = NSMenu::new(mtm);
+            sub.setAutoenablesItems(false);
+            for (name, action) in [
+                ("Mark as done", sel!(completeCard:)),
+                ("Open note", sel!(openCard:)),
+            ] {
+                let it = menu_item(mtm, name, Some(action), target);
+                it.setTag(cards.len() as isize);
+                sub.addItem(&it);
+            }
+            mi.setSubmenu(Some(&sub));
             mi.setTag(cards.len() as isize);
             cards.push(c.clone());
             menu.addItem(&mi);
@@ -358,6 +434,7 @@ pub fn run(explicit: Option<PathBuf>) {
             menu,
             target: target.clone(),
             cards: Vec::new(),
+            notice: None,
         })
     });
 

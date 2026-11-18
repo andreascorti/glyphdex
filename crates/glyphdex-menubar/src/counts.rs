@@ -41,6 +41,11 @@ pub struct Card {
     pub date: NaiveDate,
     /// 0 highest .. 5 lowest, 3 none (`Priority::rank`).
     pub priority: i64,
+    /// Zero-based line of the task in its note.
+    pub line: usize,
+    /// The task's exact source line (without its line terminator), used to
+    /// find the task again before completing it.
+    pub text: String,
 }
 
 impl Card {
@@ -86,6 +91,13 @@ pub struct Agenda {
     pub today: Vec<Card>,
 }
 
+/// The line starting at byte `offset`, without its `\n` or `\r\n`.
+fn source_line(src: &str, offset: usize) -> &str {
+    let rest = src.get(offset..).unwrap_or("");
+    let line = rest.split('\n').next().unwrap_or("");
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
 /// Scans the vault. Unreadable notes are skipped. Read-only.
 pub fn agenda(root: &Path, today: NaiveDate) -> std::io::Result<Agenda> {
     let vault = Vault::open(root)?;
@@ -112,6 +124,8 @@ pub fn agenda(root: &Path, today: NaiveDate) -> std::io::Result<Agenda> {
                 note: rel.clone(),
                 date,
                 priority: glyphdex_core::Priority::rank(t.priority),
+                line: t.line.saturating_sub(1),
+                text: source_line(&src, t.offset).to_string(),
             };
             if date < today {
                 a.overdue.push(card);
@@ -196,6 +210,9 @@ mod tests {
         assert_eq!(a.today[0].subtitle(today), "Plan \u{b7} today");
         assert_eq!(a.today[0].priority_mark(), "\u{23eb} ");
         assert_eq!(a.today[0].note, "Work/Plan.md");
+        assert_eq!(a.today[0].line, 3);
+        assert_eq!(a.today[0].text, "- [ ] urgent ⏫ 📅 2026-11-16");
+        assert_eq!(a.overdue[0].line, 0);
     }
 
     #[test]
