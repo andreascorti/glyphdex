@@ -11,6 +11,7 @@ pub mod note_ops;
 pub mod okf;
 pub mod open_url;
 pub mod task;
+pub mod task_edit;
 pub mod vault;
 
 pub use index::{Index, IndexError};
