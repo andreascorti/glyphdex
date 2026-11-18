@@ -37,7 +37,10 @@ gpui_kit::assets::icon_assets!(
         ListCollapse,
         LocateFixed,
         ChevronDown,
-        ListChecks
+        ListChecks,
+        ArrowLeft,
+        ArrowRight,
+        X
     ]
 );
 
@@ -102,6 +105,9 @@ mod tests {
             IconName::LocateFixed,
             IconName::ChevronDown,
             IconName::ListChecks,
+            IconName::ArrowLeft,
+            IconName::ArrowRight,
+            IconName::X,
         ];
         for icon in icons {
             let path = icon.path();

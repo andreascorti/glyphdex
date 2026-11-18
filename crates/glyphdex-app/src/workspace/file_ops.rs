@@ -387,6 +387,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (usize, Vec<String>) {
+        for (old, new) in moves {
+            self.tabs.remap(old, new);
+        }
         let Some(vault) = self.vault.clone() else {
             return (0, Vec::new());
         };
@@ -453,12 +456,17 @@ pub(super) fn row_menu(
         let r = rel.clone();
         match entry {
             Entry::Note => {
-                let (open, rename, del, tasks, mv) =
-                    (r.clone(), r.clone(), r.clone(), r.clone(), r);
+                let (open, newtab, rename, del, tasks, mv) =
+                    (r.clone(), r.clone(), r.clone(), r.clone(), r.clone(), r);
                 menu.item(item(
                     "Open",
                     IconName::FileText,
                     Rc::new(move |w, window, cx| w.open_path(&open, window, cx)),
+                ))
+                .item(item(
+                    "Open in new tab",
+                    IconName::Plus,
+                    Rc::new(move |w, window, cx| w.open_in_new_tab(&newtab, window, cx)),
                 ))
                 .item(item(
                     "Rename",

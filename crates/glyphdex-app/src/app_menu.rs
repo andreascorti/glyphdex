@@ -6,8 +6,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
 use crate::workspace::{
-    ExportConfluence, ExportMarkdown, ExportOkf, FocusSearch, GoHome, InsertDrawing, NewFolder,
-    NewNote, OpenDex, OpenPalette, OpenSettings, RenameNote, ToggleEditMode,
+    CloseTab, ExportConfluence, ExportMarkdown, ExportOkf, FocusSearch, GoHome, InsertDrawing,
+    NavBack, NavForward, NewFolder, NewNote, NewTab, NextTab, OpenDex, OpenPalette, OpenSettings,
+    PrevTab, RenameNote, ToggleEditMode,
 };
 
 gpui_kit::actions!(
@@ -86,6 +87,14 @@ pub fn install(cx: &mut App) {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Home", GoHome),
+                MenuItem::separator(),
+                MenuItem::action("Back", NavBack),
+                MenuItem::action("Forward", NavForward),
+                MenuItem::action("New Tab", NewTab),
+                MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action("Next Tab", NextTab),
+                MenuItem::action("Previous Tab", PrevTab),
+                MenuItem::separator(),
                 MenuItem::action("Toggle Edit / Preview", ToggleEditMode),
             ],
             disabled: false,

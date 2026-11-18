@@ -301,10 +301,13 @@ impl Workspace {
                     )
                 })
                 .when(!renaming_this, |d| {
-                    d.on_click(cx.listener(move |this, _, window, cx| {
+                    d.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         this.tree_cursor = Some(rel.clone());
                         if is_dir {
                             this.toggle_folder(&rel, cx);
+                        } else if ev.modifiers().platform {
+                            // Cmd+click: the note opens in a new tab.
+                            this.open_in_new_tab(&rel, window, cx);
                         } else {
                             this.open_path(&rel, window, cx);
                         }

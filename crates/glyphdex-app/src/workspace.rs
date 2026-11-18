@@ -36,6 +36,7 @@ use crate::{
     live_editor::{self, LiveEditor, LiveEvent},
     note_ops,
     session::{SaveState, Session},
+    tabs::Tabs,
     task_edit,
 };
 
@@ -51,6 +52,7 @@ mod okf_view;
 mod palette_view;
 mod settings_view;
 mod suggestions_view;
+mod tab_view;
 mod toast;
 mod tree_view;
 
@@ -71,7 +73,13 @@ gpui_kit::actions!(
         ExportOkf,
         OpenSettings,
         OpenDex,
-        OpenPalette
+        OpenPalette,
+        NewTab,
+        CloseTab,
+        NavBack,
+        NavForward,
+        NextTab,
+        PrevTab
     ]
 );
 
@@ -91,6 +99,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-k", OpenPalette, None),
         KeyBinding::new("cmd-p", OpenPalette, None),
         KeyBinding::new("cmd-shift-o", OpenDex, None),
+        KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-[", NavBack, None),
+        KeyBinding::new("cmd-]", NavForward, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
     ]);
     live_editor::bind_keys(cx);
 }
@@ -237,6 +251,8 @@ pub struct Workspace {
     view: View,
     mode: Mode,
     session: Session,
+    /// Open notes as tabs, each with its own back/forward trail.
+    tabs: Tabs,
     note: LoadedNote,
     generation: u64,
     editor: Entity<EditorState>,
@@ -512,6 +528,7 @@ impl Workspace {
             },
             mode: Mode::Preview,
             session: Session::open(None, DEMO_NOTE.to_string()),
+            tabs: Tabs::default(),
             note: load_note("demo", DEMO_NOTE, 0),
             generation: 0,
             vault,
@@ -597,7 +614,18 @@ impl Workspace {
             .rebase(&edit_view::join(&normalized, self.hidden.as_ref()));
     }
 
+    /// Open the note at `index` in the active tab (its trail grows).
     pub fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.files.get(index).map(|f| f.rel.clone()) else {
+            return;
+        };
+        self.flush_save(cx);
+        self.tabs.visit(&rel);
+        self.show_note(index, window, cx);
+    }
+
+    /// Show the note at `index` in the editor. Tabs are the caller's business.
+    fn show_note(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rel) = self.files.get(index).map(|f| f.rel.clone()) else {
             return;
         };
@@ -1380,6 +1408,8 @@ impl Workspace {
         self.completion.index.borrow_mut().invalidate_attachments();
         self.files = sorted_files(vault);
         self.tree = vault.file_tree().ok();
+        let files = &self.files;
+        self.tabs.prune(|p| files.iter().any(|f| f.rel == p));
         if let Some(ix) = self.index.as_mut()
             && let Err(e) = ix.sync(vault)
         {
@@ -2037,6 +2067,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.go_home(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_tab(this.tabs.active(), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NavBack, window, cx| this.nav_back(window, cx)))
+            .on_action(cx.listener(|this, _: &NavForward, window, cx| this.nav_forward(window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle_tab(-1, window, cx)))
             .on_action(cx.listener(|this, _: &RenameNote, window, cx| this.focus_title(window, cx)))
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
@@ -2067,6 +2105,7 @@ impl Render for Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .children(self.render_tab_strip(cx))
                     .child(self.render_header(cx))
                     .child(body),
             )
@@ -3407,6 +3446,60 @@ mod ui_tests {
             // The Inbox is not a note: opening its path just shows Home.
             ws.open_note(rel, window, cx);
             assert_eq!(ws.view, View::Home);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn tabs_hold_notes_and_each_keeps_its_own_trail(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "tabs",
+            &[("a.md", "# A\n"), ("b.md", "# B\n"), ("c.md", "# C\n")],
+        );
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("a.md", window, cx);
+            ws.open_path("b.md", window, cx);
+            assert_eq!(ws.tabs.len(), 1, "navigating reuses the tab");
+            ws.nav_back(window, cx);
+            assert_eq!(ws.session.rel.as_deref(), Some("a.md"));
+            ws.nav_forward(window, cx);
+            assert_eq!(ws.session.rel.as_deref(), Some("b.md"));
+            // A second tab with its own trail.
+            ws.open_in_new_tab("c.md", window, cx);
+            assert_eq!((ws.tabs.len(), ws.tabs.active()), (2, 1));
+            assert_eq!(ws.session.rel.as_deref(), Some("c.md"));
+            ws.switch_tab(0, window, cx);
+            assert_eq!(ws.session.rel.as_deref(), Some("b.md"));
+            ws.nav_back(window, cx);
+            assert_eq!(ws.session.rel.as_deref(), Some("a.md"));
+            // Cmd+T duplicates the open note.
+            ws.new_tab(window, cx);
+            assert_eq!(ws.tabs.len(), 3);
+            // Closing the active tab shows a neighbour; the last close goes Home.
+            ws.close_tab(ws.tabs.active(), window, cx);
+            assert_eq!(ws.tabs.len(), 2);
+            assert_eq!(ws.view, View::Note);
+            ws.close_tab(0, window, cx);
+            ws.close_tab(0, window, cx);
+            assert!(ws.tabs.is_empty());
+            assert_eq!(ws.view, View::Home);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn tabs_follow_renames_and_drop_deleted_notes(cx: &mut TestAppContext) {
+        let f = setup(cx, "tabsmove", &[("a.md", "# A\n"), ("b.md", "# B\n")]);
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("a.md", window, cx);
+            ws.open_in_new_tab("b.md", window, cx);
+            ws.relocate("a.md", "z.md", window, cx);
+            assert_eq!(ws.tabs.paths().collect::<Vec<_>>(), ["z.md", "b.md"]);
+            let vault = ws.vault.clone().unwrap();
+            std::fs::remove_file(vault.resolve("z.md").unwrap()).unwrap();
+            ws.rescan_vault(&vault);
+            assert_eq!(ws.tabs.paths().collect::<Vec<_>>(), ["b.md"]);
         });
     }
 
