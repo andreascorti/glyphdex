@@ -181,6 +181,8 @@ pub(super) struct InsightsUi {
     pub computing: bool,
     /// The cluster whose members are listed.
     pub open_cluster: Option<usize>,
+    /// The missing note whose mentioning notes are listed.
+    pub open_missing: Option<String>,
     /// A missing note waiting for "Create note" to be confirmed.
     pub confirm_create: Option<String>,
     pub home: HomeCounts,
@@ -195,6 +197,7 @@ impl InsightsUi {
             data: None,
             computing: false,
             open_cluster: None,
+            open_missing: None,
             confirm_create: None,
             home: HomeCounts::default(),
             task: None,
@@ -300,6 +303,12 @@ impl Workspace {
 
     pub(super) fn toggle_cluster(&mut self, id: usize, cx: &mut Context<Self>) {
         self.insights.open_cluster = (self.insights.open_cluster != Some(id)).then_some(id);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_missing(&mut self, name: &str, cx: &mut Context<Self>) {
+        let same = self.insights.open_missing.as_deref() == Some(name);
+        self.insights.open_missing = (!same).then(|| name.to_string());
         cx.notify();
     }
 
@@ -447,26 +456,6 @@ impl Workspace {
     }
 
     // ----- sidebar entry --------------------------------------------------------
-
-    pub(super) fn render_insights_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        div()
-            .id("insights-entry")
-            .h(px(28.0))
-            .px_2()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .rounded_md()
-            .cursor_pointer()
-            .text_sm()
-            .when(self.view == View::Insights, |d| d.bg(theme.sidebar_accent))
-            .hover(|d| d.bg(theme.sidebar_accent))
-            .on_click(cx.listener(|this, _, window, cx| this.open_insights(window, cx)))
-            .child(Icon::new(IconName::Diamond))
-            .child("Insights")
-    }
 
     // ----- the page -------------------------------------------------------------
 
@@ -723,34 +712,84 @@ impl Workspace {
                             ),
                     );
             }
-            missing = missing.child(
-                div()
-                    .id(("missing-row", i))
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
+            let listed = self.insights.open_missing.as_deref() == Some(c.name.as_str());
+            let toggle_name = c.name.clone();
+            let mentioning = listed.then(|| {
+                let mut l = div().flex().flex_col().pl_6().pb_2();
+                for (k, rel) in c.notes.iter().take(LIST_MAX).enumerate() {
+                    let rel = rel.clone();
+                    let (title, folder) = palette::title_and_folder(&rel);
+                    let (title, folder) = (title.to_string(), folder);
+                    l = l.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .id(("missing-note", i * 1000 + k))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
                             .flex()
-                            .flex_col()
-                            .child(div().text_sm().child(format!(
-                                "{}  \u{00b7}  {}",
-                                c.name,
-                                plural(c.notes.len(), "note", "notes")
-                            )))
+                            .gap_2()
+                            .cursor_pointer()
+                            .text_sm()
+                            .hover(|d| d.bg(theme.accent))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_note(&rel, window, cx)
+                            }))
+                            .child(title)
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(short(&c.evidence)),
+                                    .child(folder),
                             ),
+                    );
+                }
+                if c.notes.len() > LIST_MAX {
+                    l = l.child(note_line(
+                        &format!("and {} more", c.notes.len() - LIST_MAX),
+                        &theme,
+                    ));
+                }
+                l
+            });
+            missing = missing.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(("missing-row", i))
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(theme.accent))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_missing(&toggle_name, cx)
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_sm().child(format!(
+                                        "{}  \u{00b7}  {}",
+                                        c.name,
+                                        plural(c.notes.len(), "note", "notes")
+                                    )))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(short(&c.evidence)),
+                                    ),
+                            )
+                            .child(actions),
                     )
-                    .child(actions),
+                    .children(mentioning),
             );
         }
         div()
@@ -769,7 +808,7 @@ impl Workspace {
             })
             .child(section("Missing notes", &theme))
             .child(note_line(
-                "Names that several notes mention and no note is titled after.",
+                "Names that several notes mention and no note is titled after. Click one to see the notes.",
                 &theme,
             ))
             .child(if d.ins.missing_notes.is_empty() {

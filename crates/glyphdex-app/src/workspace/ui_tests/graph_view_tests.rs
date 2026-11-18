@@ -594,3 +594,63 @@ fn opening_the_graph_changes_no_file_and_a_vault_change_rebuilds_it(cx: &mut Tes
     settle(cx, &f);
     let _ = node_ix(cx, &f, "Foxtrot.md");
 }
+
+#[gpui_kit::test]
+fn the_card_lists_the_neighbouring_notes_and_each_opens(cx: &mut TestAppContext) {
+    use crate::workspace::graph_page::card_notes;
+    let f = setup(cx, "gv-card-notes", &notes());
+    open_graph(cx, &f);
+    let alpha = node_ix(cx, &f, "Arch/Alpha.md");
+    let bravo = node_ix(cx, &f, "Arch/Bravo.md");
+    let arch_folder = with_ws(cx, &f, |ws, _, _| {
+        let d = ws.graph.data.as_ref().unwrap();
+        d.graph
+            .nodes
+            .iter()
+            .position(|n| n.kind == NodeKind::Folder && n.label == "Arch")
+            .expect("the Arch folder node")
+    });
+    with_ws(cx, &f, |ws, _, _| {
+        let d = ws.graph.data.as_ref().unwrap();
+        // A note lists the notes it links to or is linked from, not folders.
+        let (linked, more) = card_notes(d, alpha, 12);
+        assert_eq!(linked, vec![(bravo, "Bravo".to_string())]);
+        assert_eq!(more, 0);
+        // A folder lists its notes, sorted by title, and the cap counts the rest.
+        let (linked, more) = card_notes(d, arch_folder, 12);
+        let labels: Vec<_> = linked.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(labels, ["Alpha", "Bravo"]);
+        assert_eq!(more, 0);
+        let (linked, more) = card_notes(d, arch_folder, 1);
+        assert_eq!((linked.len(), more), (1, 1));
+    });
+    // Clicking a listed note opens it.
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.graph_open_node(bravo, window, cx)
+    });
+    with_ws(cx, &f, |ws, _, _| {
+        assert_eq!(ws.session.rel.as_deref(), Some("Arch/Bravo.md"))
+    });
+}
+
+#[gpui_kit::test]
+fn the_nav_rail_reaches_every_page(cx: &mut TestAppContext) {
+    let f = setup(cx, "nav-rail", &notes());
+    for (open, want) in [
+        (0, View::Graph),
+        (1, View::Suggestions),
+        (2, View::Review),
+        (3, View::Insights),
+    ] {
+        with_ws(cx, &f, |ws, window, cx| {
+            let items = ws.rail_views();
+            assert_eq!(
+                items,
+                [View::Graph, View::Suggestions, View::Review, View::Insights]
+            );
+            ws.rail_open(items[open], window, cx)
+        });
+        settle(cx, &f);
+        with_ws(cx, &f, |ws, _, _| assert_eq!(ws.view, want));
+    }
+}

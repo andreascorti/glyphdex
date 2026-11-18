@@ -11,7 +11,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::okf_review::{self, ReviewRow, badge_label};
@@ -592,35 +591,5 @@ impl Workspace {
             .tooltip("Mark this note as verified by you")
             .ghost()
             .on_click(cx.listener(|this, _, window, cx| this.mark_verified(window, cx)))
-    }
-
-    /// The sidebar entry for the review list.
-    pub(super) fn render_review_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let count = self.okf.review.rows.as_ref().map(Vec::len);
-        div()
-            .id("needs-review")
-            .h(px(28.0))
-            .px_2()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .rounded_md()
-            .cursor_pointer()
-            .text_sm()
-            .when(self.view == View::Review, |d| d.bg(theme.sidebar_accent))
-            .hover(|d| d.bg(theme.sidebar_accent))
-            .on_click(cx.listener(|this, _, window, cx| this.open_review(window, cx)))
-            .child(Icon::new(IconName::ListChecks))
-            .child("Needs review")
-            .when_some(count.filter(|n| *n > 0), |d, n| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(n.to_string()),
-                )
-            })
     }
 }

@@ -931,27 +931,6 @@ impl Workspace {
 
     // ----- rendering ------------------------------------------------------
 
-    /// The sidebar row under Home.
-    pub(super) fn render_graph_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        div()
-            .id("graph-entry")
-            .h(px(28.0))
-            .px_2()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .rounded_md()
-            .cursor_pointer()
-            .text_sm()
-            .when(self.view == View::Graph, |d| d.bg(theme.sidebar_accent))
-            .hover(|d| d.bg(theme.sidebar_accent))
-            .on_click(cx.listener(|this, _, window, cx| this.open_graph(window, cx)))
-            .child(Icon::new(IconName::Network))
-            .child("Graph")
-    }
-
     fn graph_paint(&self, d: &PageData, scene: scene::Scene, dark: bool, cx: &App) -> Paint {
         let theme = cx.theme();
         let slots = scene
@@ -1249,6 +1228,7 @@ impl Workspace {
         let degree = d.graph.degree(n.id);
         let backlinks = d.backlinks[i];
         let is_note = n.kind == NodeKind::Note;
+        let (linked, more) = card_notes(d, i, CARD_NOTES);
         Some(
             div()
                 .id("graph-card")
@@ -1268,8 +1248,18 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
+                        .id("graph-card-title")
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
+                        // A note's title opens the note.
+                        .when(is_note, |t| {
+                            t.cursor_pointer()
+                                .text_color(theme.primary)
+                                .hover(|h| h.underline())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.graph_open_node(i, window, cx)
+                                }))
+                        })
                         .child(n.label.clone()),
                 )
                 .child(
@@ -1283,6 +1273,50 @@ impl Workspace {
                         .text_xs()
                         .child(format!("{degree} connections, {backlinks} backlinks")),
                 )
+                .when(!linked.is_empty(), |c| {
+                    c.child(
+                        div()
+                            .id("graph-card-notes")
+                            .mt_1()
+                            .max_h(px(220.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(if is_note { "Connected notes" } else { "Notes" }),
+                            )
+                            .children(linked.iter().map(|(j, label)| {
+                                let j = *j;
+                                div()
+                                    .id(("graph-card-note", j))
+                                    .px_1()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(theme.sidebar_accent))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.graph_open_node(j, window, cx)
+                                    }))
+                                    .child(label.clone())
+                            }))
+                            .when(more > 0, |l| {
+                                l.child(
+                                    div()
+                                        .px_1()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("and {more} more")),
+                                )
+                            }),
+                    )
+                })
                 .when(is_note, |c| {
                     c.child(
                         div().mt_1().child(
@@ -1714,4 +1748,29 @@ pub(super) enum Layer {
     Folders,
     Tags,
     Ghosts,
+}
+
+/// How many neighbouring notes the card of a selected node lists.
+pub(super) const CARD_NOTES: usize = 12;
+
+/// The notes node `i` touches (a note's neighbours, a folder's or tag's notes),
+/// sorted by title, at most `max`, and how many more there are. The card lists
+/// them so each can be opened from there.
+pub(super) fn card_notes(d: &PageData, i: usize, max: usize) -> (Vec<(usize, String)>, usize) {
+    let Some(n) = d.graph.nodes.get(i) else {
+        return (Vec::new(), 0);
+    };
+    let mut linked: Vec<(usize, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for &(other, _) in d.graph.adjacent(n.id) {
+        let j = other.index();
+        let m = &d.graph.nodes[j];
+        if j != i && m.kind == NodeKind::Note && seen.insert(j) {
+            linked.push((j, m.label.clone()));
+        }
+    }
+    linked.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    let more = linked.len().saturating_sub(max);
+    linked.truncate(max);
+    (linked, more)
 }

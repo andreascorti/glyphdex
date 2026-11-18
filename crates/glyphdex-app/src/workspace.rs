@@ -44,6 +44,7 @@ mod graph_page;
 mod home_view;
 mod insights_view;
 mod live_view;
+mod nav_rail;
 mod okf_review;
 mod okf_verify;
 mod okf_view;
@@ -1592,39 +1593,6 @@ impl Workspace {
             .p_2()
             .child(
                 div()
-                    .id("home")
-                    .h(px(32.0))
-                    .px_2()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(self.view == View::Home, |d| d.bg(theme.sidebar_accent))
-                    .hover(|d| d.bg(theme.sidebar_accent))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_home();
-                        this.refresh_home_insights(cx);
-                        this.view = View::Home;
-                        cx.notify();
-                    }))
-                    .child(
-                        img(BRAND_ICON.clone())
-                            .size(px(BRAND_ICON_SIZE))
-                            .flex_none()
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .child("Glyphdex"),
-            )
-            .child(self.render_graph_entry(cx))
-            .child(self.render_review_entry(cx))
-            .child(self.render_suggestions_entry(cx))
-            .child(self.render_insights_entry(cx))
-            .child(
-                div()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1645,15 +1613,6 @@ impl Workspace {
                                 let parent = this.new_note_folder();
                                 this.new_folder(&parent, window, cx)
                             })),
-                    )
-                    .child(
-                        Button::new("settings")
-                            .icon(Icon::new(IconName::Settings))
-                            .tooltip("Settings (Cmd+,)")
-                            .ghost()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            ),
                     ),
             )
             .child(tools)
@@ -2099,6 +2058,7 @@ impl Render for Workspace {
             }))
             .bg(theme.background)
             .text_color(theme.foreground)
+            .child(self.render_nav_rail(cx))
             .child(self.render_sidebar(window, cx))
             .child(
                 div()

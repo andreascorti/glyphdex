@@ -11,9 +11,8 @@ use std::collections::HashSet;
 
 use glyphdex_core::config::EditMode;
 use glyphdex_graph::proposals::{Kind, Proposal, ProposalStore, Status};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
 };
@@ -622,38 +621,6 @@ impl Workspace {
     }
 
     // ----- drawing -------------------------------------------------------------------
-
-    /// The sidebar entry with the pending count.
-    pub(super) fn render_suggestions_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        div()
-            .id("suggestions")
-            .h(px(28.0))
-            .px_2()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .rounded_md()
-            .cursor_pointer()
-            .text_sm()
-            .when(self.view == View::Suggestions, |d| {
-                d.bg(theme.sidebar_accent)
-            })
-            .hover(|d| d.bg(theme.sidebar_accent))
-            .on_click(cx.listener(|this, _, window, cx| this.open_suggestions(window, cx)))
-            .child(Icon::new(IconName::MoveUpRight))
-            .child("Suggestions")
-            .when_some(self.sugg.pending.filter(|n| *n > 0), |d, n| {
-                d.child(
-                    div()
-                        .id("suggestions-count")
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(n.to_string()),
-                )
-            })
-    }
 
     fn chip(
         &self,
