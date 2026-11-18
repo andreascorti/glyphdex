@@ -762,11 +762,14 @@ impl Shared {
                 let langs: Vec<(&str, &str)> = FENCE_LANGS.iter().map(|l| (*l, "")).collect();
                 items(rank_list(q, &langs, Icon::Code))
             }
-            Kind::Date => items(
+            Kind::Date | Kind::DateKeyword { .. } => items(
                 complete::date_candidates(today, q)
                     .into_iter()
                     .map(|d| Candidate {
-                        label: d.label.to_string(),
+                        label: match &ctx.kind {
+                            Kind::DateKeyword { emoji } => format!("{emoji} {}", d.label),
+                            _ => d.label.to_string(),
+                        },
                         detail: format!("{} · {}", d.iso, d.weekday),
                         insert: d.iso,
                         icon: Icon::Date,

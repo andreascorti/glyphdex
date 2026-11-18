@@ -30,6 +30,9 @@ pub enum Kind {
     FenceLang,
     /// A date after a task emoji.
     Date,
+    /// `due`, `scheduled` or `start` typed on a task line: a date, inserted
+    /// with its emoji (`📅 2026-11-20`), so no emoji has to be typed.
+    DateKeyword { emoji: char },
     /// An item of the frontmatter `tags:` list.
     FrontmatterTag,
 }
@@ -166,6 +169,9 @@ pub fn context_at(text: &str, caret: usize) -> Option<Context> {
         return Some(c);
     }
     if let Some(c) = date(text, before, ls, caret) {
+        return Some(c);
+    }
+    if let Some(c) = date_keyword(before, ls) {
         return Some(c);
     }
     tag(before, ls)
@@ -344,6 +350,37 @@ fn date(text: &str, before: &str, ls: usize, caret: usize) -> Option<Context> {
     })
 }
 
+/// The words that ask for a date on a task line, and the emoji they become.
+pub const DATE_KEYWORDS: [(&str, char); 3] = [("due", '📅'), ("scheduled", '⏳'), ("start", '🛫')];
+
+/// `due` (or the start of `scheduled`, `start`: three letters at least) typed
+/// as a word after the task's checkbox.
+fn date_keyword(before: &str, ls: usize) -> Option<Context> {
+    if !is_task_line(before) {
+        return None;
+    }
+    let word_start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_alphabetic())
+        .last()
+        .map(|(i, _)| i)?;
+    // A word of its own: `overdue` is not `due`.
+    if !before[..word_start].ends_with(' ') {
+        return None;
+    }
+    let word = before[word_start..].to_ascii_lowercase();
+    if word.len() < 3 {
+        return None;
+    }
+    let (_, emoji) = DATE_KEYWORDS.iter().find(|(k, _)| k.starts_with(&word))?;
+    Some(Context {
+        kind: Kind::DateKeyword { emoji: *emoji },
+        range: ls + word_start..ls + before.len(),
+        query: String::new(),
+    })
+}
+
 fn tag(before: &str, ls: usize) -> Option<Context> {
     let word_start = before
         .char_indices()
@@ -469,6 +506,9 @@ pub fn apply(text: &str, ctx: &Context, candidate: &str) -> Edit {
         }
         Kind::Date => {
             rep = format!(" {candidate}");
+        }
+        Kind::DateKeyword { emoji } => {
+            rep = format!("{emoji} {candidate}");
         }
         Kind::Tag | Kind::FenceLang | Kind::FrontmatterTag => {}
     }
@@ -813,6 +853,45 @@ mod tests {
         assert!(context_at(t, t.len()).is_none());
         // The caret before the pipe still completes the note part.
         assert!(context_at("[[a|b]]", 3).is_some());
+    }
+
+    #[test]
+    fn date_words_on_a_task_line_offer_a_date_with_its_emoji() {
+        let k = |s: &str| ctx(s).map(|c| c.kind);
+        assert_eq!(
+            k("- [ ] call Anna due|"),
+            Some(Kind::DateKeyword { emoji: '📅' })
+        );
+        assert_eq!(
+            k("- [ ] call Anna Due|"),
+            Some(Kind::DateKeyword { emoji: '📅' })
+        );
+        assert_eq!(
+            k("- [ ] call Anna sch|"),
+            Some(Kind::DateKeyword { emoji: '⏳' })
+        );
+        assert_eq!(
+            k("- [ ] call Anna sta|"),
+            Some(Kind::DateKeyword { emoji: '🛫' })
+        );
+        assert_eq!(
+            k("  - [x] nested due|"),
+            Some(Kind::DateKeyword { emoji: '📅' })
+        );
+        // Not on a plain line, not mid word, not too short, not another word.
+        assert_eq!(k("call Anna due|"), None);
+        assert_eq!(k("- [ ] call Anna du|"), None);
+        assert_eq!(k("- [ ] overdue|"), None);
+        assert_eq!(k("- [ ] call Anna dues|"), None);
+        assert_eq!(k("- [ ] call stats|"), None);
+        assert_eq!(
+            accept("- [ ] call Anna due|", "2026-11-20"),
+            "- [ ] call Anna 📅 2026-11-20|"
+        );
+        assert_eq!(
+            accept("- [ ] report sched| ⏫", "2026-11-21"),
+            "- [ ] report ⏳ 2026-11-21| ⏫"
+        );
     }
 
     #[test]

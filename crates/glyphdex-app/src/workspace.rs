@@ -5662,6 +5662,24 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn typing_due_on_a_task_offers_dates_and_inserts_the_emoji(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "ac-due", &DEX);
+        cx.simulate_input(f.window, "- [ ] call Anna due");
+        draw(cx, &f);
+        let (items, _) = popup(cx, &f).expect("the date popup opened");
+        assert_eq!(items[0], "\u{1f4c5} Today");
+        assert!(items.iter().any(|i| i.ends_with("Tomorrow")));
+        cx.simulate_keystrokes(f.window, "down enter");
+        let tomorrow = Local::now().date_naive() + chrono::Duration::days(1);
+        assert_eq!(
+            editor_text(cx, &f),
+            format!("start\n- [ ] call Anna \u{1f4c5} {tomorrow}")
+        );
+        after_autosave_delay(cx);
+        assert!(saved_a(&f).ends_with(&format!("\u{1f4c5} {tomorrow}")));
+    }
+
+    #[gpui_kit::test]
     fn down_selects_and_a_closing_bracket_that_exists_is_not_doubled(cx: &mut TestAppContext) {
         let f = open_drawn(cx, "ac2", &DEX);
         cx.simulate_input(f.window, "[[proj]]");
