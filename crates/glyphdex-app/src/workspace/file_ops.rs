@@ -453,7 +453,8 @@ pub(super) fn row_menu(
         let r = rel.clone();
         match entry {
             Entry::Note => {
-                let (open, rename, del, tasks) = (r.clone(), r.clone(), r.clone(), r);
+                let (open, rename, del, tasks, mv) =
+                    (r.clone(), r.clone(), r.clone(), r.clone(), r);
                 menu.item(item(
                     "Open",
                     IconName::FileText,
@@ -466,6 +467,11 @@ pub(super) fn row_menu(
                         w.open_path(&rename, window, cx);
                         w.focus_title(window, cx);
                     }),
+                ))
+                .item(item(
+                    "Move to\u{2026}",
+                    IconName::FolderOpen,
+                    Rc::new(move |w, window, cx| w.open_move_to(mv.clone(), window, cx)),
                 ))
                 .item(item(
                     "Move open tasks to Inbox\u{2026}",

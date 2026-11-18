@@ -33,10 +33,11 @@ pub enum Command {
     FindSuggestions,
     Insights,
     OpenGraph,
+    MoveNote,
 }
 
 impl Command {
-    pub const ALL: [Command; 17] = [
+    pub const ALL: [Command; 18] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -54,6 +55,7 @@ impl Command {
         Command::FindSuggestions,
         Command::Insights,
         Command::OpenGraph,
+        Command::MoveNote,
     ];
 
     pub fn label(self) -> &'static str {
@@ -75,6 +77,7 @@ impl Command {
             Command::FindSuggestions => "Find suggestions",
             Command::Insights => "Insights",
             Command::OpenGraph => "Open graph",
+            Command::MoveNote => "Move note to folder\u{2026}",
         }
     }
 
@@ -96,7 +99,8 @@ impl Command {
             | Command::ReviewSuggestions
             | Command::FindSuggestions
             | Command::Insights
-            | Command::OpenGraph => "",
+            | Command::OpenGraph
+            | Command::MoveNote => "",
         }
     }
 }
@@ -113,6 +117,10 @@ pub enum Item {
         snippet: String,
     },
     Command(Command),
+    /// A destination folder of the "Move to" picker (`""` is the dex root).
+    Folder {
+        path: String,
+    },
 }
 
 impl Item {
@@ -121,6 +129,7 @@ impl Item {
             Item::Note { .. } => "Notes",
             Item::Content { .. } => "In note text",
             Item::Command(_) => "Commands",
+            Item::Folder { .. } => "Folders",
         }
     }
 }
@@ -220,6 +229,49 @@ pub fn results(query: &str, notes: &[String], content: &[(String, String)]) -> V
     out
 }
 
+/// How many folders the "Move to" picker lists at most.
+pub const MAX_FOLDERS: usize = 60;
+
+/// The folders of the "Move to" picker. `folders` are vault paths in tree
+/// order (`""` is the dex root, always offered first when it matches);
+/// `exclude` is where the note already is. Fuzzy on the whole path, so
+/// `ui life` finds `00 Archi notes/001 UI Lifecycle`.
+pub fn folder_results(query: &str, folders: &[String], exclude: &str) -> Vec<Item> {
+    let q = query.trim();
+    let pool = || folders.iter().filter(|f| f.as_str() != exclude);
+    if q.is_empty() {
+        return pool()
+            .take(MAX_FOLDERS)
+            .map(|f| Item::Folder { path: f.clone() })
+            .collect();
+    }
+    let p = pattern(q);
+    let mut m = Matcher::new({
+        let mut c = Config::DEFAULT;
+        c.set_match_paths();
+        c
+    });
+    let mut scored: Vec<(&String, u32)> = pool()
+        .filter_map(|f| {
+            // The root has no name to match; call it what the list shows.
+            let text = if f.is_empty() { "Dex root" } else { f.as_str() };
+            let mut buf = Vec::new();
+            let leaf = text.rsplit('/').next().unwrap_or(text);
+            let by_leaf = p
+                .score(nucleo_matcher::Utf32Str::new(leaf, &mut buf), &mut m)
+                .map(|s| s + 1000);
+            let by_path = p.score(nucleo_matcher::Utf32Str::new(text, &mut buf), &mut m);
+            by_leaf.or(by_path).map(|s| (f, s))
+        })
+        .collect();
+    scored.sort_by_key(|(_, s)| std::cmp::Reverse(*s));
+    scored
+        .into_iter()
+        .take(MAX_FOLDERS)
+        .map(|(f, _)| Item::Folder { path: f.clone() })
+        .collect()
+}
+
 /// A snippet with its `[hit]` markers removed, and the byte ranges of the
 /// hits in the cleaned text (for bold highlighting).
 pub fn snippet_highlights(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
@@ -264,7 +316,7 @@ mod tests {
             .iter()
             .filter_map(|i| match i {
                 Item::Note { rel } | Item::Content { rel, .. } => Some(rel.clone()),
-                Item::Command(_) => None,
+                Item::Command(_) | Item::Folder { .. } => None,
             })
             .collect()
     }

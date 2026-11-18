@@ -14,7 +14,15 @@ use super::{View, Workspace};
 use crate::export::Format;
 use crate::palette::{self, Command, Item};
 
+/// What the box is for: finding things, or picking the folder to move a note to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Go,
+    MoveTo(String),
+}
+
 pub(super) struct Palette {
+    pub(super) purpose: Purpose,
     input: Entity<InputState>,
     pub(super) items: Vec<Item>,
     selected: usize,
@@ -44,6 +52,57 @@ impl Workspace {
         );
         let h = input.read(cx).focus_handle(cx);
         self.palette = Some(Palette {
+            purpose: Purpose::Go,
+            input,
+            items: Vec::new(),
+            selected: 0,
+            _sub: sub,
+        });
+        self.update_palette("", cx);
+        window.focus(&h, cx);
+        cx.notify();
+    }
+
+    /// Every folder of the dex in tree order, the dex root first (`""`).
+    pub(super) fn folder_paths(&self) -> Vec<String> {
+        fn walk(n: &glyphdex_core::vault::TreeNode, out: &mut Vec<String>) {
+            for c in &n.children {
+                if c.kind == glyphdex_core::vault::TreeKind::Dir {
+                    out.push(c.rel.clone());
+                    walk(c, out);
+                }
+            }
+        }
+        let mut out = vec![String::new()];
+        if let Some(t) = &self.tree {
+            walk(t, &mut out);
+        }
+        out
+    }
+
+    /// The "Move to..." picker for note `rel`: type to filter the folders,
+    /// Enter or a click moves the note there.
+    pub fn open_move_to(&mut self, rel: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault.is_none() {
+            return;
+        }
+        self.palette = None;
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Move to which folder?"));
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Workspace, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let q = state.read(cx).value().to_string();
+                    this.update_palette(&q, cx);
+                }
+                InputEvent::PressEnter { .. } => this.activate_palette(None, window, cx),
+                _ => {}
+            },
+        );
+        let h = input.read(cx).focus_handle(cx);
+        self.palette = Some(Palette {
+            purpose: Purpose::MoveTo(rel),
             input,
             items: Vec::new(),
             selected: 0,
@@ -62,6 +121,16 @@ impl Workspace {
     }
 
     fn update_palette(&mut self, query: &str, cx: &mut Context<Self>) {
+        if let Some(Purpose::MoveTo(rel)) = self.palette.as_ref().map(|p| p.purpose.clone()) {
+            let here = rel.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+            let items = palette::folder_results(query, &self.folder_paths(), &here);
+            if let Some(p) = &mut self.palette {
+                p.items = items;
+                p.selected = 0;
+            }
+            cx.notify();
+            return;
+        }
         let mut recent: Vec<&glyphdex_core::vault::NoteFile> = self.files.iter().collect();
         recent.sort_by_key(|f| std::cmp::Reverse(f.mtime_ns));
         let notes: Vec<String> = recent.iter().map(|f| f.rel.clone()).collect();
@@ -106,10 +175,29 @@ impl Workspace {
         else {
             return;
         };
+        let purpose = self.palette.as_ref().map(|p| p.purpose.clone());
         self.close_palette(window, cx);
         match item {
             Item::Note { rel } | Item::Content { rel, .. } => self.open_note(&rel, window, cx),
             Item::Command(c) => self.run_command(c, window, cx),
+            Item::Folder { path } => {
+                if let Some(Purpose::MoveTo(rel)) = purpose {
+                    self.notice = None;
+                    self.move_note(&rel, &path, window, cx);
+                    if self.notice.is_none() {
+                        let (title, _) = palette::title_and_folder(&rel);
+                        self.notice = Some(format!(
+                            "Moved \u{201c}{title}\u{201d} to {}",
+                            if path.is_empty() {
+                                "the dex root"
+                            } else {
+                                &path
+                            }
+                        ));
+                        cx.notify();
+                    }
+                }
+            }
         }
     }
 
@@ -134,6 +222,13 @@ impl Workspace {
             Command::FindSuggestions => self.find_suggestions(window, cx),
             Command::Insights => self.open_insights(window, cx),
             Command::OpenGraph => self.open_graph(window, cx),
+            Command::MoveNote => match self.session.rel.clone() {
+                Some(rel) if self.view == View::Note => self.open_move_to(rel, window, cx),
+                _ => {
+                    self.notice = Some("Open a note to move it".into());
+                    cx.notify();
+                }
+            },
             Command::ToggleEdit => {
                 if self.view == View::Note {
                     self.toggle_mode(window, cx);
@@ -144,6 +239,7 @@ impl Workspace {
 
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
+        let moving = matches!(p.purpose, Purpose::MoveTo(_));
         let theme = cx.theme().clone();
         let mut list = div()
             .id("palette-list")
@@ -198,6 +294,14 @@ impl Workspace {
                             ),
                             folder,
                         )
+                    }
+                    Item::Folder { path } => {
+                        let (name, parent) = match path.rsplit_once('/') {
+                            Some((d, n)) => (n.to_string(), d.replace('/', " / ")),
+                            None if path.is_empty() => ("Dex root".to_string(), String::new()),
+                            None => (path.clone(), String::new()),
+                        };
+                        (IconName::Folder, name, None, parent)
                     }
                     Item::Command(c) => (
                         IconName::ChevronRight,
@@ -343,8 +447,8 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(hint("\u{2191}\u{2193}", "move"))
-                                .child(hint("\u{21b5}", "open"))
-                                .child(hint(">", "commands"))
+                                .child(hint("\u{21b5}", if moving { "move here" } else { "open" }))
+                                .when(!moving, |d| d.child(hint(">", "commands")))
                                 .child(hint("esc", "close")),
                         ),
                 )

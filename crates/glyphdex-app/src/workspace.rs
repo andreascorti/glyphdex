@@ -2089,6 +2089,7 @@ mod ui_tests {
 
     mod graph_view_tests;
     mod insights_view_tests;
+    mod move_to_tests;
     mod okf_view_tests;
     mod suggestions_view_tests;
 
