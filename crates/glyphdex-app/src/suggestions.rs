@@ -1036,6 +1036,8 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         copy_dir(&root, tmp.path());
+        // A copy of a dex that was used in the app has its own proposals: start clean.
+        let _ = std::fs::remove_dir_all(tmp.path().join(".glyphdex").join("graph"));
         let v = Vault::open(tmp.path()).unwrap();
         let files = v.scan().unwrap();
         let before: Vec<String> = files.iter().map(|f| v.read(&f.rel).unwrap()).collect();
