@@ -40,7 +40,8 @@ gpui_kit::assets::icon_assets!(
         ListChecks,
         ArrowLeft,
         ArrowRight,
-        X
+        X,
+        ArrowUpDown
     ]
 );
 
@@ -108,6 +109,7 @@ mod tests {
             IconName::ArrowLeft,
             IconName::ArrowRight,
             IconName::X,
+            IconName::ArrowUpDown,
         ];
         for icon in icons {
             let path = icon.path();

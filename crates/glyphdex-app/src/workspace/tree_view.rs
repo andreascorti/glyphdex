@@ -13,6 +13,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use glyphdex_core::note_order::{Created, Order, TreeSort, recover_created};
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    menu::{DropdownMenu as _, PopupMenuItem},
+};
+
 use super::{DragChip, DraggedNote, Entry, View, Workspace, file_ops, note_ops};
 use crate::tree_nav::{self, Action, Key, Row};
 
@@ -106,6 +112,174 @@ impl Workspace {
         self.scroll_tree_to(folder);
         self.persist_tree();
         cx.notify();
+    }
+
+    /// Order the notes of every folder by `mode`, remembered in Settings.
+    pub fn set_tree_sort(&mut self, mode: TreeSort, cx: &mut Context<Self>) {
+        self.config.tree_sort = mode;
+        if let Some(p) = &self.config_path
+            && let Err(e) = self.config.save_to(p)
+        {
+            eprintln!("glyphdex: tree order not saved: {e}");
+        }
+        if let Some(v) = &self.vault {
+            self.tree = super::sorted_tree(v, &self.files, mode);
+        }
+        cx.notify();
+    }
+
+    /// Names of the notes of `folder`, in the order the tree shows them.
+    pub(super) fn shown_notes(&self, folder: &str) -> Vec<String> {
+        fn find<'a>(n: &'a TreeNode, rel: &str) -> Option<&'a TreeNode> {
+            if n.rel == rel {
+                return Some(n);
+            }
+            n.children
+                .iter()
+                .filter(|c| c.kind == TreeKind::Dir)
+                .find_map(|c| find(c, rel))
+        }
+        self.tree
+            .as_ref()
+            .and_then(|t| find(t, folder))
+            .map(|f| {
+                f.children
+                    .iter()
+                    .filter(|c| c.kind == TreeKind::Note)
+                    .map(|c| c.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Manual order: put note `rel` just above note `target`, moving it into
+    /// `target`'s folder first when it lives elsewhere.
+    pub fn drop_note_before(
+        &mut self,
+        rel: &str,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if rel == target {
+            return;
+        }
+        let folder = note_ops::folder_of(target).to_string();
+        let mut rel = rel.to_string();
+        if note_ops::folder_of(&rel) != folder {
+            self.notice = None;
+            self.move_note(&rel, &folder, window, cx);
+            match self.files.iter().find(|f| {
+                note_ops::folder_of(&f.rel) == folder
+                    && note_ops::base_name(&f.rel) == note_ops::base_name(&rel)
+            }) {
+                Some(f) => rel = f.rel.clone(),
+                // The move was refused (the notice says why).
+                None => return,
+            }
+        }
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let shown = self.shown_notes(&folder);
+        let mut order = Order::load(&vault);
+        order.place(
+            &folder,
+            &shown,
+            note_ops::base_name(&rel),
+            Some(note_ops::base_name(target)),
+        );
+        if let Err(e) = order.save(&vault) {
+            self.notice = Some(format!("Could not save the order: {e}"));
+        }
+        self.tree = super::sorted_tree(&vault, &self.files, self.config.tree_sort);
+        cx.notify();
+    }
+
+    /// A note or folder moved: its creation date and hand-made place follow.
+    pub(super) fn remap_note_order(&mut self, old: &str, new: &str) {
+        let Some(vault) = &self.vault else { return };
+        let mut created = Created::load(vault);
+        if created.rename(old, new)
+            && let Err(e) = created.save(vault)
+        {
+            eprintln!("glyphdex: creation dates not updated: {e}");
+        }
+        let mut order = Order::load(vault);
+        if order.rename(old, new)
+            && let Err(e) = order.save(vault)
+        {
+            eprintln!("glyphdex: note order not updated: {e}");
+        }
+    }
+
+    /// Read the real creation dates once: pick the Obsidian vault this dex was
+    /// copied from (only read), then sort by date created.
+    pub fn recover_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault.is_none() {
+            return;
+        }
+        let pick = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Read creation dates from this vault".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = pick.await else {
+                return;
+            };
+            let Some(src) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |ws, cx| ws.recover_dates_from(&src, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn recover_dates_from(&mut self, src: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        self.notice = Some(match recover_created(&vault, Some(src)) {
+            Ok(0) => "No new creation dates found".into(),
+            Ok(n) => {
+                self.set_tree_sort(TreeSort::Created, cx);
+                format!("Recovered the creation date of {n} notes; sorted by date created")
+            }
+            Err(e) => format!("Could not read creation dates: {e}"),
+        });
+        cx.notify();
+    }
+
+    /// The sort menu in the tree header.
+    pub(super) fn render_sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ws = cx.entity();
+        let current = self.config.tree_sort;
+        Button::new("tree-sort")
+            .icon(Icon::new(IconName::ArrowUpDown))
+            .tooltip(format!("Order notes: {}", current.label()))
+            .ghost()
+            .xsmall()
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu;
+                for mode in TreeSort::ALL {
+                    let ws = ws.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(mode.label())
+                            .checked(mode == current)
+                            .on_click(move |_, _, cx| {
+                                ws.update(cx, |w, cx| w.set_tree_sort(mode, cx))
+                            }),
+                    );
+                }
+                let ws = ws.clone();
+                menu.separator().item(
+                    PopupMenuItem::new("Recover creation dates\u{2026}").on_click(
+                        move |_, window, cx| ws.update(cx, |w, cx| w.recover_dates(window, cx)),
+                    ),
+                )
+            })
     }
 
     /// Close every folder except the ones leading to the open note.
@@ -208,6 +382,7 @@ impl Workspace {
                 cx.stop_propagation();
             }));
 
+        let manual = self.config.tree_sort == TreeSort::Manual;
         for (i, (depth, node)) in rows.into_iter().enumerate() {
             let rel = node.rel.clone();
             let is_dir = node.kind == TreeKind::Dir;
@@ -320,10 +495,22 @@ impl Workspace {
                     })
                 })
                 .when_some(drop_folder, |d, folder| {
-                    d.drag_over::<DraggedNote>(move |st, _, _, _| st.bg(accent))
-                        .on_drop(cx.listener(move |this, n: &DraggedNote, window, cx| {
-                            this.move_note(&n.rel, &folder, window, cx);
-                        }))
+                    // Ordering by hand: a note dropped on a note goes just
+                    // above it (a line shows where); otherwise into the folder.
+                    let before = (manual && !is_dir).then(|| node.rel.clone());
+                    d.drag_over::<DraggedNote>(move |st, _, _, _| {
+                        if manual && !is_dir {
+                            st.border_t_2().border_color(ring)
+                        } else {
+                            st.bg(accent)
+                        }
+                    })
+                    .on_drop(cx.listener(
+                        move |this, n: &DraggedNote, window, cx| match &before {
+                            Some(target) => this.drop_note_before(&n.rel, target, window, cx),
+                            None => this.move_note(&n.rel, &folder, window, cx),
+                        },
+                    ))
                 })
                 // Disclosure arrow (folders) or a spacer that keeps names aligned.
                 .child(if is_dir {

@@ -87,6 +87,8 @@ pub struct Config {
     pub autocomplete: bool,
     /// Folders open in the sidebar tree, so it looks the same on relaunch.
     pub tree_expanded: Vec<String>,
+    /// How the tree orders the notes of each folder.
+    pub tree_sort: crate::note_order::TreeSort,
     /// The id after `human:` in OKF verifications. `None` until set; read it
     /// with [`Config::okf_actor`], which falls back to the macOS short user name.
     pub okf_human_id: Option<String>,
@@ -112,6 +114,7 @@ impl Default for Config {
             edit_mode: EditMode::default(),
             autocomplete: true,
             tree_expanded: Vec::new(),
+            tree_sort: crate::note_order::TreeSort::default(),
             okf_human_id: None,
             okf_type_rules: Vec::new(),
             agent_blocked_folders: Vec::new(),
@@ -162,6 +165,10 @@ impl Config {
                 })
             })
             .unwrap_or_default();
+        let tree_sort = other
+            .remove("tree_sort")
+            .and_then(|a| a.as_str().map(crate::note_order::TreeSort::parse))
+            .unwrap_or_default();
         let okf_human_id = other
             .remove("okf_human_id")
             .and_then(|a| a.as_str().map(|s| s.trim().to_string()))
@@ -199,6 +206,7 @@ impl Config {
             edit_mode,
             autocomplete,
             tree_expanded,
+            tree_sort,
             okf_human_id,
             okf_type_rules,
             agent_blocked_folders,
@@ -226,6 +234,10 @@ impl Config {
         }
         map.insert("appearance".into(), json!(self.appearance.as_str()));
         map.insert("tree_expanded".into(), json!(self.tree_expanded));
+        // Written only when set, so a default config stays as it was.
+        if self.tree_sort != crate::note_order::TreeSort::default() {
+            map.insert("tree_sort".into(), json!(self.tree_sort.as_str()));
+        }
         map.insert("edit_mode".into(), json!(self.edit_mode.as_str()));
         map.insert("autocomplete".into(), json!(self.autocomplete));
         // Written only when set, so a default config stays as it was.
@@ -348,6 +360,15 @@ mod tests {
         assert!(std::fs::read_to_string(&p).unwrap().contains("future"));
         std::fs::write(&p, r#"{"tree_expanded":"nope"}"#).unwrap();
         assert!(Config::load_from(&p).unwrap().tree_expanded.is_empty());
+        let c = Config {
+            tree_sort: crate::note_order::TreeSort::Manual,
+            ..Default::default()
+        };
+        c.save_to(&p).unwrap();
+        assert_eq!(
+            Config::load_from(&p).unwrap().tree_sort,
+            crate::note_order::TreeSort::Manual
+        );
     }
 
     #[test]

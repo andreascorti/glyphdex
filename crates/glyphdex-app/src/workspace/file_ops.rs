@@ -360,6 +360,8 @@ impl Workspace {
                 }
             })
             .collect();
+        // The folder's own hand-made order follows it.
+        self.remap_note_order(old, &new);
         let (updated, skipped) =
             self.relink_vault(&moves, &files_before, open_has_unsaved, window, cx);
         self.rescan_vault(&vault);
@@ -389,6 +391,7 @@ impl Workspace {
     ) -> (usize, Vec<String>) {
         for (old, new) in moves {
             self.tabs.remap(old, new);
+            self.remap_note_order(old, new);
         }
         let Some(vault) = self.vault.clone() else {
             return (0, Vec::new());

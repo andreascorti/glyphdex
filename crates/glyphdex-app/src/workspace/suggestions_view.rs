@@ -262,7 +262,7 @@ impl Workspace {
                 eprintln!("glyphdex: index sync failed: {e}");
             }
             self.files = sorted_files(&v);
-            self.tree = v.file_tree().ok();
+            self.tree = super::sorted_tree(&v, &self.files, self.config.tree_sort);
         }
         self.refresh_home();
         self.refresh_note();

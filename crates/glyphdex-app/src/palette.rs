@@ -34,10 +34,11 @@ pub enum Command {
     Insights,
     OpenGraph,
     MoveNote,
+    RecoverDates,
 }
 
 impl Command {
-    pub const ALL: [Command; 18] = [
+    pub const ALL: [Command; 19] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -56,6 +57,7 @@ impl Command {
         Command::Insights,
         Command::OpenGraph,
         Command::MoveNote,
+        Command::RecoverDates,
     ];
 
     pub fn label(self) -> &'static str {
@@ -78,6 +80,7 @@ impl Command {
             Command::Insights => "Insights",
             Command::OpenGraph => "Open graph",
             Command::MoveNote => "Move note to folder\u{2026}",
+            Command::RecoverDates => "Recover creation dates from an Obsidian vault\u{2026}",
         }
     }
 
@@ -100,7 +103,8 @@ impl Command {
             | Command::FindSuggestions
             | Command::Insights
             | Command::OpenGraph
-            | Command::MoveNote => "",
+            | Command::MoveNote
+            | Command::RecoverDates => "",
         }
     }
 }

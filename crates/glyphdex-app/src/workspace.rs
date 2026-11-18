@@ -355,6 +355,25 @@ pub fn index_path(vault: &Vault) -> Option<PathBuf> {
     Some(dir.join(format!("index-{:016x}.sqlite", h.finish())))
 }
 
+/// The dex tree, each folder ordered as the sidebar shows it (`mode`).
+fn sorted_tree(
+    vault: &Vault,
+    files: &[NoteFile],
+    mode: glyphdex_core::note_order::TreeSort,
+) -> Option<TreeNode> {
+    use glyphdex_core::note_order::{Created, Order, sort_tree};
+    let mut tree = vault.file_tree().ok()?;
+    sort_tree(
+        &mut tree,
+        mode,
+        files,
+        &Created::load(vault),
+        &Order::load(vault),
+        vault.root(),
+    );
+    Some(tree)
+}
+
 fn sorted_files(vault: &Vault) -> Vec<NoteFile> {
     let mut files = vault.scan().unwrap_or_default();
     files.sort_by_key(|f| f.rel.to_lowercase());
@@ -584,7 +603,10 @@ impl Workspace {
             graph: graph_page::GraphUi::new(graph_cache, window, cx),
             _subscriptions: subscriptions,
         };
-        ws.tree = ws.vault.as_ref().and_then(|v| v.file_tree().ok());
+        ws.tree = ws
+            .vault
+            .as_ref()
+            .and_then(|v| sorted_tree(v, &ws.files, ws.config.tree_sort));
         if !cfg!(test) {
             ws.config_path = glyphdex_core::config::default_path();
             ws.config = glyphdex_core::config::Config::load();
@@ -795,7 +817,7 @@ impl Workspace {
             }
             if let Some(v) = &self.vault {
                 self.files = sorted_files(v);
-                self.tree = v.file_tree().ok();
+                self.tree = sorted_tree(v, &self.files, self.config.tree_sort);
             }
             self.refresh_home();
         }
@@ -1084,6 +1106,7 @@ impl Workspace {
             cx.notify();
             return;
         }
+        glyphdex_core::note_order::record_created_now(&vault, &rel);
         self.rescan_vault(&vault);
         self.open_path(&rel, window, cx);
         if self.mode == Mode::Preview {
@@ -1412,7 +1435,7 @@ impl Workspace {
     fn rescan_vault(&mut self, vault: &Vault) {
         self.completion.index.borrow_mut().invalidate_attachments();
         self.files = sorted_files(vault);
-        self.tree = vault.file_tree().ok();
+        self.tree = sorted_tree(vault, &self.files, self.config.tree_sort);
         let files = &self.files;
         self.tabs.prune(|p| files.iter().any(|f| f.rel == p));
         if let Some(ix) = self.index.as_mut()
@@ -1623,6 +1646,7 @@ impl Workspace {
                             .xsmall()
                             .on_click(cx.listener(|this, _, _, cx| this.reveal_active(cx))),
                     )
+                    .child(self.render_sort_button(cx))
                     .child(
                         Button::new("collapse-all")
                             .icon(Icon::new(IconName::ListCollapse))
@@ -2477,6 +2501,92 @@ mod ui_tests {
         assert_eq!(handle.offset().y, px(0.0), "a new note starts at the top");
     }
 
+    /// Note names of tree folder `rel` ("" for the root), in shown order.
+    fn tree_notes(ws: &Workspace, rel: &str) -> Vec<String> {
+        ws.shown_notes(rel)
+    }
+
+    #[gpui_kit::test]
+    fn the_tree_sorts_by_name_date_or_hand(cx: &mut TestAppContext) {
+        use glyphdex_core::note_order::{Created, Order, TreeSort};
+        let f = setup(
+            cx,
+            "treesort",
+            &[
+                ("b.md", ""),
+                ("a.md", ""),
+                ("c.md", ""),
+                ("F/x.md", ""),
+                ("F/y.md", ""),
+            ],
+        );
+        with_ws(cx, &f, |ws, window, cx| {
+            let v = ws.vault.clone().unwrap();
+            let mut c = Created::default();
+            c.set("c.md", 100);
+            c.set("a.md", 200);
+            c.set("b.md", 300);
+            c.save(&v).unwrap();
+            assert_eq!(tree_notes(ws, ""), ["a.md", "b.md", "c.md"], "by name");
+            ws.set_tree_sort(TreeSort::Created, cx);
+            assert_eq!(tree_notes(ws, ""), ["c.md", "a.md", "b.md"], "oldest first");
+
+            // By hand: dragging starts from what is shown, nothing else moves.
+            ws.set_tree_sort(TreeSort::Manual, cx);
+            ws.drop_note_before("b.md", "a.md", window, cx);
+            assert_eq!(tree_notes(ws, ""), ["b.md", "a.md", "c.md"]);
+            // A note from another folder moves in, above the target.
+            ws.drop_note_before("F/y.md", "a.md", window, cx);
+            assert!(f.dir.join("y.md").exists());
+            assert_eq!(tree_notes(ws, ""), ["b.md", "y.md", "a.md", "c.md"]);
+            assert_eq!(tree_notes(ws, "F"), ["x.md"]);
+            // A rename keeps the place, and the date.
+            ws.relocate("y.md", "why.md", window, cx);
+            assert_eq!(tree_notes(ws, ""), ["b.md", "why.md", "a.md", "c.md"]);
+            ws.relocate("a.md", "F/a.md", window, cx);
+            assert_eq!(Created::load(&v).get("F/a.md"), Some(200));
+            assert_eq!(Order::load(&v).folder(""), ["b.md", "why.md", "c.md"]);
+            // Back to names: the hand-made order is kept for later.
+            ws.set_tree_sort(TreeSort::Name, cx);
+            assert_eq!(tree_notes(ws, ""), ["b.md", "c.md", "why.md"]);
+            ws.set_tree_sort(TreeSort::Manual, cx);
+            assert_eq!(tree_notes(ws, ""), ["b.md", "why.md", "c.md"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn creation_dates_are_recovered_and_recorded_for_new_notes(cx: &mut TestAppContext) {
+        use glyphdex_core::note_order::{Created, TreeSort};
+        let src = tempdir("treesort-src");
+        fs::write(src.join("a.md"), "").unwrap();
+        let f = setup(cx, "treesort-rec", &[("a.md", ""), ("b.md", "")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.recover_dates_from(&src, cx);
+            assert_eq!(ws.config.tree_sort, TreeSort::Created);
+            assert!(
+                ws.notice.as_deref().unwrap_or("").contains("1 notes"),
+                "{:?}",
+                ws.notice
+            );
+            let v = ws.vault.clone().unwrap();
+            assert!(Created::load(&v).get("a.md").is_some());
+            ws.new_note(window, cx);
+            assert!(
+                Created::load(&v).get("Untitled.md").is_some(),
+                "a new note gets its date"
+            );
+            assert_eq!(
+                tree_notes(ws, "").last().map(String::as_str),
+                Some("Untitled.md"),
+                "the newest note is last"
+            );
+        });
+        assert!(
+            fs::read_to_string(src.join("a.md")).unwrap().is_empty(),
+            "the source is only read"
+        );
+    }
+
     #[gpui_kit::test]
     fn the_sidebar_is_a_folder_tree(cx: &mut TestAppContext) {
         let f = setup(
@@ -2864,6 +2974,37 @@ mod ui_tests {
         assert!(
             f.dir.join("Dest/note.md").exists(),
             "dropped next to keep.md"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dragging_a_note_onto_another_reorders_in_manual_mode(cx: &mut TestAppContext) {
+        let f = setup(cx, "dnd3", &[("a.md", ""), ("b.md", ""), ("c.md", "")]);
+        with_ws(cx, &f, |ws, _, cx| {
+            ws.set_tree_sort(glyphdex_core::note_order::TreeSort::Manual, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+        let mut vcx = VisualTestContext::from_window(f.window, cx);
+        let c = vcx.debug_bounds("tree-c.md").expect("c row").center();
+        let a = vcx.debug_bounds("tree-a.md").expect("a row").center();
+        vcx.simulate_mouse_down(c, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(
+            point(c.x + px(5.0), c.y - px(5.0)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_move(a, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(a, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(tree_notes(ws, ""), ["c.md", "a.md", "b.md"]);
+        });
+        assert!(
+            fs::read_to_string(f.dir.join(".glyphdex/order.json"))
+                .unwrap()
+                .contains("c.md")
         );
     }
 

@@ -29,6 +29,8 @@ pub struct Report {
     pub drawings_left: Vec<String>,
     /// Hidden entries not copied (top-level names, e.g. `.obsidian`).
     pub skipped_hidden: Vec<String>,
+    /// Notes whose real creation date was kept (copying resets it).
+    pub dates_kept: usize,
 }
 
 impl Report {
@@ -271,6 +273,13 @@ pub fn import_obsidian(src: &Path, dest: &Path) -> Result<Report, String> {
         };
         report.bytes += written.map_err(|e| format!("{rel}: {e}"))?;
     }
+    // Copies get today as their creation date: keep the vault's dates.
+    match glyphdex_core::Vault::open(dest)
+        .and_then(|v| glyphdex_core::note_order::recover_created(&v, Some(src)))
+    {
+        Ok(n) => report.dates_kept = n,
+        Err(e) => eprintln!("glyphdex: creation dates not kept: {e}"),
+    }
     Ok(report)
 }
 
@@ -326,6 +335,20 @@ mod tests {
         assert!(r.drawings_left.iter().any(|w| w.contains("not alone")));
         assert!(r.drawings_left.iter().any(|w| w.contains("not found")));
         assert_eq!(r.skipped_hidden, [".DS_Store", ".obsidian"]);
+        assert_eq!(
+            r.dates_kept, r.notes,
+            "every copied note keeps its creation date"
+        );
+        let created =
+            glyphdex_core::note_order::Created::load(&glyphdex_core::Vault::open(&dest).unwrap());
+        let born = std::fs::metadata(src.path().join("Notes/Plan.md"))
+            .unwrap()
+            .created()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert_eq!(created.get("Notes/Plan.md"), Some(born));
         assert!(!dest.join(".obsidian").exists());
         assert!(dest.join("assets/pic.png").exists());
         assert!(
