@@ -297,7 +297,9 @@ pub fn main(args: &[std::ffi::OsString]) -> i32 {
             for l in &r.reverted {
                 println!("reverted: {l}");
             }
-            print!("{}", r.summary(o.apply));
+            if !o.reject_low {
+                print!("{}", r.summary(o.apply));
+            }
             0
         }
         Err(e) => {
