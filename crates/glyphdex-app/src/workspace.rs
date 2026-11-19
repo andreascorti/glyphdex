@@ -836,6 +836,16 @@ impl Workspace {
         }
     }
 
+    /// Open a note found by search (palette, sidebar): in a new tab, or the
+    /// tab that already shows it. Anything that is not a note goes the usual way.
+    pub fn open_found_note(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if rel != glyphdex_core::inbox::INBOX_REL && self.files.iter().any(|f| f.rel == rel) {
+            self.open_in_new_tab(rel, window, cx);
+        } else {
+            self.open_note(rel, window, cx);
+        }
+    }
+
     fn open_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.files.iter().position(|f| f.rel == path) {
             self.open(i, window, cx);
@@ -1588,7 +1598,7 @@ impl Workspace {
     /// Open a sidebar search result, then reset the search so the tree
     /// shows where the note is.
     fn open_search_hit(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_path(path, window, cx);
+        self.open_found_note(path, window, cx);
         self.clear_search(window, cx);
     }
 
@@ -3907,6 +3917,20 @@ mod ui_tests {
             ws.close_tab(0, window, cx);
             assert!(ws.tabs.is_empty());
             assert_eq!(ws.view, View::Home);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_found_note_opens_in_a_new_tab_or_focuses_its_tab(cx: &mut TestAppContext) {
+        let f = setup(cx, "found", &[("a.md", "# A\n"), ("b.md", "# B\n")]);
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_found_note("a.md", window, cx);
+            ws.open_found_note("b.md", window, cx);
+            assert_eq!(ws.tabs.paths().collect::<Vec<_>>(), ["a.md", "b.md"]);
+            ws.open_found_note("a.md", window, cx);
+            assert_eq!((ws.tabs.len(), ws.tabs.active()), (2, 0));
+            assert_eq!(ws.session.rel.as_deref(), Some("a.md"));
         });
     }
 

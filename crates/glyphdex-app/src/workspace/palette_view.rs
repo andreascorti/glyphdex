@@ -178,7 +178,9 @@ impl Workspace {
         let purpose = self.palette.as_ref().map(|p| p.purpose.clone());
         self.close_palette(window, cx);
         match item {
-            Item::Note { rel } | Item::Content { rel, .. } => self.open_note(&rel, window, cx),
+            Item::Note { rel } | Item::Content { rel, .. } => {
+                self.open_found_note(&rel, window, cx)
+            }
             Item::Command(c) => self.run_command(c, window, cx),
             Item::Folder { path } => {
                 if let Some(Purpose::MoveTo(rel)) = purpose {
