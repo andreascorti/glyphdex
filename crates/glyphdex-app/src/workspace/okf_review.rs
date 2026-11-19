@@ -8,6 +8,11 @@
 //! - `stale_after` has passed; or
 //! - an agent generated it and nobody verified it (`generated.by` is neither
 //!   `human:` nor `process:`, and `verified` is empty).
+//!
+//! A person's verification only covers the version they read: when an agent
+//! edits the note afterwards (`generated.at` later than the verification),
+//! the note is unreviewed again and "Verify" is offered again. A current
+//! human verification also clears `draft`: the person has reviewed it.
 
 use chrono::{DateTime, FixedOffset};
 use glyphdex_core::okf::trust::effective_status;
@@ -73,6 +78,30 @@ fn is_agent(by: &str) -> bool {
     !by.starts_with("human:") && !by.starts_with("process:")
 }
 
+fn instant(s: Option<&str>) -> Option<DateTime<FixedOffset>> {
+    DateTime::parse_from_rfc3339(s?).ok()
+}
+
+/// An agent wrote the note.
+fn agent_generated(fm: &OkfFrontmatter) -> bool {
+    fm.generated.as_ref().is_some_and(|g| is_agent(&g.by))
+}
+
+/// A person verified the note at or after the agent's last edit. Without a
+/// generation date, or an undated verification (written by hand), we cannot
+/// tell the order, so it counts.
+fn human_verified_current(fm: &OkfFrontmatter) -> bool {
+    let generated = instant(fm.generated.as_ref().and_then(|g| g.at.as_deref()));
+    fm.verified
+        .iter()
+        .filter(|v| v.by.starts_with("human:"))
+        .any(|v| match (generated, instant(v.at.as_deref())) {
+            (None, _) => true,
+            (Some(g), Some(at)) => at >= g,
+            (Some(_), None) => true,
+        })
+}
+
 /// The row for a note that needs review, `None` when it does not.
 pub fn classify(
     rel: &str,
@@ -82,13 +111,14 @@ pub fn classify(
 ) -> Option<ReviewRow> {
     let fm = merged(text, sidecar);
     let mut reasons = Vec::new();
-    if effective_status(&fm) == "draft" {
+    let reviewed = human_verified_current(&fm);
+    if effective_status(&fm) == "draft" && !reviewed {
         reasons.push(Reason::Draft);
     }
     if is_stale(&fm, now) {
         reasons.push(Reason::Stale);
     }
-    if fm.generated.as_ref().is_some_and(|g| is_agent(&g.by)) && fm.verified.is_empty() {
+    if agent_generated(&fm) && !reviewed && (fm.verified.is_empty() || has_human(&fm)) {
         reasons.push(Reason::Unverified);
     }
     if reasons.is_empty() {
@@ -135,8 +165,11 @@ pub fn scan(vault: &Vault, files: &[NoteFile], now: DateTime<FixedOffset>) -> Ve
 /// the user's own, so there is nothing to confirm.
 pub fn can_verify(text: &str, sidecar: Option<&Sidecar>) -> bool {
     let fm = merged(text, sidecar);
-    fm.generated.as_ref().is_some_and(|g| is_agent(&g.by))
-        && !fm.verified.iter().any(|v| v.by.starts_with("human:"))
+    agent_generated(&fm) && !human_verified_current(&fm)
+}
+
+fn has_human(fm: &OkfFrontmatter) -> bool {
+    fm.verified.iter().any(|v| v.by.starts_with("human:"))
 }
 
 /// The trust badge of a note: only when it has trust frontmatter (`generated`
@@ -144,7 +177,14 @@ pub fn can_verify(text: &str, sidecar: Option<&Sidecar>) -> bool {
 pub fn badge(text: &str, sidecar: Option<&Sidecar>) -> Option<TrustTier> {
     let fm = merged(text, sidecar);
     let has_sidecar = sidecar.is_some_and(|s| *s != Sidecar::default());
-    (fm.generated.is_some() || !fm.verified.is_empty() || has_sidecar).then(|| trust_tier(&fm))
+    (fm.generated.is_some() || !fm.verified.is_empty() || has_sidecar).then(|| {
+        // Reviewed by a person, then changed by an agent: not reviewed now.
+        if agent_generated(&fm) && has_human(&fm) && !human_verified_current(&fm) {
+            TrustTier::Unverified
+        } else {
+            trust_tier(&fm)
+        }
+    })
 }
 
 pub fn badge_label(t: TrustTier) -> &'static str {
@@ -246,7 +286,7 @@ mod tests {
                 format!(
                     "---\ntype: Note\nstatus: draft\nstale_after: 2026-01-01T00:00:00Z\n{human_ok}---\n"
                 ),
-                vec!["draft", "stale"],
+                vec!["stale"],
             ),
         ];
         for (name, text, want) in cases {
@@ -268,18 +308,40 @@ mod tests {
         assert_eq!(r.actor.as_deref(), Some("kiro/1"));
         assert_eq!(r.date.as_deref(), Some("2026-11-03T08:00:00Z"));
 
-        // A human verification in the sidecar clears "unverified" only.
+        // A human verification in the sidecar: reviewed, draft included.
         let mut ok = sc.clone();
         ok.verified.push(Stamp {
             by: "human:ana".into(),
             at: None,
         });
-        assert_eq!(why("# x\n", Some(&ok)), ["draft"]);
+        assert!(why("# x\n", Some(&ok)).is_empty());
         // The note's own status wins over the sidecar's.
         assert_eq!(
             why("---\nstatus: stable\n---\n", Some(&ok)),
             Vec::<&str>::new()
         );
+    }
+
+    #[test]
+    fn an_agent_edit_after_a_review_needs_review_again() {
+        let note = |gen_at: &str, ver_at: &str| {
+            format!(
+                "---\ntype: Note\ngenerated: {{by: kiro/1, at: {gen_at}}}\nstatus: draft\nverified:\n- by: human:ana\n  at: {ver_at}\n---\n# x\n"
+            )
+        };
+        // Reviewed after the agent wrote it: nothing to do, draft included.
+        let ok = note("2026-11-19T09:00:00+01:00", "2026-11-19T11:05:17+01:00");
+        assert!(why(&ok, None).is_empty());
+        assert!(!can_verify(&ok, None));
+        assert_eq!(badge(&ok, None), Some(TrustTier::HumanReviewed));
+        // The agent edited it after the review: review it again.
+        let changed = note("2026-11-19T14:05:49+01:00", "2026-11-19T11:05:17+01:00");
+        assert_eq!(why(&changed, None), ["draft", "unverified"]);
+        assert!(can_verify(&changed, None), "Verify is offered again");
+        assert_eq!(badge(&changed, None), Some(TrustTier::Unverified));
+        // Offsets are compared as instants, not as text.
+        let tz = note("2026-11-19T14:00:00+01:00", "2026-11-19T13:30:00Z");
+        assert!(!can_verify(&tz, None), "13:30Z is after 14:00+01:00");
     }
 
     #[test]
