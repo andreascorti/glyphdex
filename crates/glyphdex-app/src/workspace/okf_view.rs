@@ -386,8 +386,11 @@ impl Workspace {
             Err(e) => self.notice = Some(format!("Not verified: {e}")),
         }
         self.refresh_okf_badge();
-        if self.okf.review.rows.is_some() {
-            self.okf.review.rows = None; // stale: the next visit scans again
+        // The note leaves the review list and the count in the rail at once;
+        // a scan in the background confirms it.
+        if let Some(rows) = self.okf.review.rows.as_mut() {
+            rows.retain(|r| r.rel != rel);
+            self.scan_review(cx);
         }
         cx.notify();
     }

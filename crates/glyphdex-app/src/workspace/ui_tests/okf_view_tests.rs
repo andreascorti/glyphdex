@@ -413,6 +413,33 @@ fn verifying_removes_a_note_from_needs_review(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn verifying_updates_the_review_list_and_rail_count_at_once(cx: &mut TestAppContext) {
+    let agent =
+        "---\ntype: Note\ngenerated: {by: kiro/1, at: 2026-11-10T09:00:00+01:00}\n---\n# A\n";
+    let f = setup(cx, "okfrev3", &[("a.md", agent), ("b.md", agent)]);
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.config.okf_human_id = Some("ana".into());
+        ws.open_review(window, cx);
+    });
+    cx.run_until_parked();
+    with_ws(cx, &f, |ws, window, cx| {
+        assert_eq!(ws.okf.review.rows.as_ref().map(Vec::len), Some(2));
+        ws.open_note("a.md", window, cx);
+        ws.mark_verified(window, cx);
+        // No second visit to the list: the count is already right.
+        assert_eq!(ws.okf.review.rows.as_ref().map(Vec::len), Some(1));
+    });
+    cx.run_until_parked();
+    with_ws(cx, &f, |ws, _, _| {
+        let rows = ws.okf.review.rows.as_ref().expect("scanned again");
+        assert_eq!(
+            rows.iter().map(|r| r.rel.as_str()).collect::<Vec<_>>(),
+            ["b.md"]
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn a_notice_is_a_toast_that_goes_away_by_itself(cx: &mut TestAppContext) {
     use crate::workspace::toast::TOAST_FOR;
     let f = setup(cx, "toast", &[("n.md", OKF_NOTE)]);

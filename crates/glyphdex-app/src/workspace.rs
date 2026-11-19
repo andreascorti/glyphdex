@@ -1582,6 +1582,10 @@ impl Workspace {
         };
         self.rescan_vault(&vault);
         self.graph_vault_changed(cx);
+        // The Needs review list follows notes changed outside the app.
+        if self.view == View::Review {
+            self.scan_review(cx);
+        }
         let Some(rel) = self.session.rel.clone() else {
             cx.notify();
             return;
