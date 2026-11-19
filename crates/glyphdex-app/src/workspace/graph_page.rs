@@ -521,7 +521,7 @@ impl Workspace {
             .filter(|n| n.kind == NodeKind::Note)
             .and_then(|n| n.path.clone());
         if let Some(p) = path {
-            self.open_path(&p, window, cx);
+            self.open_found_note(&p, window, cx);
         }
     }
 
@@ -925,7 +925,7 @@ impl Workspace {
             .filter(|&i| d.graph.nodes[i].kind == NodeKind::Note)
             .and_then(|i| d.graph.nodes[i].path.clone());
         if let Some(p) = path {
-            self.open_path(&p, window, cx);
+            self.open_found_note(&p, window, cx);
         }
     }
 
@@ -1485,7 +1485,7 @@ impl Workspace {
                             .ghost()
                             .small()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_path(&open, window, cx)
+                                this.open_found_note(&open, window, cx)
                             })),
                     )
                     .child(
@@ -1723,7 +1723,7 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(|d| d.text_color(theme.link))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_path(&open, window, cx)
+                                this.open_found_note(&open, window, cx)
                             }))
                             .child(div().text_sm().child(title))
                             .child(

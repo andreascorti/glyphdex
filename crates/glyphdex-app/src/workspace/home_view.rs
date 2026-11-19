@@ -450,7 +450,7 @@ impl Workspace {
                         d.cursor_pointer()
                             .hover(|d| d.text_color(theme.link))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_path(&open, window, cx)
+                                this.open_found_note(&open, window, cx)
                             }))
                     })
                     .child(if is_inbox {
@@ -625,9 +625,9 @@ impl Workspace {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.accent))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_path(&rel, window, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_found_note(&rel, window, cx)
+                    }))
                     .child(
                         div()
                             .flex_1()

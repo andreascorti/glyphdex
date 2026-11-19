@@ -540,9 +540,9 @@ impl Workspace {
                     .gap_3()
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.accent))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_note(&rel, window, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_found_note(&rel, window, cx)
+                    }))
                     .child(
                         div()
                             .flex_1()

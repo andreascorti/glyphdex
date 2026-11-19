@@ -601,9 +601,9 @@ impl Workspace {
                     .cursor_pointer()
                     .text_sm()
                     .hover(|d| d.bg(theme.accent))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_note(&rel, window, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_found_note(&rel, window, cx)
+                    }))
                     .child(title)
                     .child(
                         div()
@@ -732,7 +732,7 @@ impl Workspace {
                             .text_sm()
                             .hover(|d| d.bg(theme.accent))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_note(&rel, window, cx)
+                                this.open_found_note(&rel, window, cx)
                             }))
                             .child(title)
                             .child(
@@ -846,47 +846,46 @@ impl Workspace {
             for meeting in &m.meetings {
                 let rel = meeting.path.clone();
                 let (title, _) = palette::title_and_folder(&meeting.path);
-                month =
-                    month.child(
-                        div()
-                            .id(("meeting-row", k))
-                            .px_3()
-                            .py_0p5()
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .cursor_pointer()
-                            .text_sm()
-                            .hover(|d| d.bg(theme.accent))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_note(&rel, window, cx)
-                            }))
-                            .child(
+                month = month.child(
+                    div()
+                        .id(("meeting-row", k))
+                        .px_3()
+                        .py_0p5()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .cursor_pointer()
+                        .text_sm()
+                        .hover(|d| d.bg(theme.accent))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_found_note(&rel, window, cx)
+                        }))
+                        .child(
+                            div()
+                                .w(px(90.0))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "{:02}-{:02}-{:02}",
+                                    meeting.date.year(),
+                                    meeting.date.month(),
+                                    meeting.date.day()
+                                )),
+                        )
+                        .child(div().flex_1().min_w_0().child(title.to_string()))
+                        .when(meeting.no_outgoing_link, |d| {
+                            d.child(
                                 div()
-                                    .w(px(90.0))
+                                    .px_2()
+                                    .rounded_full()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!(
-                                        "{:02}-{:02}-{:02}",
-                                        meeting.date.year(),
-                                        meeting.date.month(),
-                                        meeting.date.day()
-                                    )),
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child("no links"),
                             )
-                            .child(div().flex_1().min_w_0().child(title.to_string()))
-                            .when(meeting.no_outgoing_link, |d| {
-                                d.child(
-                                    div()
-                                        .px_2()
-                                        .rounded_full()
-                                        .text_xs()
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .child("no links"),
-                                )
-                            }),
-                    );
+                        }),
+                );
                 k += 1;
             }
             out = out.child(month);

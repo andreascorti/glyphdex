@@ -586,7 +586,7 @@ impl Workspace {
         let Some(p) = self.sugg.all.iter().find(|p| p.id == id).cloned() else {
             return;
         };
-        self.open_note(&p.source, window, cx);
+        self.open_found_note(&p.source, window, cx);
         if self.view != View::Note {
             return;
         }

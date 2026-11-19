@@ -281,6 +281,9 @@ pub struct Workspace {
     live_synced: String,
     search: Entity<InputState>,
     results: Vec<SearchHit>,
+    /// The highlighted search result (keyboard) and the results' scroll.
+    search_sel: usize,
+    search_scroll: ScrollHandle,
     query: String,
     backlinks: Vec<Backlink>,
     /// Every task in the vault; the built-in Home classifies them (`agenda`).
@@ -475,11 +478,20 @@ impl Workspace {
             cx.subscribe_in(
                 &search,
                 window,
-                |this: &mut Workspace, state, event: &InputEvent, _window, cx| {
-                    if matches!(event, InputEvent::Change) {
+                |this: &mut Workspace, state, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
                         let q = state.read(cx).value().to_string();
                         this.run_search(q, cx);
                     }
+                    // Enter opens the highlighted result in a new tab,
+                    // Cmd+Enter in the current one.
+                    InputEvent::PressEnter { secondary, .. } => {
+                        if let Some(h) = this.results.get(this.search_sel) {
+                            let path = h.path.clone();
+                            this.open_search_hit(&path, *secondary, window, cx);
+                        }
+                    }
+                    _ => {}
                 },
             ),
             cx.subscribe_in(
@@ -581,6 +593,8 @@ impl Workspace {
             live_synced: String::new(),
             search,
             results: Vec::new(),
+            search_sel: 0,
+            search_scroll: ScrollHandle::new(),
             query: String::new(),
             backlinks: Vec::new(),
             tasks: Vec::new(),
@@ -839,7 +853,22 @@ impl Workspace {
     /// Open a note found by search (palette, sidebar): in a new tab, or the
     /// tab that already shows it. Anything that is not a note goes the usual way.
     pub fn open_found_note(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if rel != glyphdex_core::inbox::INBOX_REL && self.files.iter().any(|f| f.rel == rel) {
+        self.open_found_note_in(rel, false, window, cx);
+    }
+
+    /// As [`Self::open_found_note`]; `here` (Cmd+Enter) opens it in the
+    /// current tab instead.
+    pub fn open_found_note_in(
+        &mut self,
+        rel: &str,
+        here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !here
+            && rel != glyphdex_core::inbox::INBOX_REL
+            && self.files.iter().any(|f| f.rel == rel)
+        {
             self.open_in_new_tab(rel, window, cx);
         } else {
             self.open_note(rel, window, cx);
@@ -1597,9 +1626,26 @@ impl Workspace {
 
     /// Open a sidebar search result, then reset the search so the tree
     /// shows where the note is.
-    fn open_search_hit(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_found_note(path, window, cx);
+    fn open_search_hit(
+        &mut self,
+        path: &str,
+        here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_found_note_in(path, here, window, cx);
         self.clear_search(window, cx);
+    }
+
+    /// Up / Down in the search box: move the highlighted result.
+    fn move_search_selection(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.results.len() as isize;
+        if n == 0 {
+            return;
+        }
+        self.search_sel = (self.search_sel as isize + by).rem_euclid(n) as usize;
+        self.search_scroll.scroll_to_item(self.search_sel);
+        cx.notify();
     }
 
     fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -1608,6 +1654,7 @@ impl Workspace {
             _ => Vec::new(),
         };
         self.query = query;
+        self.search_sel = 0;
         cx.notify();
     }
 
@@ -1643,7 +1690,8 @@ impl Workspace {
             .id("search-list")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.search_scroll);
 
         if self.query.trim().is_empty() {
             // The folder tree: see `tree_view`.
@@ -1659,16 +1707,18 @@ impl Workspace {
         } else {
             for (i, h) in self.results.iter().enumerate() {
                 let path = h.path.clone();
+                let picked = i == self.search_sel;
                 list = list.child(
                     div()
                         .id(("hit", i))
                         .px_2()
                         .py_1()
                         .rounded_md()
+                        .when(picked, |d| d.bg(theme.accent))
                         .hover(|d| d.bg(theme.accent))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_search_hit(&path, window, cx)
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                            this.open_search_hit(&path, ev.modifiers().platform, window, cx)
                         }))
                         .child(div().text_sm().child(h.title.clone()))
                         .child(
@@ -1762,10 +1812,16 @@ impl Workspace {
                             .flex_1()
                             // Esc empties the box and brings the folder tree back.
                             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                if ev.keystroke.key == "escape" && !this.query.is_empty() {
-                                    this.clear_search(window, cx);
-                                    cx.stop_propagation();
+                                if this.query.is_empty() {
+                                    return;
                                 }
+                                match ev.keystroke.key.as_str() {
+                                    "escape" => this.clear_search(window, cx),
+                                    "down" => this.move_search_selection(1, cx),
+                                    "up" => this.move_search_selection(-1, cx),
+                                    _ => return,
+                                }
+                                cx.stop_propagation();
                             }))
                             .child(Input::new(&self.search).cleanable(true)),
                     )
@@ -4260,7 +4316,7 @@ mod ui_tests {
         };
         type_query(cx);
         with_ws(cx, &f, |ws, window, cx| {
-            ws.open_search_hit("g.md", window, cx);
+            ws.open_search_hit("g.md", false, window, cx);
             assert_eq!(ws.session.rel.as_deref(), Some("g.md"));
             assert!(ws.query.is_empty() && ws.results.is_empty());
             assert_eq!(ws.search.read(cx).value().as_ref(), "");
@@ -4276,6 +4332,53 @@ mod ui_tests {
         with_ws(cx, &f, |ws, _, cx| {
             assert!(ws.query.is_empty(), "Esc cleared the query");
             assert_eq!(ws.search.read(cx).value().as_ref(), "");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn search_results_are_navigated_with_the_keyboard(cx: &mut TestAppContext) {
+        let f = setup(
+            cx,
+            "searchkeys",
+            &[
+                ("x.md", "# X\n"),
+                ("g1.md", "gateway one\n"),
+                ("g2.md", "gateway two\n"),
+            ],
+        );
+        cx.run_until_parked();
+        let focus_and_search = |cx: &mut TestAppContext| {
+            with_ws(cx, &f, |ws, window, cx| {
+                ws.search
+                    .update(cx, |s, cx| s.set_value("gateway", window, cx));
+                let q = ws.search.read(cx).value().to_string();
+                ws.run_search(q, cx);
+                let h = ws.search.read(cx).focus_handle(cx);
+                window.focus(&h, cx);
+                assert_eq!(ws.results.len(), 2);
+            });
+        };
+        with_ws(cx, &f, |ws, window, cx| ws.open_path("x.md", window, cx));
+        focus_and_search(cx);
+        cx.simulate_keystrokes(f.window, "down");
+        let second = with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.search_sel, 1);
+            ws.results[1].path.clone()
+        });
+        // Enter opens the highlighted result in a new tab.
+        cx.simulate_keystrokes(f.window, "enter");
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.session.rel.as_deref(), Some(second.as_str()));
+            assert_eq!(ws.tabs.len(), 2);
+            assert!(ws.query.is_empty(), "the search reset");
+        });
+        // Cmd+Enter opens it in the current tab.
+        focus_and_search(cx);
+        let first = with_ws(cx, &f, |ws, _, _| ws.results[0].path.clone());
+        cx.simulate_keystrokes(f.window, "cmd-enter");
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.tabs.len(), 2, "no new tab");
+            assert_eq!(ws.session.rel.as_deref(), Some(first.as_str()));
         });
     }
 

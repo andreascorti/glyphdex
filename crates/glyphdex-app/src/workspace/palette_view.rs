@@ -46,7 +46,9 @@ impl Workspace {
                     let q = state.read(cx).value().to_string();
                     this.update_palette(&q, cx);
                 }
-                InputEvent::PressEnter { .. } => this.activate_palette(None, window, cx),
+                InputEvent::PressEnter { secondary, .. } => {
+                    this.activate_palette(None, *secondary, window, cx)
+                }
                 _ => {}
             },
         );
@@ -96,7 +98,9 @@ impl Workspace {
                     let q = state.read(cx).value().to_string();
                     this.update_palette(&q, cx);
                 }
-                InputEvent::PressEnter { .. } => this.activate_palette(None, window, cx),
+                InputEvent::PressEnter { secondary, .. } => {
+                    this.activate_palette(None, *secondary, window, cx)
+                }
                 _ => {}
             },
         );
@@ -165,6 +169,7 @@ impl Workspace {
     fn activate_palette(
         &mut self,
         index: Option<usize>,
+        here: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -179,7 +184,7 @@ impl Workspace {
         self.close_palette(window, cx);
         match item {
             Item::Note { rel } | Item::Content { rel, .. } => {
-                self.open_found_note(&rel, window, cx)
+                self.open_found_note_in(&rel, here, window, cx)
             }
             Item::Command(c) => self.run_command(c, window, cx),
             Item::Folder { path } => {
@@ -329,7 +334,7 @@ impl Workspace {
                     })
                     .hover(|d| d.bg(theme.accent))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate_palette(Some(i), window, cx)
+                        this.activate_palette(Some(i), false, window, cx)
                     }))
                     .child(Icon::new(icon).text_color(theme.muted_foreground))
                     .child(

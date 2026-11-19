@@ -104,11 +104,11 @@ The tools are `list_notes`, `read_note`, `search_notes`, `create_note`, `append_
 
 | Keys | Action |
 |---|---|
-| Cmd+K / Cmd+P | Palette: notes, text, `>` for commands |
+| Cmd+K / Cmd+P | Palette: notes, text, `>` for commands. Enter opens a note in a new tab, Cmd+Enter in the current one |
 | Cmd+N, Cmd+Shift+N | New note, new folder |
 | Cmd+E | Toggle edit / preview |
 | Cmd+Shift+D | Insert a drawing |
-| Cmd+O / Cmd+Shift+F | Focus the sidebar search (Esc clears it) |
+| Cmd+O / Cmd+Shift+F | Focus the sidebar search (Esc clears it). Up / Down pick a result, Enter opens it in a new tab, Cmd+Enter in the current one |
 | Cmd+Shift+H | Home |
 | Cmd+W | Close tab. Cmd+click a note or a link opens it in a new tab; a note opens in one tab only, selecting it again focuses that tab |
 | Cmd+[, Cmd+] | Back, forward in the tab |
