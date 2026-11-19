@@ -168,6 +168,8 @@ impl Render for DragChip {
 
 const DEMO_NOTE: &str = include_str!("../assets/demo-note.md");
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
+/// Wait after the last change before refreshing the dex-wide counts.
+const DEX_REFRESH_DELAY: Duration = Duration::from_millis(1500);
 /// How often the file watcher's events are collected (also a debounce).
 const WATCH_POLL: Duration = Duration::from_millis(400);
 /// The Tasks plugin follows the Obsidian locale; Sunday is inferred (Phase 1 report).
@@ -290,6 +292,11 @@ pub struct Workspace {
     sidebar_open: bool,
     /// The drawing shown in the zoom view over the window.
     viewer: Option<drawing_viewer::DrawingViewer>,
+    /// The dex changed (launch, a save, a file op, the watcher): the counts
+    /// and lists derived from every note (Needs review, the Home insights,
+    /// the graph) are refreshed shortly after, in the background.
+    dex_dirty: bool,
+    dex_refresh: Option<Task<()>>,
     search_scroll: ScrollHandle,
     query: String,
     backlinks: Vec<Backlink>,
@@ -604,6 +611,8 @@ impl Workspace {
             search_sel: 0,
             sidebar_open: true,
             viewer: None,
+            dex_dirty: true,
+            dex_refresh: None,
             search_scroll: ScrollHandle::new(),
             query: String::new(),
             backlinks: Vec::new(),
@@ -930,6 +939,7 @@ impl Workspace {
         self.save_task = None;
         let saved = *self.session.save(self.vault.as_ref()) == SaveState::Saved;
         if saved {
+            self.dex_dirty = true;
             // Only this note changed: no walk of the whole dex per autosave.
             if let (Some(ix), Some(v), Some(rel)) = (
                 self.index.as_mut(),
@@ -1556,7 +1566,30 @@ impl Workspace {
     }
 
     /// Files, tree, index and Home after the vault changed on disk.
+    /// Refresh what is derived from the whole dex, once things settle: one
+    /// pass for a burst of saves or watcher events. Called while rendering.
+    fn dex_refresh_check(&mut self, cx: &mut Context<Self>) {
+        if !self.dex_dirty {
+            return;
+        }
+        self.dex_dirty = false;
+        // Replacing the task restarts the wait: a debounce.
+        self.dex_refresh = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DEX_REFRESH_DELAY).await;
+            this.update(cx, |ws, cx| {
+                ws.dex_refresh = None;
+                ws.scan_review(cx);
+                ws.refresh_home_insights(cx);
+                ws.refresh_suggestion_count();
+                ws.graph_vault_changed(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn rescan_vault(&mut self, vault: &Vault) {
+        self.dex_dirty = true;
         self.completion.index.borrow_mut().invalidate_attachments();
         self.files = sorted_files(vault);
         self.tree = sorted_tree(vault, &self.files, self.config.tree_sort);
@@ -1593,10 +1626,6 @@ impl Workspace {
         };
         self.rescan_vault(&vault);
         self.graph_vault_changed(cx);
-        // The Needs review list follows notes changed outside the app.
-        if self.view == View::Review {
-            self.scan_review(cx);
-        }
         let Some(rel) = self.session.rel.clone() else {
             cx.notify();
             return;
@@ -2240,6 +2269,7 @@ impl Render for Workspace {
         self.live_editor_check(cx);
         self.graph_check(cx);
         self.notice_check(cx);
+        self.dex_refresh_check(cx);
         self.graph_fit_first(window);
         let theme = cx.theme().clone();
         let palette = self.render_palette(cx);

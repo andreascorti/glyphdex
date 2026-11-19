@@ -440,6 +440,41 @@ fn verifying_updates_the_review_list_and_rail_count_at_once(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn needs_review_is_counted_at_launch_and_follows_outside_changes(cx: &mut TestAppContext) {
+    let agent =
+        "---\ntype: Note\ngenerated: {by: kiro/1, at: 2026-11-10T09:00:00+01:00}\n---\n# A\n";
+    let f = setup(cx, "okflive", &[("a.md", agent), ("h.md", "# mine\n")]);
+    draw(cx, &f);
+    cx.executor()
+        .advance_clock(super::DEX_REFRESH_DELAY + Duration::from_millis(100));
+    cx.run_until_parked();
+    with_ws(cx, &f, |ws, _, _| {
+        assert_ne!(ws.view, View::Review, "never visited");
+        assert_eq!(
+            ws.okf.review.rows.as_ref().map(Vec::len),
+            Some(1),
+            "counted at launch"
+        );
+    });
+    // An agent writes a second note outside the app (the watcher reports it).
+    fs::write(f.dir.join("b.md"), agent).unwrap();
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.handle_vault_events(&[VaultEvent::Changed("b.md".into())], window, cx)
+    });
+    draw(cx, &f);
+    cx.executor()
+        .advance_clock(super::DEX_REFRESH_DELAY + Duration::from_millis(100));
+    cx.run_until_parked();
+    with_ws(cx, &f, |ws, _, _| {
+        assert_eq!(
+            ws.okf.review.rows.as_ref().map(Vec::len),
+            Some(2),
+            "the new note counts"
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn a_notice_is_a_toast_that_goes_away_by_itself(cx: &mut TestAppContext) {
     use crate::workspace::toast::TOAST_FOR;
     let f = setup(cx, "toast", &[("n.md", OKF_NOTE)]);
