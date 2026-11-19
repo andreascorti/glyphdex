@@ -30,7 +30,7 @@ pub fn fit_scale(max: f32, natural: f32) -> f32 {
 pub const MAX_CANVAS_WIDTH: f32 = READING_WIDTH;
 /// Widest column of note text, in the Preview and the editors. Wide windows
 /// use it, narrow ones shrink it.
-pub const READING_WIDTH: f32 = 1100.0;
+pub const READING_WIDTH: f32 = 1600.0;
 /// How far a small drawing may grow to fill the column (1.0 is its own size).
 pub const MAX_CANVAS_UPSCALE: f32 = 1.5;
 
