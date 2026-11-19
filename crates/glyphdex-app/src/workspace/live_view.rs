@@ -321,7 +321,8 @@ impl Workspace {
             LinkTarget::Wiki(t) => format!("{}{}", links::SCHEME, links::encode(t)),
             LinkTarget::Url(u) => u.clone(),
         };
-        self.follow_link(&url, window, cx);
+        // Cmd+click is the only way to follow a link here: a new tab.
+        self.follow_link_in(&url, true, window, cx);
     }
 
     /// The editor changed the text: into the session, like the Source editor.
@@ -494,9 +495,10 @@ impl Workspace {
             .selectable(true)
             .on_link_click({
                 let this = this.clone();
-                move |url, _event, window, cx| {
+                move |url, event, window, cx| {
                     let url = url.to_string();
-                    this.update(cx, |ws, cx| ws.follow_link(&url, window, cx));
+                    let new_tab = event.modifiers().platform;
+                    this.update(cx, |ws, cx| ws.follow_link_in(&url, new_tab, window, cx));
                 }
             })
             .on_task_toggle({

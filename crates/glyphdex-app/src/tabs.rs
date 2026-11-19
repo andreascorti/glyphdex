@@ -59,10 +59,21 @@ impl Tabs {
             .is_some_and(|t| t.pos + 1 < t.history.len())
     }
 
+    /// The tab whose current note is `rel`.
+    fn find(&self, rel: &str) -> Option<usize> {
+        self.tabs.iter().position(|t| t.current() == rel)
+    }
+
     /// Navigate the active tab to `rel` (a link, the tree, search): it becomes
     /// the tab's current note and the forward trail is dropped. The first visit
     /// creates the first tab. Visiting the note already shown changes nothing.
+    /// A note is open in one tab only: when another tab shows `rel`, that tab
+    /// is focused instead and the active tab's trail is left alone.
     pub fn visit(&mut self, rel: &str) {
+        if let Some(i) = self.find(rel) {
+            self.active = i;
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(self.active) else {
             self.open_new(rel);
             return;
@@ -78,8 +89,13 @@ impl Tabs {
         tab.pos = tab.history.len() - 1;
     }
 
-    /// Open `rel` in a new tab beside the active one, and make it active.
+    /// Open `rel` in a new tab beside the active one, and make it active. A
+    /// note already open in a tab is focused there instead (one tab per note).
     pub fn open_new(&mut self, rel: &str) {
+        if let Some(i) = self.find(rel) {
+            self.active = i;
+            return;
+        }
         let at = if self.tabs.is_empty() {
             0
         } else {
@@ -252,6 +268,18 @@ mod tests {
     fn visiting_the_current_note_changes_nothing() {
         let mut t = tabs("a.md");
         t.visit("a.md");
+        assert!(!t.can_back());
+    }
+
+    #[test]
+    fn a_note_is_open_in_one_tab_only() {
+        let mut t = tabs("a.md");
+        t.open_new("b.md"); // a b, active b
+        t.visit("a.md"); // focuses the tab of a
+        assert_eq!((t.len(), t.active(), t.current()), (2, 0, Some("a.md")));
+        assert!(!t.can_back(), "the trail of the tab we left is untouched");
+        t.open_new("b.md"); // focuses too, no duplicate
+        assert_eq!((t.len(), t.active(), t.current()), (2, 1, Some("b.md")));
         assert!(!t.can_back());
     }
 

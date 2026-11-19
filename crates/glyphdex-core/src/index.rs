@@ -341,6 +341,15 @@ impl Index {
         Ok(stats)
     }
 
+    /// Re-index one note after it was saved: no walk of the vault, so it
+    /// stays cheap however many notes there are. New or vanished files still
+    /// go through [`Self::sync`].
+    pub fn sync_note(&mut self, vault: &Vault, rel: &str) -> Result<()> {
+        let f = vault.stat(rel)?;
+        let src = vault.read(rel)?;
+        self.upsert_note(rel, f.mtime_ns, f.size, &src)
+    }
+
     pub fn counts(&self) -> Result<Counts> {
         let n = |sql: &str| -> Result<usize> {
             Ok(self.conn.query_row(sql, [], |r| r.get::<_, i64>(0))? as usize)

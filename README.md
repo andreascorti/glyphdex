@@ -110,10 +110,13 @@ The tools are `list_notes`, `read_note`, `search_notes`, `create_note`, `append_
 | Cmd+Shift+D | Insert a drawing |
 | Cmd+O / Cmd+Shift+F | Focus the sidebar search (Esc clears it) |
 | Cmd+Shift+H | Home |
-| Cmd+T, Cmd+W | New tab, close tab (Cmd+click a note opens it in a new tab) |
+| Cmd+W | Close tab. Cmd+click a note or a link opens it in a new tab; a note opens in one tab only, selecting it again focuses that tab |
 | Cmd+[, Cmd+] | Back, forward in the tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab |
 | F2 | Rename the note |
+| Cmd+B, Cmd+I | Bold, italic (toggle; on a bare caret the word is wrapped) |
+| Cmd+Shift+X, Cmd+Shift+C | Strikethrough, inline code |
+| Cmd+1, Cmd+2, Cmd+3 | Heading 1, 2, 3 on the line (again to clear) |
 | Cmd+Shift+E | Export as markdown + SVG |
 | Cmd+, | Settings |
 | Cmd+Shift+O | Choose the dex |

@@ -8,6 +8,7 @@
 //! - [`display_map`]: the mapping between source offsets and what is shown.
 //! - [`blocks`]: fenced code, tables, callouts and images, parsed from the source.
 //! - [`highlight`]: a small tokenizer for fenced code.
+//! - [`format`]: Cmd+B, Cmd+I and heading commands as pure edits.
 //! - [`lists`]: Enter, Backspace and Tab in lists and quotes.
 //! - [`motions`]: character, word and line movement over the source.
 
@@ -15,6 +16,7 @@ pub mod blocks;
 pub mod buffer;
 pub mod complete;
 pub mod display_map;
+pub mod format;
 pub mod highlight;
 pub mod lists;
 pub mod markdown;

@@ -38,15 +38,12 @@ impl Workspace {
         self.show_path(rel, window, cx);
     }
 
-    /// Cmd+T: a second tab on the open note, ready to navigate elsewhere.
-    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.session.rel.clone() {
-            Some(rel) if self.view == View::Note => self.open_in_new_tab(&rel, window, cx),
-            _ => {
-                self.notice = Some("Open a note first, then Cmd+T duplicates it".into());
-                cx.notify();
-            }
-        }
+    /// Cmd+T: a note is open in one tab only, so the open note cannot get a
+    /// second one; say so instead of doing nothing.
+    pub fn new_tab(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.notice =
+            Some("A note opens in one tab only: pick another note to open it in a new tab".into());
+        cx.notify();
     }
 
     pub fn switch_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {

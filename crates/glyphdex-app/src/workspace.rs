@@ -99,7 +99,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-k", OpenPalette, None),
         KeyBinding::new("cmd-p", OpenPalette, None),
         KeyBinding::new("cmd-shift-o", OpenDex, None),
-        KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-[", NavBack, None),
         KeyBinding::new("cmd-]", NavForward, None),
@@ -252,6 +251,14 @@ enum Mode {
     Edit,
 }
 
+/// Where a note's view was left.
+#[derive(Clone)]
+struct NoteView {
+    preview: Point<Pixels>,
+    live_scroll: Pixels,
+    caret: Option<usize>,
+}
+
 pub struct Workspace {
     vault: Option<Vault>,
     index: Option<Index>,
@@ -313,6 +320,9 @@ pub struct Workspace {
     tree_scroll: ScrollHandle,
     /// Scroll position of the Preview, kept across re-renders of the note.
     preview_scroll: ScrollHandle,
+    /// Where each note was left (scroll and caret), so coming back to a tab
+    /// or a note shows it as it was.
+    view_memory: std::collections::HashMap<String, NoteView>,
     tree_reveal: std::cell::Cell<Option<String>>,
     tree_focus: FocusHandle,
     /// The folder whose name is being edited in the tree, and its field.
@@ -596,6 +606,7 @@ impl Workspace {
             tree_cursor: None,
             tree_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
+            view_memory: Default::default(),
             tree_reveal: Default::default(),
             tree_focus: cx.focus_handle(),
             renaming: None,
@@ -657,12 +668,39 @@ impl Workspace {
         self.show_note(index, window, cx);
     }
 
+    /// Remember where the open note's view is, before another one replaces it.
+    fn remember_view(&mut self, cx: &mut Context<Self>) {
+        let Some(rel) = self.session.rel.clone() else {
+            return;
+        };
+        if self.view != View::Note {
+            return;
+        }
+        let (live_scroll, caret) = if self.live_editor_enabled() {
+            let (s, c) = self.live_editor.read(cx).view_state();
+            // `live_editor_enter` takes the caret in whole-note coordinates.
+            let delta = self.session.text.len() - edit_view::split(&self.session.text).0.len();
+            (s, Some(c + delta))
+        } else {
+            (px(0.0), None)
+        };
+        self.view_memory.insert(
+            rel,
+            NoteView {
+                preview: self.preview_scroll.offset(),
+                live_scroll,
+                caret,
+            },
+        );
+    }
+
     /// Show the note at `index` in the editor. Tabs are the caller's business.
     fn show_note(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rel) = self.files.get(index).map(|f| f.rel.clone()) else {
             return;
         };
         self.flush_save(cx);
+        self.remember_view(cx);
         let text = match self.vault.as_ref().map(|v| v.read(&rel)) {
             Some(Ok(t)) => t,
             Some(Err(e)) => format!("Could not read `{rel}`: {e}"),
@@ -673,19 +711,26 @@ impl Workspace {
         self.scroll_tree_to(&rel);
         self.persist_tree();
         let title = note_ops::stem(&rel).to_string();
-        self.session = Session::open(Some(rel), text.clone());
+        self.session = Session::open(Some(rel.clone()), text.clone());
         self.title_input
             .update(cx, |s, cx| s.set_value(title, window, cx));
         self.load_into_editor(text, window, cx);
         self.view = View::Note;
         self.notice = None;
-        // Another note starts at its top (the same note keeps its place).
-        self.preview_scroll.set_offset(point(px(0.0), px(0.0)));
+        // A note seen before comes back where it was left; a new one starts
+        // at its top.
+        let seen = self.view_memory.get(&rel).cloned();
+        self.preview_scroll
+            .set_offset(seen.as_ref().map_or(point(px(0.0), px(0.0)), |v| v.preview));
         self.refresh_note();
         if self.live_enabled() {
             self.live_enter(None, window, cx);
         } else if self.live_editor_enabled() {
-            self.live_editor_enter(None, window, cx);
+            self.live_editor_enter(seen.as_ref().and_then(|v| v.caret), window, cx);
+            if let Some(v) = &seen {
+                self.live_editor
+                    .update(cx, |e, cx| e.restore_view(v.live_scroll, cx));
+            }
         }
         cx.notify();
     }
@@ -735,10 +780,22 @@ impl Workspace {
         cx.notify();
     }
 
-    fn follow_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Follow a link; `new_tab` (Cmd+click) opens a note in a new tab, or
+    /// focuses the tab that already shows it.
+    fn follow_link_in(
+        &mut self,
+        url: &str,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(enc) = url.strip_prefix(links::SCHEME) {
             let target = links::decode(enc);
             match links::resolve_link(&self.files, &target) {
+                Some(i) if new_tab => {
+                    let rel = self.files[i].rel.clone();
+                    self.open_in_new_tab(&rel, window, cx);
+                }
                 Some(i) => self.open(i, window, cx),
                 None => {
                     self.notice = Some(format!("No note named \u{201c}{target}\u{201d}"));
@@ -789,9 +846,14 @@ impl Workspace {
 
     fn on_editor_change(&mut self, text: &str, cx: &mut Context<Self>) {
         let full = edit_view::join(text, self.hidden.as_ref());
+        let before = self.session.state.clone();
         if self.session.set_text(&full) {
             self.schedule_save(cx);
-            cx.notify();
+            // Typing in the live editor changes nothing the workspace draws
+            // except the save label, so skip redrawing it on every key.
+            if self.session.state != before || !self.live_editor_enabled() {
+                cx.notify();
+            }
         }
     }
 
@@ -818,10 +880,14 @@ impl Workspace {
         self.save_task = None;
         let saved = *self.session.save(self.vault.as_ref()) == SaveState::Saved;
         if saved {
-            if let (Some(ix), Some(v)) = (self.index.as_mut(), self.vault.as_ref())
-                && let Err(e) = ix.sync(v)
+            // Only this note changed: no walk of the whole dex per autosave.
+            if let (Some(ix), Some(v), Some(rel)) = (
+                self.index.as_mut(),
+                self.vault.as_ref(),
+                self.session.rel.clone(),
+            ) && let Err(e) = ix.sync_note(v, &rel)
             {
-                eprintln!("glyphdex: index sync failed: {e}");
+                eprintln!("glyphdex: index update failed: {e}");
             }
             if let Some(v) = &self.vault {
                 self.files = sorted_files(v);
@@ -1959,9 +2025,10 @@ impl Workspace {
             .selectable(true)
             .on_link_click({
                 let this = this.clone();
-                move |url, _event, window, cx| {
+                move |url, event, window, cx| {
                     let url = url.to_string();
-                    this.update(cx, |ws, cx| ws.follow_link(&url, window, cx));
+                    let new_tab = event.modifiers().platform;
+                    this.update(cx, |ws, cx| ws.follow_link_in(&url, new_tab, window, cx));
                 }
             })
             .on_task_toggle(move |event, window, cx| {
@@ -2393,11 +2460,11 @@ mod ui_tests {
                 "{}",
                 ws.note.body
             );
-            ws.follow_link("glyphdex-note:b", window, cx);
+            ws.follow_link_in("glyphdex-note:b", false, window, cx);
             assert_eq!(ws.session.rel.as_deref(), Some("sub/b.md"));
             assert_eq!(ws.backlinks.len(), 1, "a links to b");
             assert_eq!(ws.backlinks[0].source_path, "a.md");
-            ws.follow_link("glyphdex-note:nowhere", window, cx);
+            ws.follow_link_in("glyphdex-note:nowhere", false, window, cx);
             assert_eq!(ws.session.rel.as_deref(), Some("sub/b.md"), "stays put");
             assert!(ws.notice.as_deref().unwrap_or("").contains("nowhere"));
         });
@@ -3830,14 +3897,13 @@ mod ui_tests {
             assert_eq!(ws.session.rel.as_deref(), Some("b.md"));
             ws.nav_back(window, cx);
             assert_eq!(ws.session.rel.as_deref(), Some("a.md"));
-            // Cmd+T duplicates the open note.
+            // A note opens once: Cmd+T on it makes no second tab.
             ws.new_tab(window, cx);
-            assert_eq!(ws.tabs.len(), 3);
+            assert_eq!(ws.tabs.len(), 2);
             // Closing the active tab shows a neighbour; the last close goes Home.
             ws.close_tab(ws.tabs.active(), window, cx);
-            assert_eq!(ws.tabs.len(), 2);
+            assert_eq!(ws.tabs.len(), 1);
             assert_eq!(ws.view, View::Note);
-            ws.close_tab(0, window, cx);
             ws.close_tab(0, window, cx);
             assert!(ws.tabs.is_empty());
             assert_eq!(ws.view, View::Home);
@@ -4553,6 +4619,24 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn live_editor_format_shortcuts_toggle_bold_italic_and_headings(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le-fmt", "plain word\n");
+        cx.simulate_keystrokes(f.window, "cmd-up shift-alt-right");
+        cx.simulate_keystrokes(f.window, "cmd-b");
+        assert_eq!(editor_text(cx, &f), "**plain** word\n");
+        cx.simulate_keystrokes(f.window, "cmd-b");
+        assert_eq!(editor_text(cx, &f), "plain word\n", "bold toggles off");
+        cx.simulate_keystrokes(f.window, "cmd-i");
+        assert_eq!(editor_text(cx, &f), "*plain* word\n");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "plain word\n", "one undo step");
+        cx.simulate_keystrokes(f.window, "cmd-2");
+        assert_eq!(editor_text(cx, &f), "## plain word\n");
+        cx.simulate_keystrokes(f.window, "cmd-2");
+        assert_eq!(editor_text(cx, &f), "plain word\n");
+    }
+
+    #[gpui_kit::test]
     fn live_editor_undo_groups_typing_and_redo_restores(cx: &mut TestAppContext) {
         let f = open_editor(cx, "le3", "base\n");
         cx.simulate_input(f.window, "abc");
@@ -4886,6 +4970,40 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn switching_tabs_keeps_each_notes_scroll_and_a_note_opens_once(cx: &mut TestAppContext) {
+        let long: String = (0..400).map(|i| format!("line {i}\n")).collect();
+        let f = open_drawn(cx, "tabscroll", &[("a.md", &long), ("b.md", &long)]);
+        let ed = live_editor(cx, &f);
+        cx.simulate_keystrokes(f.window, "cmd-up");
+        for _ in 0..20 {
+            cx.simulate_keystrokes(f.window, "pagedown");
+            draw(cx, &f);
+        }
+        let a_scroll = cx.update(|cx| ed.read(cx).scroll_for_test());
+        assert!(a_scroll > px(100.0), "scrolled down: {a_scroll:?}");
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_in_new_tab("b.md", window, cx);
+        });
+        for _ in 0..3 {
+            draw(cx, &f);
+        }
+        let b_scroll = cx.update(|cx| ed.read(cx).scroll_for_test());
+        assert!(b_scroll < a_scroll, "the other note starts at its top");
+        // Selecting a note that is open in another tab focuses that tab.
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open_path("a.md", window, cx);
+            assert_eq!(ws.tabs.len(), 2, "no second copy of a.md");
+            assert_eq!(ws.tabs.active(), 0);
+            assert_eq!(ws.session.rel.as_deref(), Some("a.md"));
+        });
+        for _ in 0..3 {
+            draw(cx, &f);
+        }
+        let back = cx.update(|cx| ed.read(cx).scroll_for_test());
+        assert_eq!(back, a_scroll, "a.md is where it was left");
+    }
+
+    #[gpui_kit::test]
     fn live_editor_enter_tab_and_backspace_follow_the_list(cx: &mut TestAppContext) {
         let f = open_drawn(cx, "le10", &[("n.md", "- one\n")]);
         cx.simulate_keystrokes(f.window, "up end enter");
@@ -5093,7 +5211,9 @@ mod ui_tests {
                 ws.session.rel.as_deref(),
                 Some("b.md"),
                 "the wikilink opened its note"
-            )
+            );
+            assert_eq!(ws.tabs.len(), 2, "in a new tab, a.md stays open");
+            assert_eq!(ws.tabs.paths().collect::<Vec<_>>(), ["a.md", "b.md"]);
         });
         assert_eq!(editor_text(cx, &f), "the b note\n");
     }

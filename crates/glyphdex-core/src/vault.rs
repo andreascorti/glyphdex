@@ -127,6 +127,21 @@ impl Vault {
         Ok(out)
     }
 
+    /// The size and mtime of one note, without walking the vault.
+    pub fn stat(&self, rel: &str) -> io::Result<NoteFile> {
+        let meta = fs::metadata(self.resolve(rel)?)?;
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos() as i64);
+        Ok(NoteFile {
+            rel: rel.to_string(),
+            mtime_ns,
+            size: meta.len(),
+        })
+    }
+
     fn walk(&self, dir: &Path, f: &mut dyn FnMut(&Path, &fs::Metadata)) -> io::Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;

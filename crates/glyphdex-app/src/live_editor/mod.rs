@@ -75,6 +75,13 @@ gpui_kit::actions!(
         SelectPageDown,
         SelectAll,
         FormatTable,
+        Bold,
+        Italic,
+        Strike,
+        InlineCode,
+        Heading1,
+        Heading2,
+        Heading3,
         Newline,
         Indent,
         Outdent,
@@ -128,6 +135,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-pagedown", SelectPageDown, c),
         KeyBinding::new("cmd-a", SelectAll, c),
         KeyBinding::new("cmd-alt-f", FormatTable, c),
+        KeyBinding::new("cmd-b", Bold, c),
+        KeyBinding::new("cmd-i", Italic, c),
+        KeyBinding::new("shift-cmd-x", Strike, c),
+        KeyBinding::new("shift-cmd-c", InlineCode, c),
+        KeyBinding::new("cmd-1", Heading1, c),
+        KeyBinding::new("cmd-2", Heading2, c),
+        KeyBinding::new("cmd-3", Heading3, c),
         KeyBinding::new("enter", Newline, c),
         KeyBinding::new("tab", Indent, c),
         KeyBinding::new("shift-tab", Outdent, c),
@@ -330,6 +344,18 @@ impl LiveEditor {
         self.scroll_to_caret = true;
         self.goal_x = None;
         self.bump();
+        cx.notify();
+    }
+
+    /// Where the view is: the scroll offset and the caret (to come back to).
+    pub fn view_state(&self) -> (Pixels, usize) {
+        (self.scroll, self.buf.selection().head)
+    }
+
+    /// Put the view back where [`Self::view_state`] left it, after `load`.
+    pub fn restore_view(&mut self, scroll: Pixels, cx: &mut Context<Self>) {
+        self.scroll = scroll;
+        self.scroll_to_caret = false;
         cx.notify();
     }
 
@@ -1329,6 +1355,13 @@ impl Render for LiveEditor {
                     cx,
                 );
             }))
+            .on_action(cx.listener(|this, _: &Bold, w, cx| this.wrap_selection("**", w, cx)))
+            .on_action(cx.listener(|this, _: &Italic, w, cx| this.wrap_selection("*", w, cx)))
+            .on_action(cx.listener(|this, _: &Strike, w, cx| this.wrap_selection("~~", w, cx)))
+            .on_action(cx.listener(|this, _: &InlineCode, w, cx| this.wrap_selection("`", w, cx)))
+            .on_action(cx.listener(|this, _: &Heading1, w, cx| this.heading(1, w, cx)))
+            .on_action(cx.listener(|this, _: &Heading2, w, cx| this.heading(2, w, cx)))
+            .on_action(cx.listener(|this, _: &Heading3, w, cx| this.heading(3, w, cx)))
             .on_action(cx.listener(|this, _: &Newline, w, cx| this.newline(w, cx)))
             .on_action(cx.listener(|this, _: &FormatTable, w, cx| this.format_table(w, cx)))
             .on_action(cx.listener(|this, _: &Indent, w, cx| this.tab(false, w, cx)))
@@ -1577,6 +1610,21 @@ impl LiveEditor {
         {
             self.apply_edit(e, window, cx);
         }
+    }
+
+    /// Cmd+B, Cmd+I and friends: toggle `marker` around the selection (or the
+    /// word at the caret) as one undo step.
+    fn wrap_selection(&mut self, marker: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let sel = self.buf.selection().range();
+        let e = glyphdex_live::format::toggle_wrap(self.buf.text(), sel, marker);
+        self.apply_edit(e, window, cx);
+    }
+
+    /// Cmd+1 to Cmd+3: the line becomes a heading of that level, or plain.
+    fn heading(&mut self, level: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let head = self.buf.selection().head;
+        let e = glyphdex_live::format::toggle_heading(self.buf.text(), head, level);
+        self.apply_edit(e, window, cx);
     }
 
     /// Delete the selection, or from `to(text, caret)` back to the caret.

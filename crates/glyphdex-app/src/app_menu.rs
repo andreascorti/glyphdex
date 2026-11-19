@@ -7,8 +7,8 @@ use gpui_kit::*;
 
 use crate::workspace::{
     CloseTab, ExportConfluence, ExportMarkdown, ExportOkf, FocusSearch, GoHome, InsertDrawing,
-    NavBack, NavForward, NewFolder, NewNote, NewTab, NextTab, OpenDex, OpenPalette, OpenSettings,
-    PrevTab, RenameNote, ToggleEditMode,
+    NavBack, NavForward, NewFolder, NewNote, NextTab, OpenDex, OpenPalette, OpenSettings, PrevTab,
+    RenameNote, ToggleEditMode,
 };
 
 gpui_kit::actions!(
@@ -90,7 +90,6 @@ pub fn install(cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action("Back", NavBack),
                 MenuItem::action("Forward", NavForward),
-                MenuItem::action("New Tab", NewTab),
                 MenuItem::action("Close Tab", CloseTab),
                 MenuItem::action("Next Tab", NextTab),
                 MenuItem::action("Previous Tab", PrevTab),
