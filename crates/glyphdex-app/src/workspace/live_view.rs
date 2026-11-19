@@ -555,7 +555,11 @@ impl Workspace {
             }
             None => (live_preview::split(&text, bs), false, Vec::new()),
         };
-        let mut col = div().max_w(px(920.0)).flex().flex_col().gap_1();
+        let mut col = div()
+            .max_w(px(crate::canvas_plugin::READING_WIDTH))
+            .flex()
+            .flex_col()
+            .gap_1();
         let mut key = 0;
         for b in &before {
             col = col.child(self.live_block(&text, &links, key, b, cx));

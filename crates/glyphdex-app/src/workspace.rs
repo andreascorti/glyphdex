@@ -2137,7 +2137,9 @@ impl Workspace {
                 this.update(cx, |ws, cx| ws.toggle_task_at(start, checked, window, cx));
             });
 
-        let mut col = div().max_w(px(920.0)).child(view);
+        let mut col = div()
+            .max_w(px(crate::canvas_plugin::READING_WIDTH))
+            .child(view);
         if !n.problems.is_empty() {
             col = col.child(
                 div()

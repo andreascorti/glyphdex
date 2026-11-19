@@ -477,7 +477,7 @@ fn external(
                 extent.height().max(1.0) as f32,
             );
             let max = f32::from(width).min(crate::canvas_plugin::MAX_CANVAS_WIDTH);
-            let s = (max / nw).min(1.0);
+            let s = crate::canvas_plugin::fit_scale(max, nw);
             let size = gpui_kit::size(px(nw * s), px(nh * s));
             let h = px(BLOCK_MARGIN * 2.0) + size.height + px(BUTTONS_H);
             Some((

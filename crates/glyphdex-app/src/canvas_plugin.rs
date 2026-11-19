@@ -20,8 +20,19 @@ use markdown::mdast;
 use crate::canvas::scene_element;
 
 const NODE_NAME: &str = "glyph-canvas";
+/// The scale a drawing of natural width `natural` gets in a column `max` wide:
+/// it shrinks to fit and grows at most [`MAX_CANVAS_UPSCALE`].
+pub fn fit_scale(max: f32, natural: f32) -> f32 {
+    (max / natural.max(1.0)).min(MAX_CANVAS_UPSCALE)
+}
+
 /// Widest a canvas is drawn; wider drawings scale down to fit.
-pub const MAX_CANVAS_WIDTH: f32 = 880.0;
+pub const MAX_CANVAS_WIDTH: f32 = READING_WIDTH;
+/// Widest column of note text, in the Preview and the editors. Wide windows
+/// use it, narrow ones shrink it.
+pub const READING_WIDTH: f32 = 1100.0;
+/// How far a small drawing may grow to fill the column (1.0 is its own size).
+pub const MAX_CANVAS_UPSCALE: f32 = 1.5;
 
 /// Parsed scenes of one note, by canvas id.
 pub type Scenes = Arc<HashMap<String, Arc<Scene>>>;
@@ -180,6 +191,19 @@ mod tests {
     use super::*;
     // gpui_kit's glob re-exports GPUI's own `test` macro; keep Rust's built-in one.
     use std::prelude::v1::test;
+
+    #[test]
+    fn drawings_shrink_to_a_narrow_column_and_grow_a_little_on_a_wide_one() {
+        assert_eq!(fit_scale(400.0, 800.0), 0.5, "narrow window: scaled down");
+        assert_eq!(
+            fit_scale(1100.0, 720.0).min(1.53),
+            1.5,
+            "wide: capped growth"
+        );
+        let s = fit_scale(900.0, 720.0);
+        assert!(s > 1.0 && s < 1.5, "fills the column: {s}");
+        assert_eq!(fit_scale(1000.0, 0.0), MAX_CANVAS_UPSCALE, "empty is safe");
+    }
 
     #[test]
     fn placeholder_is_recognised_strictly() {

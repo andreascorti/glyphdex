@@ -456,19 +456,22 @@ fn paint_text(
     }
 }
 
-/// A GPUI element that paints a scene at natural size scaled down to fit
-/// `max_width`, keeping its aspect ratio. Read-only (Phase 2).
+/// A GPUI element that paints a scene at natural size, scaled down to fit
+/// `max_width` and to the width of the space it is in (a narrow window), keeping
+/// its aspect ratio. Read-only (Phase 2).
 pub fn scene_element(scene: Arc<Scene>, max_width: f32) -> impl IntoElement {
     let Some(ext) = scene_extent(&scene) else {
         return div().into_any_element();
     };
     let natural_w = ext.width().max(1.0) as f32;
     let natural_h = ext.height().max(1.0) as f32;
-    let s = (max_width / natural_w).min(1.0);
+    let s = crate::canvas_plugin::fit_scale(max_width, natural_w);
     let log = std::env::var_os("GLYPHDEX_PAINT_LOG").is_some();
     div()
         .w(px(natural_w * s))
-        .h(px(natural_h * s))
+        .max_w_full()
+        // The height follows the width, so shrinking keeps the proportions.
+        .aspect_ratio(natural_w / natural_h)
         .child(
             canvas(
                 |_, _, _| (),

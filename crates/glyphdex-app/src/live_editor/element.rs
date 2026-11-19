@@ -29,7 +29,7 @@ use super::{
 /// Horizontal padding around the text column, and its widest size (the same
 /// as the preview).
 const PAD_X: f32 = 32.0;
-const MAX_WIDTH: f32 = 920.0;
+const MAX_WIDTH: f32 = crate::canvas_plugin::READING_WIDTH;
 const PAD_TOP: f32 = 16.0;
 /// Room below the last line so the end of a note can scroll up and be clicked.
 const PAD_BOTTOM: f32 = 160.0;
