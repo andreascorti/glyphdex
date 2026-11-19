@@ -388,6 +388,18 @@ pub fn paint_mapped_except(
                 }
             }
             "text" => {
+                // A label on an arrow sits on the line: clear the line under
+                // it (as Excalidraw and the SVG export do) so it reads.
+                if is_arrow_label(scene, e) {
+                    let pad = glyphdex_draw::label::BOUND_TEXT_PADDING;
+                    let b = Bounds::new(
+                        m.pt([e.x - pad, e.y - pad]),
+                        size(m.len(e.width + 2.0 * pad), m.len(e.height + 2.0 * pad)),
+                    );
+                    let bg = gpui_kit::component::ActiveTheme::theme(cx).background;
+                    window.paint_quad(gpui_kit::fill(b, bg));
+                    stats.quads += 1;
+                }
                 paint_text(e, stroke, m, window, cx, &mut stats);
             }
             "image" => {
@@ -401,6 +413,15 @@ pub fn paint_mapped_except(
         }
     }
     stats
+}
+
+/// `e` is the label of an arrow (text bound to it).
+fn is_arrow_label(scene: &Scene, e: &Element) -> bool {
+    e.kind == "text"
+        && e.container_id
+            .as_deref()
+            .and_then(|c| scene.get(c))
+            .is_some_and(|c| c.is_arrow())
 }
 
 fn paint_text(
@@ -496,6 +517,24 @@ mod tests {
 
     fn scene(json: &str) -> Scene {
         Scene::new(schema::parse(json).expect("valid drawing"))
+    }
+
+    #[test]
+    fn only_text_bound_to_an_arrow_gets_its_line_cleared() {
+        let sc = scene(
+            r#"{"elements":[
+            {"id":"a","type":"arrow","x":0,"y":0,"width":100,"height":0,"points":[[0,0],[100,0]],"boundElements":[{"id":"t","type":"text"}]},
+            {"id":"t","type":"text","x":30,"y":-10,"width":40,"height":20,"text":"go","containerId":"a"},
+            {"id":"r","type":"rectangle","x":0,"y":50,"width":80,"height":40,"boundElements":[{"id":"u","type":"text"}]},
+            {"id":"u","type":"text","x":10,"y":60,"width":60,"height":20,"text":"box","containerId":"r"},
+            {"id":"f","type":"text","x":0,"y":100,"width":40,"height":20,"text":"free"}
+        ]}"#,
+        );
+        let label = |id: &str| is_arrow_label(&sc, sc.get(id).unwrap());
+        assert!(label("t"), "the arrow label");
+        assert!(!label("u"), "a label in a shape keeps the shape fill");
+        assert!(!label("f"), "free text");
+        assert!(!label("a"));
     }
 
     #[test]
