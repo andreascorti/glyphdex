@@ -110,6 +110,7 @@ The tools are `list_notes`, `read_note`, `search_notes`, `create_note`, `append_
 | Cmd+Shift+D | Insert a drawing |
 | Cmd+O / Cmd+Shift+F | Focus the sidebar search (Esc clears it). Up / Down pick a result, Enter opens it in a new tab, Cmd+Enter in the current one |
 | Cmd+Shift+H | Home |
+| Cmd+\\ | Hide or show the sidebar (the header button does the same; Cmd+O brings it back) |
 | Cmd+W | Close tab. Cmd+click a note or a link opens it in a new tab; a note opens in one tab only, selecting it again focuses that tab |
 | Cmd+[, Cmd+] | Back, forward in the tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab |

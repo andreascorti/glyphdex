@@ -65,6 +65,7 @@ gpui_kit::actions!(
         ToggleEditMode,
         InsertDrawing,
         FocusSearch,
+        ToggleSidebar,
         GoHome,
         RenameNote,
         NewFolder,
@@ -90,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-e", ToggleEditMode, None),
         KeyBinding::new("cmd-shift-d", InsertDrawing, None),
         KeyBinding::new("cmd-o", FocusSearch, None),
+        KeyBinding::new("cmd-\\", ToggleSidebar, None),
         KeyBinding::new("cmd-shift-f", FocusSearch, None),
         KeyBinding::new("cmd-shift-h", GoHome, None),
         KeyBinding::new("f2", RenameNote, None),
@@ -283,6 +285,8 @@ pub struct Workspace {
     results: Vec<SearchHit>,
     /// The highlighted search result (keyboard) and the results' scroll.
     search_sel: usize,
+    /// The sidebar (search and tree) is shown; Cmd+\\ folds it away.
+    sidebar_open: bool,
     search_scroll: ScrollHandle,
     query: String,
     backlinks: Vec<Backlink>,
@@ -594,6 +598,7 @@ impl Workspace {
             search,
             results: Vec::new(),
             search_sel: 0,
+            sidebar_open: true,
             search_scroll: ScrollHandle::new(),
             query: String::new(),
             backlinks: Vec::new(),
@@ -1916,21 +1921,47 @@ impl Workspace {
             .border_color(theme.sidebar_border)
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(match self.render_breadcrumb(cx) {
-                Some(crumbs) => crumbs,
-                None => div()
-                    .text_sm()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
                     .child(
-                        if self.session.rel.is_none()
-                            && matches!(self.view, View::Note | View::Canvas)
-                        {
-                            "Demo note".to_string()
-                        } else {
-                            title
-                        },
+                        Button::new("toggle-sidebar")
+                            .icon(Icon::new(if self.sidebar_open {
+                                IconName::PanelLeftClose
+                            } else {
+                                IconName::PanelLeftOpen
+                            }))
+                            .tooltip(if self.sidebar_open {
+                                "Hide the sidebar (Cmd+\\)"
+                            } else {
+                                "Show the sidebar (Cmd+\\)"
+                            })
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sidebar_open = !this.sidebar_open;
+                                cx.notify();
+                            })),
                     )
-                    .into_any_element(),
-            })
+                    .child(match self.render_breadcrumb(cx) {
+                        Some(crumbs) => crumbs,
+                        None => div()
+                            .text_sm()
+                            .child(
+                                if self.session.rel.is_none()
+                                    && matches!(self.view, View::Note | View::Canvas)
+                                {
+                                    "Demo note".to_string()
+                                } else {
+                                    title
+                                },
+                            )
+                            .into_any_element(),
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -2261,7 +2292,12 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &InsertDrawing, window, cx| this.insert_drawing(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.sidebar_open = !this.sidebar_open;
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.sidebar_open = true;
                 let h = this.search.read(cx).focus_handle(cx);
                 window.focus(&h, cx);
                 this.search.update(cx, |s, cx| s.select_all(window, cx));
@@ -2299,7 +2335,7 @@ impl Render for Workspace {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_nav_rail(cx))
-            .child(self.render_sidebar(window, cx))
+            .children(self.sidebar_open.then(|| self.render_sidebar(window, cx)))
             .child(
                 div()
                     .flex_1()
@@ -4383,6 +4419,25 @@ mod ui_tests {
         with_ws(cx, &f, |ws, _, _| {
             assert_eq!(ws.tabs.len(), 2, "no new tab");
             assert_eq!(ws.session.rel.as_deref(), Some(first.as_str()));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_folds_away_and_search_brings_it_back(cx: &mut TestAppContext) {
+        let f = setup(cx, "sidebar", &[("a.md", "# A\n")]);
+        draw(cx, &f);
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        assert!(v.debug_bounds("tree-a.md").is_some(), "the sidebar shows");
+        drop(v);
+        cx.simulate_keystrokes(f.window, "cmd-\\");
+        draw(cx, &f);
+        with_ws(cx, &f, |ws, _, _| assert!(!ws.sidebar_open));
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        assert!(v.debug_bounds("tree-a.md").is_none(), "folded away");
+        drop(v);
+        cx.simulate_keystrokes(f.window, "cmd-o");
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(ws.sidebar_open, "search reopens it")
         });
     }
 
