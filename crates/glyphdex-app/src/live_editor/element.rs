@@ -544,8 +544,8 @@ impl LiveEditor {
             match &c.ext {
                 Some(Ext::Canvas { id, size, .. }) => {
                     let at = point(x0, top + px(6.0) + size.height + px(2.0));
-                    let (ed, ed2) = (cx.entity(), cx.entity());
-                    let (id1, id2) = (id.clone(), id.clone());
+                    let (ed, ed2, ed3) = (cx.entity(), cx.entity(), cx.entity());
+                    let (id1, id2, id3) = (id.clone(), id.clone(), id.clone());
                     let mut el = div()
                         .flex()
                         .gap_1()
@@ -556,6 +556,17 @@ impl LiveEditor {
                                 .on_click(move |_, _, cx| {
                                     let id = id1.clone();
                                     ed.update(cx, |_, cx| cx.emit(LiveEvent::OpenDrawing(id)));
+                                }),
+                        )
+                        .child(
+                            Button::new(("zoom-drawing", i))
+                                .icon(Icon::new(IconName::ZoomIn))
+                                .label("Zoom")
+                                .small()
+                                .ghost()
+                                .on_click(move |_, _, cx| {
+                                    let id = id3.clone();
+                                    ed3.update(cx, |_, cx| cx.emit(LiveEvent::ZoomDrawing(id)));
                                 }),
                         )
                         .child(

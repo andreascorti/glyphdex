@@ -40,6 +40,7 @@ use crate::{
     task_edit,
 };
 
+mod drawing_viewer;
 mod file_ops;
 mod graph_page;
 mod home_view;
@@ -287,6 +288,8 @@ pub struct Workspace {
     search_sel: usize,
     /// The sidebar (search and tree) is shown; Cmd+\\ folds it away.
     sidebar_open: bool,
+    /// The drawing shown in the zoom view over the window.
+    viewer: Option<drawing_viewer::DrawingViewer>,
     search_scroll: ScrollHandle,
     query: String,
     backlinks: Vec<Backlink>,
@@ -454,6 +457,7 @@ impl Workspace {
                     LiveEvent::Leave => this.toggle_mode(window, cx),
                     LiveEvent::OpenLink(t) => this.open_live_link(t, window, cx),
                     LiveEvent::OpenDrawing(id) => this.open_canvas(id, window, cx),
+                    LiveEvent::ZoomDrawing(id) => this.open_drawing_viewer(id, window, cx),
                     LiveEvent::DeleteDrawing(id) => {
                         this.confirm_delete_drawing(id.clone(), window, cx)
                     }
@@ -599,6 +603,7 @@ impl Workspace {
             results: Vec::new(),
             search_sel: 0,
             sidebar_open: true,
+            viewer: None,
             search_scroll: ScrollHandle::new(),
             query: String::new(),
             backlinks: Vec::new(),
@@ -720,6 +725,7 @@ impl Workspace {
         };
         self.flush_save(cx);
         self.remember_view(cx);
+        self.viewer = None;
         let text = match self.vault.as_ref().map(|v| v.read(&rel)) {
             Some(Ok(t)) => t,
             Some(Err(e)) => format!("Could not read `{rel}`: {e}"),
@@ -2084,6 +2090,13 @@ impl Workspace {
                             opener.update(cx, |ws, cx| ws.open_canvas(&id, window, cx));
                         },
                     ))
+                    .on_zoom(std::sync::Arc::new({
+                        let ws = this.clone();
+                        move |id: &str, window: &mut Window, cx: &mut App| {
+                            let id = id.to_string();
+                            ws.update(cx, |ws, cx| ws.open_drawing_viewer(&id, window, cx));
+                        }
+                    }))
                     .on_delete(std::sync::Arc::new({
                         let ws = this.clone();
                         move |id: &str, window: &mut Window, cx: &mut App| {
@@ -2349,6 +2362,7 @@ impl Render for Workspace {
                     .child(self.render_header(cx))
                     .child(body),
             )
+            .children(self.render_drawing_viewer(cx))
             .children(palette)
             .children(self.render_toast(cx))
     }
@@ -2870,6 +2884,86 @@ mod ui_tests {
     fn box_x(text: &str) -> f64 {
         let v = crate::canvas_payload::read_payload(text, "d").expect("payload");
         v["elements"][0]["x"].as_f64().expect("x")
+    }
+
+    /// A note with one drawing 2000 units wide.
+    const WIDE_DRAWING_NOTE: &str = "---\ntitle: W\ncanvases:\n  d: {\"type\":\"excalidraw\",\"elements\":[{\"id\":\"b\",\"type\":\"rectangle\",\"x\":0,\"y\":0,\"width\":2000,\"height\":400,\"angle\":0,\"isDeleted\":false,\"backgroundColor\":\"#a5d8ff\",\"strokeColor\":\"#1e1e1e\"}],\"appState\":{}}\n---\n{canvas: d}\n\nprose\n";
+
+    #[gpui_kit::test]
+    fn a_wide_drawing_fits_a_narrow_window_in_the_preview(cx: &mut TestAppContext) {
+        let dir = tempdir("narrow");
+        fs::write(dir.join("w.md"), WIDE_DRAWING_NOTE).unwrap();
+        let vault = Vault::open(&dir).expect("open vault");
+        cx.update(gpui_kit::init);
+        cx.update(bind_keys);
+        let (window, ws) = cx.update(|cx| {
+            let mut ws = None;
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(900.0), px(700.0)),
+                ))),
+                ..Default::default()
+            };
+            let w = gpui_kit::open_window(opts, cx, |window, cx| {
+                let e = cx.new(|cx| Workspace::new(Some(vault), None, false, window, cx));
+                ws = Some(e.clone());
+                e
+            })
+            .expect("open test window");
+            (w.0, ws.expect("workspace built"))
+        });
+        let f = Fixture { dir, window, ws };
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            assert_eq!(ws.mode, Mode::Preview);
+        });
+        for _ in 0..3 {
+            draw(cx, &f);
+        }
+        let mut v = VisualTestContext::from_window(f.window, cx);
+        let d = v.debug_bounds("canvas-d").expect("the drawing is drawn");
+        assert!(
+            d.right() <= px(900.0),
+            "the drawing stays inside the window: {d:?}"
+        );
+        assert!(d.size.width > px(100.0), "and is still drawn: {d:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_zoom_view_zooms_fits_and_closes(cx: &mut TestAppContext) {
+        let f = setup(cx, "viewer", &[("n.md", DRAWING_NOTE)]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.open_drawing_viewer("d", window, cx);
+            assert!(ws.viewer.is_some());
+        });
+        draw(cx, &f);
+        let fit = with_ws(cx, &f, |ws, _, _| ws.viewer.as_ref().unwrap().zoom()).expect("laid out");
+        cx.simulate_keystrokes(f.window, "=");
+        draw(cx, &f);
+        let z = with_ws(cx, &f, |ws, _, _| ws.viewer.as_ref().unwrap().zoom()).unwrap();
+        assert!(z > fit, "zoomed in: {z} > {fit}");
+        cx.simulate_keystrokes(f.window, "0");
+        draw(cx, &f);
+        let z = with_ws(cx, &f, |ws, _, _| ws.viewer.as_ref().unwrap().zoom()).unwrap();
+        assert!((z - fit).abs() < 1e-9, "fit again");
+        cx.simulate_keystrokes(f.window, "escape");
+        with_ws(cx, &f, |ws, _, _| {
+            assert!(ws.viewer.is_none(), "Esc closed it");
+            assert_eq!(ws.view, View::Note);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_zoom_button_in_the_live_editor_opens_the_zoom_view(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "viewer-live", DRAWING_NOTE);
+        let ed = with_ws(cx, &f, |ws, _, _| ws.live_editor.clone());
+        cx.update(|cx| ed.update(cx, |_, cx| cx.emit(LiveEvent::ZoomDrawing("d".into()))));
+        cx.run_until_parked();
+        with_ws(cx, &f, |ws, _, _| {
+            assert_eq!(ws.viewer.as_ref().map(|v| v.id.as_str()), Some("d"))
+        });
     }
 
     #[gpui_kit::test]

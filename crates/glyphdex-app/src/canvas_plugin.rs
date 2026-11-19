@@ -74,6 +74,7 @@ pub struct CanvasPlugin {
     scenes: Scenes,
     on_open: Option<OpenCanvas>,
     on_delete: Option<OpenCanvas>,
+    on_zoom: Option<OpenCanvas>,
 }
 
 impl CanvasPlugin {
@@ -82,7 +83,14 @@ impl CanvasPlugin {
             scenes,
             on_open: None,
             on_delete: None,
+            on_zoom: None,
         }
+    }
+
+    /// Show a "Zoom" button that opens the drawing in the zoom view.
+    pub fn on_zoom(mut self, f: OpenCanvas) -> Self {
+        self.on_zoom = Some(f);
+        self
     }
 
     /// Show a "Delete" button next to "Edit drawing".
@@ -134,8 +142,11 @@ impl MarkdownPlugin for CanvasPlugin {
                 };
                 let (id_dbl, id_btn) = (id.clone(), id.clone());
                 let open_btn = open.clone();
+                // Full width so a drawing wider than the column shrinks to it
+                // (a narrow window) instead of running off the edge.
                 div()
                     .my_3()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .items_start()
@@ -143,6 +154,11 @@ impl MarkdownPlugin for CanvasPlugin {
                     .child(
                         div()
                             .id(SharedString::from(format!("canvas-{id}")))
+                            .max_w_full()
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("canvas-{id}")
+                            })
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                                 if ev.click_count >= 2 {
@@ -161,6 +177,17 @@ impl MarkdownPlugin for CanvasPlugin {
                                     .small()
                                     .on_click(move |_, window, cx| open_btn(&id_btn, window, cx)),
                             )
+                            .when_some(self.on_zoom.clone(), |d, zoom| {
+                                let id_zoom = id.clone();
+                                d.child(
+                                    Button::new(SharedString::from(format!("zoom-canvas-{id}")))
+                                        .icon(Icon::new(IconName::ZoomIn))
+                                        .label("Zoom")
+                                        .small()
+                                        .ghost()
+                                        .on_click(move |_, window, cx| zoom(&id_zoom, window, cx)),
+                                )
+                            })
                             .when_some(self.on_delete.clone(), |d, del| {
                                 let id_del = id.clone();
                                 d.child(

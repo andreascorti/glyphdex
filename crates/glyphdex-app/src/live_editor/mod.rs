@@ -166,6 +166,8 @@ pub enum LiveEvent {
     OpenLink(LinkTarget),
     /// Edit the drawing with this id (its button, or a double click).
     OpenDrawing(String),
+    /// The drawing's Zoom button: show it in the zoom view.
+    ZoomDrawing(String),
     /// Backspace or Delete next to a drawing: ask to delete it.
     DeleteDrawing(String),
 }

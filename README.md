@@ -107,7 +107,7 @@ The tools are `list_notes`, `read_note`, `search_notes`, `create_note`, `append_
 | Cmd+K / Cmd+P | Palette: notes, text, `>` for commands. Enter opens a note in a new tab, Cmd+Enter in the current one |
 | Cmd+N, Cmd+Shift+N | New note, new folder |
 | Cmd+E | Toggle edit / preview |
-| Cmd+Shift+D | Insert a drawing |
+| Cmd+Shift+D | Insert a drawing. A drawing's Zoom button opens it full window: pinch or Cmd+scroll to zoom, drag to move, `0` fits, Esc closes |
 | Cmd+O / Cmd+Shift+F | Focus the sidebar search (Esc clears it). Up / Down pick a result, Enter opens it in a new tab, Cmd+Enter in the current one |
 | Cmd+Shift+H | Home |
 | Cmd+\\ | Hide or show the sidebar (the header button does the same; Cmd+O brings it back) |
