@@ -97,8 +97,27 @@ pub struct Config {
     pub okf_type_rules: Vec<OkfTypeRule>,
     /// Folders (vault relative) the MCP server hides from agents.
     pub agent_blocked_folders: Vec<String>,
+    /// Serve MCP over local HTTP from the app (ADR 0012). Off by default.
+    pub mcp_http: bool,
+    /// The loopback port of the HTTP MCP server.
+    pub mcp_http_port: u16,
+    /// Bearer token the HTTP MCP server requires; `None` until first needed.
+    pub mcp_http_token: Option<String>,
+    /// The HTTP MCP server only reads and searches.
+    pub mcp_http_read_only: bool,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
+}
+
+/// Default loopback port of the HTTP MCP server (unregistered, rarely taken).
+pub const DEFAULT_MCP_PORT: u16 = 47615;
+
+/// A fresh random bearer token: 32 bytes from the OS, hex encoded.
+pub fn new_mcp_token() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// `~/Library/Application Support/Glyphdex/config.json`; `None` without HOME.
@@ -119,6 +138,10 @@ impl Default for Config {
             okf_human_id: None,
             okf_type_rules: Vec::new(),
             agent_blocked_folders: Vec::new(),
+            mcp_http: false,
+            mcp_http_port: DEFAULT_MCP_PORT,
+            mcp_http_token: None,
+            mcp_http_read_only: false,
             other: Map::new(),
         }
     }
@@ -201,6 +224,24 @@ impl Config {
                 })
             })
             .unwrap_or_default();
+        let mcp_http = other
+            .remove("mcp_http")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(false);
+        let mcp_http_port = other
+            .remove("mcp_http_port")
+            .and_then(|a| a.as_u64())
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p >= 1024)
+            .unwrap_or(DEFAULT_MCP_PORT);
+        let mcp_http_token = other
+            .remove("mcp_http_token")
+            .and_then(|a| a.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty());
+        let mcp_http_read_only = other
+            .remove("mcp_http_read_only")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(false);
         Ok(Config {
             dex,
             appearance,
@@ -211,6 +252,10 @@ impl Config {
             okf_human_id,
             okf_type_rules,
             agent_blocked_folders,
+            mcp_http,
+            mcp_http_port,
+            mcp_http_token,
+            mcp_http_read_only,
             other,
         })
     }
@@ -259,6 +304,19 @@ impl Config {
                 json!(self.agent_blocked_folders),
             );
         }
+        // Written only when set, so a default config stays as it was.
+        if self.mcp_http {
+            map.insert("mcp_http".into(), json!(true));
+        }
+        if self.mcp_http_port != DEFAULT_MCP_PORT {
+            map.insert("mcp_http_port".into(), json!(self.mcp_http_port));
+        }
+        if let Some(t) = &self.mcp_http_token {
+            map.insert("mcp_http_token".into(), json!(t));
+        }
+        if self.mcp_http_read_only {
+            map.insert("mcp_http_read_only".into(), json!(true));
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -267,6 +325,12 @@ impl Config {
             &tmp,
             serde_json::to_string_pretty(&Value::Object(map))? + "\n",
         )?;
+        // The token is a credential: keep the file private to the user.
+        #[cfg(unix)]
+        if self.mcp_http_token.is_some() {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
         std::fs::rename(tmp, path)
     }
 
@@ -394,6 +458,43 @@ mod tests {
             saved.contains("\"live\"") && saved.contains("\"future\""),
             "{saved}"
         );
+    }
+
+    #[test]
+    fn mcp_http_settings_default_off_round_trip_and_stay_private() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        let c = Config::default();
+        assert!(!c.mcp_http && c.mcp_http_token.is_none());
+        assert_eq!(c.mcp_http_port, DEFAULT_MCP_PORT);
+        c.save_to(&p).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("mcp_http"));
+        let mut c = c;
+        c.mcp_http = true;
+        c.mcp_http_port = 50000;
+        c.mcp_http_read_only = true;
+        c.mcp_http_token = Some(new_mcp_token().unwrap());
+        assert_eq!(c.mcp_http_token.as_ref().unwrap().len(), 64);
+        c.save_to(&p).unwrap();
+        assert_eq!(Config::load_from(&p).unwrap(), c);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "token file is user only");
+        }
+        std::fs::write(
+            &p,
+            r#"{"mcp_http":"yes","mcp_http_port":80,"mcp_http_token":"  "}"#,
+        )
+        .unwrap();
+        let bad = Config::load_from(&p).unwrap();
+        assert!(!bad.mcp_http, "bad bool: off");
+        assert_eq!(
+            bad.mcp_http_port, DEFAULT_MCP_PORT,
+            "privileged port: default"
+        );
+        assert_eq!(bad.mcp_http_token, None, "blank token is unset");
     }
 
     #[test]

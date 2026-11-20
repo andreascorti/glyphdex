@@ -59,6 +59,8 @@ impl Workspace {
         let config_path = self.config_path.clone();
         let trasher = self.trasher.clone();
         let watching = self.watching;
+        // The new workspace starts its own server: free the port first.
+        self.stop_mcp_http();
         *self = Workspace::new(Some(vault), index_file, watching, window, cx);
         self.config_path = config_path;
         self.config = config;
@@ -392,6 +394,7 @@ impl Workspace {
             )
             .child(self.render_okf_settings(cx))
             .child(self.render_blocked_folders(cx))
+            .child(self.render_mcp_http_settings(cx))
             .child(
                 div()
                     .text_xs()

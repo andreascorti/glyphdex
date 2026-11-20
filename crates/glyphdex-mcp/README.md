@@ -80,6 +80,16 @@ cargo build --release -p glyphdex-mcp
 Without `--dex` it uses the dex chosen in Glyphdex Settings. Add `"--read-only"` to `args` to let the assistant search and read only. The
 Glyphdex app shows changes as they land (file watcher).
 
+## Over HTTP
+
+The Glyphdex app hosts this server over local HTTP (Settings, MCP server (HTTP); ADR 0012). "Copy config" gives the block to paste:
+
+```json
+{ "mcpServers": { "glyphdex": { "type": "http", "url": "http://127.0.0.1:47615/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
+```
+
+One endpoint, `POST /mcp`; loopback only; `Host`, `Origin` and the bearer token are checked on every request. The binary can serve HTTP too, without the app: `GLYPHDEX_MCP_TOKEN=<token> glyphdex-mcp --dex /path/to/dex --http 47615`.
+
 ## Test it by hand
 
 ```bash

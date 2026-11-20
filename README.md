@@ -58,7 +58,7 @@ Outside the dex:
 | `glyphdex-export` | Markdown + SVG, Confluence (ADF) and OKF bundle export |
 | `glyphdex-app` | The GPUI app: window, editor, canvas, Home, tree, graph pages, palette |
 | `glyphdex-menubar` | The macOS menu bar helper (AppKit), a separate small process |
-| `glyphdex-mcp` | The MCP server over stdio |
+| `glyphdex-mcp` | The MCP server: over stdio as a binary, over local HTTP inside the app |
 
 Most logic sits in pure modules with unit tests, and the app wiring is covered by headless UI tests. The design and the decisions behind it are in `docs/`: start with `docs/00-overview.md`, then the ADRs in `docs/adr/`.
 
@@ -83,6 +83,14 @@ glyphdex --clean <dex> [--apply]   # apply the safe link suggestions; dry run wi
 ```
 
 ### MCP server
+
+The app can serve MCP itself, with nothing to build or install. Open Settings, MCP server (HTTP), turn it on and press Copy config. Paste the block into your assistant's MCP settings. It works while Glyphdex is running, listens on `127.0.0.1` only, and every request needs the token in the config (`docs/adr/0012-mcp-over-local-http.md`).
+
+```json
+{ "mcpServers": { "glyphdex": { "type": "http", "url": "http://127.0.0.1:47615/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
+```
+
+Or run the stdio binary, which also works without the app:
 
 ```bash
 cargo build --release -p glyphdex-mcp

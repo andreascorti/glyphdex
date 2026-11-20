@@ -2275,6 +2275,7 @@ dependencies = [
  "glyphdex-export",
  "glyphdex-graph",
  "glyphdex-live",
+ "glyphdex-mcp",
  "gpui-kit",
  "gpui-pre",
  "lsp-types",

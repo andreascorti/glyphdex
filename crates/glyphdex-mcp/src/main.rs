@@ -8,23 +8,20 @@
 //! Messages are newline-delimited JSON-RPC 2.0 on stdin/stdout; logs go to
 //! stderr. The running Glyphdex app picks up changes through its file
 //! watcher.
-
-mod graph_tools;
-mod mapping;
-mod privacy;
-mod protocol;
-mod provenance;
-mod tools;
+//!
+//! `--http [port]` serves the same tools over local HTTP instead (ADR 0012):
+//! loopback only, bearer token from `GLYPHDEX_MCP_TOKEN` or Glyphdex Settings.
 
 use std::io::{BufRead, Write};
 
 use glyphdex_core::Vault;
+use glyphdex_mcp::{http, privacy, protocol, tools};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "usage: glyphdex-mcp [--dex <path>] [--read-only] [--type-rules <file.json>] [--blocked-folder <path>]...\n  --blocked-folder: a dex folder hidden from every tool, repeatable; adds to the folders set in Glyphdex Settings\n  --type-rules: JSON array of {{folder, type}} for okf_index and okf_read\n  without --dex: GLYPHDEX_DEX, then the dex chosen in Glyphdex Settings"
+            "usage: glyphdex-mcp [--dex <path>] [--read-only] [--type-rules <file.json>] [--blocked-folder <path>]... [--http [port]]\n  --http: serve over HTTP on 127.0.0.1 (token: GLYPHDEX_MCP_TOKEN, else the one in Glyphdex Settings)\n  --blocked-folder: a dex folder hidden from every tool, repeatable; adds to the folders set in Glyphdex Settings\n  --type-rules: JSON array of {{folder, type}} for okf_index and okf_read\n  without --dex: GLYPHDEX_DEX, then the dex chosen in Glyphdex Settings"
         );
         return;
     }
@@ -94,6 +91,37 @@ fn main() {
             .with_type_rules(type_rules)
             .with_privacy(privacy),
     );
+    if let Some(i) = args.iter().position(|a| a == "--http") {
+        let port = match args.get(i + 1).filter(|a| !a.starts_with("--")) {
+            Some(p) => p.parse::<u16>().unwrap_or_else(|_| {
+                eprintln!("glyphdex-mcp: --http needs a port number");
+                std::process::exit(2);
+            }),
+            None => config.mcp_http_port,
+        };
+        let token = std::env::var("GLYPHDEX_MCP_TOKEN")
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| config.mcp_http_token.clone());
+        let Some(token) = token else {
+            eprintln!(
+                "glyphdex-mcp: --http needs a token: set GLYPHDEX_MCP_TOKEN or turn the HTTP server on in Glyphdex Settings"
+            );
+            std::process::exit(2);
+        };
+        match http::start(server, http::HttpConfig { port, token }) {
+            Ok(handle) => {
+                eprintln!("glyphdex-mcp: listening on http://{}/mcp", handle.addr());
+                loop {
+                    std::thread::park();
+                }
+            }
+            Err(e) => {
+                eprintln!("glyphdex-mcp: cannot listen on 127.0.0.1:{port}: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {

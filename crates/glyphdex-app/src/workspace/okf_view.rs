@@ -113,6 +113,7 @@ impl Workspace {
         for f in blocked {
             self.push_blocked_folder(&f, window, cx);
         }
+        self.mcp_http_sync_inputs(window, cx);
     }
 
     fn push_blocked_folder(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -204,6 +205,8 @@ impl Workspace {
             self.notice = Some(format!("Knowledge settings not saved: {e}"));
         }
         self.config = config;
+        // The HTTP server read the privacy folders and type rules at start.
+        self.restart_mcp_http();
         cx.notify();
     }
 

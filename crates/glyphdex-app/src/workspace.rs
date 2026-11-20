@@ -46,6 +46,7 @@ mod graph_page;
 mod home_view;
 mod insights_view;
 mod live_view;
+mod mcp_http;
 mod nav_rail;
 mod okf_review;
 mod okf_verify;
@@ -357,6 +358,8 @@ pub struct Workspace {
     palette: Option<palette_view::Palette>,
     /// OKF settings fields, the "Needs review" list and the trust badge.
     okf: okf_view::OkfUi,
+    /// The HTTP MCP server this app hosts (ADR 0012).
+    mcp: mcp_http::McpHttpUi,
     /// The Suggestions view: proposals, filters, this session's accepts.
     sugg: suggestions_view::SuggestUi,
     /// The Insights page and the Home card.
@@ -650,6 +653,7 @@ impl Workspace {
             watching: watch,
             palette: None,
             okf: okf_view::OkfUi::new(window, cx),
+            mcp: mcp_http::McpHttpUi::new(window, cx),
             sugg: suggestions_view::SuggestUi::new(window, cx),
             insights: insights_view::InsightsUi::new(),
             graph: graph_page::GraphUi::new(graph_cache, window, cx),
@@ -664,6 +668,7 @@ impl Workspace {
             ws.config = glyphdex_core::config::Config::load();
             ws.completion.set_enabled(ws.config.autocomplete);
             ws.restore_tree();
+            ws.restart_mcp_http();
         }
         ws.sync_completion_index();
         ws.okf_sync_inputs(window, cx);
