@@ -348,12 +348,7 @@ impl Workspace {
                             .flex()
                             .gap_2()
                             .child(edit_choice("edit-default-live", "Live preview", EditMode::Live))
-                            .child(edit_choice("edit-default-source", "Source", EditMode::Source))
-                            .child(edit_choice(
-                                "edit-default-blocks",
-                                "Live (blocks, old)",
-                                EditMode::Blocks,
-                            )),
+                            .child(edit_choice("edit-default-source", "Source", EditMode::Source)),
                     ),
             )
             .child(

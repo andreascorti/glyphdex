@@ -59,11 +59,12 @@ impl EditMode {
         }
     }
 
-    /// Anything but `"source"` and `"blocks"` is the default, Live preview.
+    /// Anything but `"source"` is the default, Live preview. The old block
+    /// editor (`"blocks"`) is no longer offered: a saved choice of it opens
+    /// Live preview.
     fn parse(s: &str) -> Self {
         match s {
             "source" => Self::Source,
-            "blocks" => Self::Blocks,
             _ => Self::Live,
         }
     }
@@ -386,11 +387,11 @@ mod tests {
         assert_eq!(Config::load_from(&p).unwrap().edit_mode, EditMode::Live);
         std::fs::write(&p, r#"{"edit_mode":"blocks","future":1}"#).unwrap();
         let c = Config::load_from(&p).unwrap();
-        assert_eq!(c.edit_mode, EditMode::Blocks);
+        assert_eq!(c.edit_mode, EditMode::Live, "the old block editor is gone");
         c.save_to(&p).unwrap();
         let saved = std::fs::read_to_string(&p).unwrap();
         assert!(
-            saved.contains("\"blocks\"") && saved.contains("\"future\""),
+            saved.contains("\"live\"") && saved.contains("\"future\""),
             "{saved}"
         );
     }
