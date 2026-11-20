@@ -222,6 +222,7 @@ impl Workspace {
             Command::ImportObsidian => self.import_obsidian(window, cx),
             Command::ExportMarkdown => self.export(Format::Markdown, window, cx),
             Command::ExportConfluence => self.export(Format::Confluence, window, cx),
+            Command::CopyForConfluence => self.copy_for_confluence(window, cx),
             Command::ExportOkf => self.export_okf(window, cx),
             Command::MarkVerified => self.mark_verified(window, cx),
             Command::NeedsReview => self.open_review(window, cx),

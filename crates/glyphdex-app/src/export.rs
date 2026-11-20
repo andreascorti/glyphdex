@@ -68,6 +68,68 @@ impl Done {
     }
 }
 
+/// HTML for pasting into the Confluence editor, plus what could not be carried.
+pub fn confluence_html(text: &str, stem: &str) -> Result<(String, Vec<Warning>), String> {
+    glyphdex_export::html::build(&Note::parse(text), stem)
+        .map(|h| (h.html, h.warnings))
+        .map_err(|e| format!("Copy failed: {e}"))
+}
+
+/// Status line after a copy.
+pub fn copy_summary(warnings: &[Warning]) -> String {
+    let mut s = String::from("Copied for Confluence: paste with Cmd+V in the editor");
+    if let Some(w) = warnings.first() {
+        let n = warnings.len();
+        s.push_str(&format!(
+            ", {n} warning{}: {}",
+            if n == 1 { "" } else { "s" },
+            w.message
+        ));
+    }
+    s
+}
+
+/// Put `html` on the system clipboard as `public.html`, which is what the
+/// Confluence editor reads when pasting rich content. GPUI's clipboard only
+/// carries plain text and images, so on macOS this goes through `osascript`
+/// (script on stdin, so a large inline PNG never meets the argument limit).
+#[cfg(target_os = "macos")]
+pub fn copy_html(html: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let hex: String = html.bytes().map(|b| format!("{b:02x}")).collect();
+    let script = format!("set the clipboard to \u{ab}data HTML{hex}\u{bb}\n");
+    let mut child = Command::new("osascript")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not run osascript: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("osascript has no stdin")?
+        .write_all(script.as_bytes())
+        .map_err(|e| format!("Could not write to osascript: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("osascript failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not copy: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn copy_html(_html: &str) -> Result<(), String> {
+    Err("Copy for Confluence needs macOS for now".into())
+}
+
 /// One line for the status bar after an OKF bundle export.
 pub fn okf_summary(r: &glyphdex_export::okf::OkfReport) -> String {
     let mut s = format!(

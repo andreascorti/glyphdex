@@ -6,9 +6,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
 use crate::workspace::{
-    CloseTab, ExportConfluence, ExportMarkdown, ExportOkf, FocusSearch, GoHome, InsertDrawing,
-    NavBack, NavForward, NewFolder, NewNote, NextTab, OpenDex, OpenPalette, OpenSettings, PrevTab,
-    RenameNote, ToggleEditMode,
+    CloseTab, CopyForConfluence, ExportConfluence, ExportMarkdown, ExportOkf, FocusSearch, GoHome,
+    InsertDrawing, NavBack, NavForward, NewFolder, NewNote, NextTab, OpenDex, OpenPalette,
+    OpenSettings, PrevTab, RenameNote, ToggleEditMode,
 };
 
 gpui_kit::actions!(
@@ -63,6 +63,7 @@ pub fn install(cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action("Export as Markdown + SVG\u{2026}", ExportMarkdown),
                 MenuItem::action("Export for Confluence\u{2026}", ExportConfluence),
+                MenuItem::action("Copy for Confluence", CopyForConfluence),
                 MenuItem::action("Export OKF Bundle\u{2026}", ExportOkf),
             ],
             disabled: false,

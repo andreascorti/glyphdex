@@ -10,6 +10,7 @@
 
 pub mod adf;
 pub mod diagram;
+pub mod html;
 pub mod okf;
 pub mod svgmd;
 

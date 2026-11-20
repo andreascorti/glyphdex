@@ -75,6 +75,7 @@ gpui_kit::actions!(
         NewFolder,
         ExportMarkdown,
         ExportConfluence,
+        CopyForConfluence,
         ExportOkf,
         OpenSettings,
         OpenDex,
@@ -1421,6 +1422,47 @@ impl Workspace {
         .detach();
     }
 
+    /// Put the open note on the clipboard as HTML the Confluence editor turns
+    /// into native content when pasted, diagrams included as PNG images.
+    pub fn copy_for_confluence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.view, View::Note | View::Canvas) || self.session.rel.is_none() {
+            self.notice = Some("Open a note to copy it".into());
+            cx.notify();
+            return;
+        }
+        self.flush_save(cx);
+        let built = export::confluence_html(
+            &self.session.text,
+            note_ops::stem(self.session.rel.as_deref().unwrap_or_default()),
+        );
+        let (html, warnings) = match built {
+            Ok(b) => b,
+            Err(e) => {
+                self.notice = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let summary = export::copy_summary(&warnings);
+        self.notice = Some("Copying for Confluence\u{2026}".into());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let copied = cx
+                .background_executor()
+                .spawn(async move { export::copy_html(&html) })
+                .await;
+            this.update(cx, |ws, cx| {
+                ws.notice = Some(match copied {
+                    Ok(()) => summary,
+                    Err(e) => e,
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Write the open note, as saved, into a folder inside `dest` and show
     /// it in Finder.
     pub fn export_to(&mut self, dest: &std::path::Path, format: Format, cx: &mut Context<Self>) {
@@ -2050,6 +2092,16 @@ impl Workspace {
                                     let ws_okf = ws.clone();
                                     menu.item(item(Format::Markdown))
                                         .item(item(Format::Confluence))
+                                        .item({
+                                            let ws = ws.clone();
+                                            PopupMenuItem::new("Copy for Confluence").on_click(
+                                                move |_, window, cx| {
+                                                    ws.update(cx, |w, cx| {
+                                                        w.copy_for_confluence(window, cx)
+                                                    })
+                                                },
+                                            )
+                                        })
                                         .item(
                                             PopupMenuItem::new("OKF bundle (whole dex)\u{2026}")
                                                 .on_click(move |_, window, cx| {
@@ -2433,6 +2485,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ExportConfluence, window, cx| {
                 this.export(Format::Confluence, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CopyForConfluence, window, cx| {
+                this.copy_for_confluence(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ExportOkf, window, cx| this.export_okf(window, cx)))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
