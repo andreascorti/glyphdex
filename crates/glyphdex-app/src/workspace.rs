@@ -15,6 +15,7 @@ use glyphdex_core::{
     vault::{NoteFile, TreeKind, TreeNode, VaultEvent, VaultWatcher},
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::*,
@@ -51,6 +52,7 @@ mod nav_rail;
 mod okf_review;
 mod okf_verify;
 mod okf_view;
+mod outline_view;
 mod palette_view;
 mod settings_view;
 mod suggestions_view;
@@ -338,6 +340,13 @@ pub struct Workspace {
     tree_scroll: ScrollHandle,
     /// Scroll position of the Preview, kept across re-renders of the note.
     preview_scroll: ScrollHandle,
+    /// Window bounds of the rendered note body in the Preview, measured each
+    /// frame, so the outline knows where it starts and how tall it is apart
+    /// from the blocks the app adds around it.
+    outline_panel: crate::outline::Panel,
+    /// Scroll movement the section tooltip reacts to.
+    scroll_tip: std::cell::RefCell<outline_view::TipState>,
+    preview_body: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// Where each note was left (scroll and caret), so coming back to a tab
     /// or a note shows it as it was.
     view_memory: std::collections::HashMap<String, NoteView>,
@@ -642,6 +651,9 @@ impl Workspace {
             tree_cursor: None,
             tree_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
+            preview_body: Default::default(),
+            outline_panel: Default::default(),
+            scroll_tip: Default::default(),
             view_memory: Default::default(),
             tree_reveal: Default::default(),
             tree_focus: cx.focus_handle(),
@@ -2159,7 +2171,7 @@ impl Workspace {
         }
     }
 
-    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_preview(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let n = &self.note;
         let this = cx.entity();
@@ -2184,9 +2196,16 @@ impl Workspace {
                 this.update(cx, |ws, cx| ws.toggle_task_at(start, checked, window, cx));
             });
 
-        let mut col = div()
-            .max_w(px(crate::canvas_plugin::READING_WIDTH))
-            .child(view);
+        let measured = self.preview_body.clone();
+        let mut col = div().max_w(px(crate::canvas_plugin::READING_WIDTH)).child(
+            div().relative().child(view).child(
+                // `inset_0`: an absolute child without an offset sits where
+                // it would in the flow, i.e. below the view, not over it.
+                canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            ),
+        );
         if !n.problems.is_empty() {
             col = col.child(
                 div()
@@ -2234,14 +2253,31 @@ impl Workspace {
         if let Some(local) = self.render_local_graph(cx) {
             col = col.child(local);
         }
+        // The scroll area and, over it, an overlay scrollbar bound to the same
+        // handle that remembers the position per tab. Hidden until the note
+        // scrolls or the pointer reaches it.
         div()
-            .id("preview")
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.preview_scroll)
-            .p_8()
-            .child(col)
+            .child(
+                div()
+                    .id("preview")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.preview_scroll)
+                    .p_8()
+                    .child(col),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.preview_scroll)
+                        .id("preview-scrollbar")
+                        .mode(ScrollbarMode::Hover)
+                        .viewport_from_layout(),
+                ),
+            )
+            .children(self.render_section_tip(window, cx))
     }
 
     fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2289,9 +2325,16 @@ impl Render for Workspace {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .flex_col()
-                .child(self.render_title(cx))
-                .child(self.render_preview(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(self.render_title(cx))
+                        .child(self.render_preview(window, cx)),
+                )
+                .children(self.render_outline(window, cx))
                 .into_any_element(),
             (View::Note, Mode::Edit) if self.config.edit_mode == EditMode::Blocks => div()
                 .flex_1()
@@ -2305,9 +2348,23 @@ impl Render for Workspace {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .flex_col()
-                .child(self.render_title(cx))
-                .child(div().flex_1().min_h_0().child(self.live_editor.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(self.render_title(cx))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .child(self.live_editor.clone())
+                                .children(self.render_section_tip(window, cx)),
+                        ),
+                )
+                .children(self.render_outline(window, cx))
                 .into_any_element(),
             (View::Note, Mode::Edit) => div()
                 .flex_1()
@@ -2323,7 +2380,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(editor.clone())
                     .into_any_element(),
-                None => self.render_preview(cx).into_any_element(),
+                None => self.render_preview(window, cx).into_any_element(),
             },
         };
         div()
@@ -2393,7 +2450,7 @@ impl Render for Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .children(self.render_tab_strip(cx))
+                    .children(self.render_tab_strip(window, cx))
                     .child(self.render_header(cx))
                     .child(body),
             )
@@ -5318,6 +5375,189 @@ mod ui_tests {
         }
         let back = cx.update(|cx| ed.read(cx).scroll_for_test());
         assert_eq!(back, a_scroll, "a.md is where it was left");
+    }
+
+    #[gpui_kit::test]
+    fn the_live_editor_scrollbar_handle_scrolls_and_the_outline_follows(cx: &mut TestAppContext) {
+        let mut note = String::from("# Top\n");
+        for i in 0..300 {
+            note.push_str(&format!("line {i}\n"));
+            if i == 150 {
+                note.push_str("## Middle\n");
+            }
+        }
+        let f = open_drawn(cx, "outline1", &[("n.md", &note)]);
+        let ed = live_editor(cx, &f);
+        let mirror = cx.update(|cx| ed.read(cx).mirror());
+        let (_, max) = mirror.scroll_and_max();
+        assert!(max > px(500.0), "content is taller than the view: {max:?}");
+        // What a thumb drag does: set the offset through the handle.
+        use gpui_kit::component::scroll::ScrollbarHandle as _;
+        mirror.set_offset(point(px(0.0), px(-200.0)));
+        draw(cx, &f);
+        assert_eq!(cx.update(|cx| ed.read(cx).scroll_for_test()), px(200.0));
+        // The heading offsets come from the laid out lines.
+        let hs = crate::outline::headings(&note);
+        let mid = mirror.line_top(hs[1].line).expect("laid out");
+        assert!(mid > px(1000.0), "{mid:?}");
+        // Clicking the outline entry scrolls the editor there.
+        with_ws(cx, &f, |ws, _, cx| ws.scroll_note_to(f32::from(mid), cx));
+        draw(cx, &f);
+        let got = cx.update(|cx| ed.read(cx).scroll_for_test());
+        assert!(
+            (f32::from(got) - (f32::from(mid) - 8.0)).abs() < 1.0,
+            "{got:?}"
+        );
+    }
+
+    /// Eight sections of thirty paragraphs, and a note linking to it so the
+    /// page carries a "Linked from" block the markdown does not contain.
+    fn sectioned_note() -> String {
+        let mut note = String::from("---\ntitle: Long\ntags: [a]\n---\n\n");
+        for s in 0..8 {
+            note.push_str(&format!("## Section {s}\n\n"));
+            note.push_str("```rust\nlet a = 1;\n# not a heading\n```\n\n- one\n- two\n\n");
+            for i in 0..30 {
+                note.push_str(&format!("Paragraph {s}-{i}\n\n"));
+            }
+        }
+        note
+    }
+
+    /// The spy's view of the page: the active heading and whether the tooltip
+    /// is up, read after a frame.
+    fn spy_now(cx: &mut TestAppContext, f: &Fixture) -> (Option<usize>, Option<String>, bool) {
+        with_ws(cx, f, |ws, _, cx| {
+            let s = ws.outline_spy(cx).expect("spy");
+            let at = crate::outline::active(&s.offsets, s.scroll, s.max_scroll);
+            let tip = {
+                let t = ws.scroll_tip.borrow();
+                let now = std::time::Instant::now();
+                match (t.burst(), t.last()) {
+                    (Some(b), Some(l)) => {
+                        crate::outline::tip_alpha((now - b).as_secs_f32(), (now - l).as_secs_f32())
+                            > 0.0
+                    }
+                    _ => false,
+                }
+            };
+            (at, at.map(|i| s.headings[i].text.clone()), tip)
+        })
+    }
+
+    /// Scroll to `y`, drawing a frame after a short pause, the way a wheel
+    /// delivers several events.
+    fn scroll_with(cx: &mut TestAppContext, f: &Fixture, set: &dyn Fn(&mut TestAppContext, f32)) {
+        for y in [900.0, 1000.0, 1100.0] {
+            set(cx, y);
+            draw(cx, f);
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn preview_spy_follows_the_scroll_and_the_tooltip_fades(cx: &mut TestAppContext) {
+        let note = sectioned_note();
+        let f = setup(
+            cx,
+            "spy-preview",
+            &[("n.md", &note), ("m.md", "see [[n]]\n")],
+        );
+        with_ws(cx, &f, |ws, window, cx| ws.open_path("n.md", window, cx));
+        for _ in 0..3 {
+            draw(cx, &f);
+        }
+        let handle = with_ws(cx, &f, |ws, _, _| ws.preview_scroll.clone());
+        assert_eq!(spy_now(cx, &f).0, None, "above the first heading");
+        // Scroll to the middle of the fourth section.
+        let offsets = with_ws(cx, &f, |ws, _, cx| ws.outline_spy(cx).unwrap().offsets);
+        let mid = (offsets[3] + offsets[4]) / 2.0;
+        assert!(
+            offsets[3] > 1000.0 && offsets[3] < offsets[4],
+            "{offsets:?}"
+        );
+        let h = handle.clone();
+        scroll_with(cx, &f, &move |_, y| {
+            h.set_offset(point(px(0.0), px(-(mid - 200.0 + y / 10.0))))
+        });
+        let (at, text, tip) = spy_now(cx, &f);
+        assert_eq!(text.as_deref(), Some("Section 3"), "active {at:?}");
+        assert!(tip, "the tooltip is up while the note scrolls");
+        std::thread::sleep(std::time::Duration::from_millis(1400));
+        draw(cx, &f);
+        assert!(!spy_now(cx, &f).2, "the tooltip faded out");
+        // A real wheel event reaches the tooltip without any help from us.
+        cx.update_window(f.window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(700.0), px(500.0)),
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        draw(cx, &f);
+        assert!(spy_now(cx, &f).2, "a wheel event raises the tooltip");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_spy_follows_the_scroll_and_the_tooltip_fades(cx: &mut TestAppContext) {
+        let note = sectioned_note();
+        let f = open_drawn(cx, "spy-live", &[("n.md", &note)]);
+        let ed = live_editor(cx, &f);
+        let mirror = cx.update(|cx| ed.read(cx).mirror());
+        use gpui_kit::component::scroll::ScrollbarHandle as _;
+        let offsets = with_ws(cx, &f, |ws, _, cx| ws.outline_spy(cx).unwrap().offsets);
+        assert!(
+            offsets[3] > 1000.0 && offsets[3] < offsets[4],
+            "{offsets:?}"
+        );
+        let mid = (offsets[3] + offsets[4]) / 2.0;
+        let m = mirror.clone();
+        scroll_with(cx, &f, &move |_, y| {
+            m.set_offset(point(px(0.0), px(-(mid - 200.0 + y / 10.0))))
+        });
+        let (at, text, tip) = spy_now(cx, &f);
+        assert_eq!(text.as_deref(), Some("Section 3"), "active {at:?}");
+        assert!(tip, "the tooltip is up while the note scrolls");
+        std::thread::sleep(std::time::Duration::from_millis(1400));
+        draw(cx, &f);
+        assert!(!spy_now(cx, &f).2, "the tooltip faded out");
+        // A real wheel event reaches the tooltip without any help from us.
+        cx.update_window(f.window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(700.0), px(500.0)),
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        draw(cx, &f);
+        assert!(spy_now(cx, &f).2, "a wheel event raises the tooltip");
+    }
+
+    #[gpui_kit::test]
+    fn the_outline_is_collapsed_by_default_and_takes_no_room(cx: &mut TestAppContext) {
+        let f = open_drawn(cx, "outline2", &[("n.md", "# A\ntext\n## B\nmore\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            assert!(!ws.outline_panel.open);
+            assert!(
+                ws.render_outline(window, cx).is_none(),
+                "no panel, no handle"
+            );
+            ws.outline_panel.toggle();
+            ws.outline_panel.toggle();
+            assert!(ws.render_outline(window, cx).is_none());
+        });
     }
 
     #[gpui_kit::test]

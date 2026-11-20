@@ -19,6 +19,7 @@ mod block_layout;
 mod element;
 mod images;
 mod layout;
+mod mirror;
 mod popup;
 
 use std::{
@@ -37,6 +38,7 @@ use glyphdex_live::{
     motions,
 };
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::*;
 
 use layout::{Cached, Env, Look};
@@ -212,6 +214,8 @@ struct Hit {
 }
 
 pub struct LiveEditor {
+    /// Scroll geometry for the scrollbar and the outline.
+    mirror: mirror::ScrollMirror,
     focus: FocusHandle,
     buf: Buffer,
     infos: Vec<LineInfo>,
@@ -285,6 +289,7 @@ impl LiveEditor {
             goal_x: None,
             snapshot: None,
             width: px(600.0),
+            mirror: Default::default(),
             viewport: px(600.0),
             selecting: false,
             unit: None,
@@ -308,6 +313,11 @@ impl LiveEditor {
 
     pub fn text(&self) -> &str {
         self.buf.text()
+    }
+
+    /// The scroll geometry shared with the scrollbar and the outline.
+    pub fn mirror(&self) -> mirror::ScrollMirror {
+        self.mirror.clone()
     }
 
     /// The caret (selection head), a byte offset.
@@ -1298,6 +1308,7 @@ impl Render for LiveEditor {
                 CursorStyle::IBeam
             })
             .size_full()
+            .relative()
             .overflow_hidden()
             .on_action(cx.listener(|this, _: &Backspace, w, cx| this.backspace(w, cx)))
             .on_action(cx.listener(|this, _: &Delete, w, cx| this.delete_forward(w, cx)))
@@ -1402,6 +1413,14 @@ impl Render for LiveEditor {
             .child(element::LiveElement {
                 editor: cx.entity(),
             })
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.mirror)
+                        .id("live-scrollbar")
+                        .mode(ScrollbarMode::Hover)
+                        .viewport_from_layout(),
+                ),
+            )
     }
 }
 

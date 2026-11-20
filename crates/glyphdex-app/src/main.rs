@@ -29,6 +29,7 @@ mod import;
 mod live_editor;
 mod live_preview;
 mod menubar_launch;
+mod outline;
 mod palette;
 mod session;
 mod suggestions;

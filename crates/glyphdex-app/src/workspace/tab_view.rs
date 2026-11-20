@@ -91,7 +91,11 @@ impl Workspace {
 
     /// The row of tabs with back and forward buttons; `None` before the
     /// first note is opened.
-    pub(super) fn render_tab_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_tab_strip(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.tabs.is_empty() {
             return None;
         }
@@ -197,6 +201,10 @@ impl Workspace {
                     ),
             );
         }
+        // Pushed to the right end: the outline toggle.
+        strip = strip
+            .child(div().flex_1())
+            .children(self.render_outline_toggle(window, cx));
         Some(strip.into_any_element())
     }
 }

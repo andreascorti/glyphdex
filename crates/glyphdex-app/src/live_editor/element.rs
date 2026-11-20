@@ -382,6 +382,10 @@ impl LiveEditor {
         let n = self.infos.len();
         let viewport = self.viewport;
         self.start_blink(window, cx);
+        if let Some(y) = self.mirror.take_pending() {
+            self.scroll = y;
+            self.scroll_to_caret = false;
+        }
         self.autoscroll(window, cx);
 
         self.env.draw = true;
@@ -483,6 +487,8 @@ impl LiveEditor {
             }
         }
         self.visible = first..last + 1;
+        self.mirror
+            .publish(bounds, self.scroll, t[n] + px(PAD_BOTTOM + PAD_TOP), &t);
 
         // Measure the rest within a budget so heights become exact.
         if self.unmeasured {
