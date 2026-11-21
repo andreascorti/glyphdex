@@ -15,12 +15,13 @@ A custom G rune that combines a glyph or inscription mark, a personal knowledge 
 | `logo/glyphdex-symbol-256/512/1024/2048.png` | transparent symbol exports |
 | `logo/glyphdex-wordmark.svg`, `.png` | website headers and marketing |
 | `app-icon/Glyphdex-AppIcon-1024.png` | 1024 px macOS icon source |
-| `app-icon/Glyphdex.iconset/` | macOS icon set; `scripts/bundle-macos.sh` builds `Glyphdex.icns` from it with `iconutil` |
+| `app-icon/Glyphdex.iconset/` | macOS icon exports; `scripts/png-to-icns.py` packages canonical sizes into `Glyphdex.icns` |
 | `web/` | favicons, `glyphdex-mark.svg`, `site.webmanifest` for a future website |
 
 ## How the app and the build use them
 
-- **Dock and Finder icon:** `scripts/bundle-macos.sh` runs `iconutil -c icns assets/app-icon/Glyphdex.iconset` into the app bundle.
+- **Dock and Finder icon:** `scripts/bundle-macos.sh` packages the supplied PNG sizes into an ICNS file in the app bundle. The iconset also contains noncanonical legacy sizes, so the build selects standard macOS sizes directly instead of passing the folder to `iconutil`.
+- **Menu bar helper:** the release bundle nests `Glyphdex Menu.app` under `Glyphdex.app/Contents/Helpers`; the main app starts it automatically. Its status item uses the supplied monochrome template image at `crates/glyphdex-menubar/assets/menubarTemplate@2x.png`, which macOS tints for the current menu bar appearance.
 - **Sidebar mark:** `crates/glyphdex-app/assets/brand/glyphdex-symbol-48.png`, exported from `logo/glyphdex-symbol.svg` at 48 px and shown at 24 px (retina 2x):
   ```
   rsvg-convert -w 48 -h 48 assets/logo/glyphdex-symbol.svg -o crates/glyphdex-app/assets/brand/glyphdex-symbol-48.png

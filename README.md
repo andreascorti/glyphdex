@@ -67,13 +67,20 @@ Most logic sits in pure modules with unit tests, and the app wiring is covered b
 Requirements: macOS 13+ and Xcode command line tools. The Rust toolchain is pinned in `rust-toolchain.toml` (1.100.0), so rustup installs it on the first build.
 
 ```bash
-# Build the app and the menu bar helper as .app bundles in target/bundle/
+# Build Glyphdex.app with its menu bar helper nested in the app bundle
 scripts/bundle-macos.sh            # release; pass "debug" for a debug build
+scripts/build-dmg-macos.sh         # release; creates a DMG under target/distribution/
+
+# Optional: build the helper as a separate .app bundle
 scripts/bundle-menubar-macos.sh
 
 # Run on a dex (or with no argument: the dex chosen in Settings)
 ./target/bundle/Glyphdex.app/Contents/MacOS/glyphdex ~/path/to/dex
 ```
+
+`Glyphdex.app` starts its bundled menu bar helper automatically. Build the separate helper bundle only when you want to launch it on its own.
+
+The DMG script creates a drag-and-drop image with an Applications shortcut. The DMG is a build artifact, not a source file to commit; attach versioned DMGs to GitHub Releases. For public distribution, set `DEVELOPER_ID_APPLICATION` to a Developer ID Application identity, then notarize and staple the DMG.
 
 To start from an Obsidian vault, use Settings, then "Create dex from an Obsidian vault". The vault is only read. Everything is copied into a new folder, drawings are converted, and creation dates are kept. From the terminal:
 

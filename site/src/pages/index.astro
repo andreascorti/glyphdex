@@ -1,0 +1,55 @@
+---
+import Base from '../layouts/Base.astro';
+---
+<Base>
+  <section class="wrap hero">
+    <div class="hero-copy">
+      <img class="hero-logo" src="/glyphdex.svg" alt="Glyphdex logo" />
+      <div class="eyebrow">A local-first workspace for macOS</div>
+      <h1>Your ideas, <span class="accent">connected.</span><br />Your files, still yours.</h1>
+      <p>Notes, hand-drawn diagrams, tasks and AI agents in one native workspace. Glyphdex keeps everything in plain files on your Mac, where you can read, edit and move them whenever you want.</p>
+      <div class="hero-actions"><a class="button" href="https://github.com/andreascorti/glyphdex/releases/latest">Download for macOS <span>↗</span></a><a class="button secondary" href="/docs/">Explore the docs</a></div>
+      <div class="mono hero-note">MACOS · MARKDOWN FILES · NO ACCOUNT REQUIRED</div>
+    </div>
+    <div class="hero-visual">
+      <figure class="app-shot hero-shot">
+        <img src="/screenshots/glyphdex-note.webp" alt="Glyphdex showing a linked Markdown note with a hand-drawn diagram and tasks" fetchpriority="high" />
+        <figcaption><span>NOTES + CANVAS</span><span>Real app screenshot</span></figcaption>
+      </figure>
+    </div>
+  </section>
+  <section class="product-preview section" aria-labelledby="home-preview-title">
+    <div class="wrap preview-layout">
+      <div class="preview-copy">
+        <div class="section-index">01 / A working home</div>
+        <h2 id="home-preview-title">A clear next step, <span class="accent">every day.</span></h2>
+        <p>Glyphdex brings tasks from across your notes into one view, alongside recently edited work and a quiet activity trail. Your plans stay attached to the ideas behind them.</p>
+        <div class="mono">TASKS · ACTIVITY · RECENT NOTES</div>
+      </div>
+      <figure class="app-shot dashboard-shot">
+        <img src="/screenshots/glyphdex-home.webp" alt="Glyphdex Home showing dated tasks, recent notes, and the activity calendar" loading="lazy" />
+        <figcaption><span>HOME + TASKS</span><span>Real app screenshot</span></figcaption>
+      </figure>
+    </div>
+  </section>
+  <section id="features" class="section"><div class="wrap"><div class="section-head"><div class="section-index">02 / The workspace</div><h2>More than a place to <span class="accent">store words.</span></h2><p>Writing is where the work begins. Glyphdex helps you see the connections, make the next move, and bring an assistant into the process.</p></div>
+    <div class="grid feature-grid">
+      <article class="card"><div class="card-icon">▱ 01</div><h3>Notes that stay readable</h3><p>A focused Markdown editor with wikilinks, backlinks, fast search and a keyboard-first command palette. The files remain ordinary Markdown.</p></article>
+      <article class="card"><div class="card-icon">⌘ 02</div><h3>Diagrams in context</h3><p>Draw boxes-and-arrows directly inside a note. Keep the reasoning beside the words, and bring compatible Excalidraw drawings along.</p></article>
+      <article class="card"><div class="card-icon">✓ 03</div><h3>Tasks across your notes</h3><p>Write tasks where they make sense. Home gathers what is overdue, due today, coming this week and waiting for later.</p></article>
+      <article class="card"><div class="card-icon">◌ 04</div><h3>A map of what you know</h3><p>Explore connected ideas, gaps and clusters. Review suggested links before they become part of your knowledge graph.</p></article>
+      <article class="card"><div class="card-icon">⌁ 05</div><h3>Agents with boundaries</h3><p>Connect an MCP-compatible assistant to search and create notes, tasks and diagrams. Agent changes are proposals you control.</p></article>
+      <article class="card"><div class="card-icon">⇧ 06</div><h3>Take your work elsewhere</h3><p>Export to Markdown and SVG, Confluence, or Open Knowledge Format. Your source files stay usable in other tools.</p></article>
+    </div>
+  </div></section>
+  <section id="principles" class="section"><div class="wrap split"><div><div class="section-index">03 / Why Glyphdex</div><h2>Useful software should leave you <span class="accent">in control.</span></h2><p>Glyphdex began with a question: what if the notes, diagrams and tasks you use every day worked together, while your work stayed readable outside the app?</p><p>It is built around a local folder of Markdown files. No cloud account is required. Search and graph indexes can be rebuilt, and diagrams live alongside the note that explains them.</p><p>The first audience is people who think through technical ideas: developers, architects, researchers and anyone who wants an assistant to work with their notes without giving up control of them.</p></div><div class="quote">“Your notes should be yours in practice, not just in the privacy policy.”<div class="smallprint" style="margin-top:24px">The files are the product’s foundation, not an export format.</div></div></div></section>
+  <section class="section"><div class="wrap"><div class="section-head"><div class="section-index">04 / Principles</div><h2>Designed around <span class="accent">ownership.</span></h2></div><div class="grid principles">
+    <article class="card"><div class="number">01 — LOCAL FIRST</div><h3>Your dex is a folder</h3><p>Markdown files are the source of truth. There is no required server, proprietary cloud database or account.</p></article>
+    <article class="card"><div class="number">02 — SAFE BY DEFAULT</div><h3>Changes stay reviewable</h3><p>Atomic writes, conflict protection, Trash for deletions, and explicit review for agent and graph suggestions.</p></article>
+    <article class="card"><div class="number">03 — OPEN EDGES</div><h3>Keep your options</h3><p>Use your files in Obsidian or another editor. Export your work to formats made for sharing and reuse.</p></article>
+  </div></div></section>
+  <section class="section"><div class="wrap"><div class="section-head"><div class="section-index">05 / Documentation</div><h2>Understand how it <span class="accent">works.</span></h2><p>Product guides and technical notes for people evaluating Glyphdex, using it, or building on its file format.</p></div><div class="docs-list">
+    <a class="doc-link" href="/docs/#getting-started"><span>Getting started<small>macOS requirements, build and first dex</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href="/docs/#your-data"><span>Your data and privacy<small>Files, local indexes and safety behavior</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href="/docs/#features"><span>Features and workflows<small>Editor, drawings, tasks and graph</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href="/docs/#agents"><span>Agents and MCP<small>Connect an assistant with review controls</small></span><span class="arrow-link">↗</span></a>
+  </div></div></section>
+  <section id="download" class="section"><div class="wrap"><div class="signup"><div><div class="section-index">06 / Download</div><h2>Get Glyphdex for macOS.</h2><p>Glyphdex is distributed as a disk image. Open the DMG, drag Glyphdex to Applications, then launch it and choose your dex.</p></div><a class="button" href="https://github.com/andreascorti/glyphdex/releases/latest">View releases <span>↗</span></a></div><p class="smallprint" style="margin:16px 4px 0">The DMG will be attached to each version on GitHub Releases.</p></div></section>
+</Base>
