@@ -73,7 +73,7 @@ sources:
 
 - A "Mark as verified" command on the open note writes `verified: [{by: human:<id>, at: ...}]`. The id comes from a Settings field.
 - This is a user action on a note the user chose, so writing frontmatter there is acceptable. It uses the same safe write as other edits and one undo step.
-- The knowledge graph review queue (docs/integrations/16-knowledge-graph-plan) becomes the verification step: accepting an agent proposal records the quoted evidence as a source on the target and the accepting human as verifier of that link.
+- The knowledge graph review queue (docs/16) becomes the verification step: accepting an agent proposal records the quoted evidence as a source on the target and the accepting human as verifier of that link.
 - A "Needs review" list shows drafts and notes past `stale_after`.
 
 ### 4. Export: "Export OKF bundle"
@@ -95,7 +95,7 @@ A new export backend next to Markdown and Confluence. It writes a separate folde
 - `okf_read(note)`: the note as an OKF concept (derived frontmatter plus body with translated links). Read only.
 - `okf_export(destination)`: not exposed. Export stays a user action in the app, since it writes files.
 - Existing write tools gain the optional `agent` argument described in section 2.
-- The "folders agents may not read" setting from docs/integrations/16-knowledge-graph-plan applies to these tools too.
+- The "folders agents may not read" setting from docs/16 applies to these tools too.
 
 ## Phases
 

@@ -1,4 +1,4 @@
-//! The Suggestions view (docs/integrations/16-knowledge-graph-plan feature 6): the review queue of proposed
+//! The Suggestions view (docs/16 feature 6): the review queue of proposed
 //! links and related notes. The pure parts (finding, filtering, planning an
 //! accept, undo on disk) are in `crate::suggestions`; this file holds the
 //! state, the actions on the workspace and the drawing.

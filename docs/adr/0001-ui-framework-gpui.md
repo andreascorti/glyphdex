@@ -58,12 +58,12 @@ GPUI, with a Rust core.
 ## Consequences
 
 - Highest quality and lowest power, at the cost of effort and a thin ecosystem.
-- The drawer is a from-scratch build (see `../technical/04-diagram-engine.md`).
+- The drawer is a from-scratch build (see `04-diagram-engine.md`).
 - Honest caveat: a large share of the battery win comes not from Rust but from not running the timer-based plugins the user never used. GPUI earns the rest plus an owned product.
 
 ## Spike evidence (2026-11-13)
 
-A viability spike (see `../history/research/gpui-viability-spike.md`) confirmed GPUI builds and renders on the user's Mac: both the `gpui-standalone` fork and canonical Zed `gpui` compiled their full trees (Metal platform + shaders) cleanly. Capability risk is low.
+A viability spike (see `history/research/gpui-viability-spike.md`) confirmed GPUI builds and renders on the user's Mac: both the `gpui-standalone` fork and canonical Zed `gpui` compiled their full trees (Metal platform + shaders) cleanly. Capability risk is low.
 
 Distribution risk is real and now evidenced, not assumed:
 - No clean published crate; the canonical path is a git dependency on the Zed monorepo (a moving target), plus several third-party snapshot forks. Maintainers reportedly paused community-facing GPUI work in early 2026.

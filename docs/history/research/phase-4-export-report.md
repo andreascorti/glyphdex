@@ -30,6 +30,6 @@ Real drawing `assets/uicortex-hld.excalidraw.md` (64 elements) loaded via glyphd
 
 ## ADR notes
 - ADR 0006 says "paste or file" but ADF media cannot be pasted without an uploaded attachment id; the PNG plus manifest placeholder step is mandatory, not optional. Worth stating.
-- ADR 0003 and docs/technical/03-note-model.md says nothing about removing the `canvases:` payload from the export; implemented as drop. Also unspecified: SVG file naming (`stem-id.svg`) and unrendered or missing payloads (left as the placeholder plus a warning).
-- docs/integrations/09-export-backends.md table maps wikilinks to "page link if a mapping exists"; no mapping exists yet, so always plain text.
+- ADR 0003 and docs/03 say nothing about removing the `canvases:` payload from the export; implemented as drop. Also unspecified: SVG file naming (`stem-id.svg`) and unrendered or missing payloads (left as the placeholder plus a warning).
+- docs/09 table maps wikilinks to "page link if a mapping exists"; no mapping exists yet, so always plain text.
 - ADF has no place for note frontmatter title; it is not exported.

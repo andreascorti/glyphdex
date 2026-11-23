@@ -21,7 +21,7 @@ That glyphdex can open the user's real diagrams and let him edit and save them n
 
 At M4 there is already a usable diagram editor and a real verdict. M5 and M6 turn it into the notes app. M7 adds the Home dashboard, which is the user's actual daily entry point.
 
-Baseline requirements from `../product/12-requirements.md` (undo/redo, themes, panes, command palette, crash recovery) are woven across M5 to M7, not a separate milestone.
+Baseline requirements from `12-requirements.md` (undo/redo, themes, panes, command palette, crash recovery) are woven across M5 to M7, not a separate milestone.
 
 ## Explicitly post-MVP
 

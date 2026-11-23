@@ -33,7 +33,7 @@ Folders listed in Glyphdex Settings (Knowledge, "Folders agents must not read", 
 
 ## Graph tools
 
-The graph tools work on wikilinks and embeds (folders and tags are not edges). Results are compact tab separated tables, at most 100 rows. The graph, similarity index and mention finder are cached in the server and rebuilt when a visible note is added, removed or changed. `graph_propose` takes `kind` (`link`, `related`, `tag`, `entity`), `source`, `target`, `evidence`, `confidence` (0 to 1), `model`, optional `agent` and `reason`, and validates like the Glyphdex review queue: refusals come back as text with a hint. No tool edits a note's links. The mapping workflow is in `docs/integrations/18-graph-mapping.md` and `scripts/graph-mapping/`.
+The graph tools work on wikilinks and embeds (folders and tags are not edges). Results are compact tab separated tables, at most 100 rows. The graph, similarity index and mention finder are cached in the server and rebuilt when a visible note is added, removed or changed. `graph_propose` takes `kind` (`link`, `related`, `tag`, `entity`), `source`, `target`, `evidence`, `confidence` (0 to 1), `model`, optional `agent` and `reason`, and validates like the Glyphdex review queue: refusals come back as text with a hint. No tool edits a note's links. The mapping workflow is in `docs/18-graph-mapping.md` and `scripts/graph-mapping/`.
 
 ## Provenance (OKF)
 

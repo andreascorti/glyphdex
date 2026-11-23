@@ -1,4 +1,4 @@
-//! The graph tools (docs/integrations/16-knowledge-graph-plan "Agents", docs/integrations/18-graph-mapping.md): four read
+//! The graph tools (docs/16 "Agents", docs/18-graph-mapping.md): four read
 //! tools over the link graph, `graph_propose` (the only write of the family,
 //! it appends a validated proposal and never touches a note) and the two
 //! mapping tools. Results are compact tab separated text, deterministic, and

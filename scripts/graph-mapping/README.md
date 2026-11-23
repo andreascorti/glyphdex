@@ -1,6 +1,6 @@
 # Graph mapping run
 
-Agents propose connections between notes; the user reviews them in Glyphdex. Design: `docs/integrations/18-graph-mapping.md`.
+Agents propose connections between notes; the user reviews them in Glyphdex. Design: `docs/18-graph-mapping.md`.
 
 Prerequisites: the `glyphdex-mcp` server is available to the Kiro Crew workers (`--dex <path>`, without `--read-only`, since `graph_propose` and `graph_mapping_mark` write). Folders the user keeps private are set in Glyphdex Settings (Knowledge) or with `--blocked-folder <path>`.
 

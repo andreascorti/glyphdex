@@ -29,7 +29,7 @@ Dependencies: `glyphdex-app` depends on `gpui-kit` (pins GPUI). `glyphdex-core` 
 ### Phase 0: skeleton and the stack (de-risk the integration) - DONE 2026-11-16
 - Cargo workspace with one member for now (`glyphdex-app`); the other crates arrive in their own phases rather than as empty shells. `gpui-kit` pinned to `=0.9.1` in `[workspace.dependencies]`.
 - `glyphdex-app`: a window via gpui-component rendering the markdown `TextView` on a hardcoded sample note (`crates/glyphdex-app/assets/sample-note.md`), light/dark synced to the OS via `Theme::sync_system_appearance`.
-- `scripts/bundle-macos.sh` builds `Glyphdex.icns` from the app icon set (now `assets/app-icon/Glyphdex.iconset`, see `../project/14-brand-assets.md`) and assembles `target/bundle/Glyphdex.app` with the icon.
+- `scripts/bundle-macos.sh` builds `Glyphdex.icns` from the app icon set (now `assets/app-icon/Glyphdex.iconset`, see `14-brand-assets.md`) and assembles `target/bundle/Glyphdex.app` with the icon.
 - Toolchain finding: gpui-kit 0.9.1 (`gpui-pre-macos 0.3.12`) does not compile on Rust 1.96 (`Option::map_or_default` was unstable). `rust-toolchain.toml` pins 1.100.0 for this project only; the global default is untouched. No MSRV is declared upstream, so expect this to recur on gpui-kit upgrades.
 - Verified: `cargo build`, `cargo fmt --check`, `cargo clippy -D warnings` clean; the app bundle launches, stays up, and opens a 1536x1128 window; bundle Info.plist valid, icns valid, ad-hoc signed. NOT verified by the agent: rendered pixels and the Dock icon (macOS privacy blocks agent screenshots); the user confirms visually.
 - Acceptance: the app opens with the Glyphdex icon in the Dock, shows styled markdown, light/dark follows the OS.

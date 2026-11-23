@@ -1,7 +1,7 @@
 //! OKF (Open Knowledge Format v0.2) support: a pure, on demand view of dex
 //! notes as OKF concepts, link translation, the provenance sidecar, `index.md`
 //! and `log.md` rendering, a conformance checker and trust helpers.
-//! See `docs/integrations/17-okf-plan.md`. Nothing here ever rewrites a note.
+//! See `docs/17-okf-plan.md`. Nothing here ever rewrites a note.
 
 pub mod check;
 pub mod concept;

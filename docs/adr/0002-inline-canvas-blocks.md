@@ -45,6 +45,6 @@ Inline placement with a segregated payload. A one-line `{canvas: id}` placeholde
 
 ## Consequences
 
-- The note format must define the placeholder and the payload region (see `../technical/03-note-model.md`).
+- The note format must define the placeholder and the payload region (see `03-note-model.md`).
 - Measured data supports this: gzip crushes the JSON ~6:1, so the concern is prose readability and diff noise, not storage. Segregation fixes exactly that.
 - This mirrors how text-sourced diagrams (Mermaid) already feel lean, resolving the user's original complaint.

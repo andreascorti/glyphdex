@@ -1,4 +1,4 @@
-//! Mapping plan and state for the agent mapping run (docs/integrations/18-graph-mapping.md).
+//! Mapping plan and state for the agent mapping run (docs/18-graph-mapping.md).
 //!
 //! The planner groups the notes into at most `max_jobs` jobs by folder. The
 //! grouping is computed over ALL visible notes, then reduced to the notes that

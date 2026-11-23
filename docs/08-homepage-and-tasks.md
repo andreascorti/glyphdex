@@ -30,7 +30,7 @@ The user's real syntax uses date markers (📅 due, ⏳ scheduled) and priority 
 
 ## Dashboard blocks are just another block type
 
-A task-query block and a contribution-graph block are read-only computed blocks, alongside markdown and canvas (see `../technical/03-note-model.md`). Conceptually like Mermaid: a small spec in the note, rendered by an engine. The task-query block runs a query against SQLite and renders the result; the contribution-graph block runs an activity query and renders a heatmap. The document model already handles this; a block is a block.
+A task-query block and a contribution-graph block are read-only computed blocks, alongside markdown and canvas (see `03-note-model.md`). Conceptually like Mermaid: a small spec in the note, rendered by an engine. The task-query block runs a query against SQLite and renders the result; the contribution-graph block runs an activity query and renders a heatmap. The document model already handles this; a block is a block.
 
 ## Decisions
 
