@@ -4,7 +4,7 @@ glyphdex is AI-native. The user's real workflow is: brainstorm with an assistant
 
 ## Principle
 
-An agent does not poke at glyphdex internals. It produces glyphdex-format documents through a stable seam. The foundation is a documented, stable note format (see `03-note-model.md`); everything else is a way of producing it.
+An agent does not poke at glyphdex internals. It produces glyphdex-format documents through a stable seam. The foundation is a documented, stable note format (see `../technical/03-note-model.md`); everything else is a way of producing it.
 
 ## Three seams, increasing in power
 

@@ -28,7 +28,7 @@ Excalidraw clips, it does not paint a background: the arrow and heads are cleare
 
 ## Not done or wrong
 
-- Specs: `docs/04-diagram-engine.md` says labels follow on re-route; true, but stored files are 20 percent stale, so do not assert label positions on load.
+- Specs: `docs/technical/04-diagram-engine.md` says labels follow on re-route; true, but stored files are 20 percent stale, so do not assert label positions on load.
 - Text uses `estimate_text_size` (0.6 em per char), no wrapping; labels grow their container instead of wrapping. Resize does not re-wrap.
 - Rotated shapes resize in the unrotated frame; no flip on drag past the opposite edge; no groups, frames, or multi-resize; element `version` is not bumped.
 - Curved even multi-point label midpoint uses an exact Catmull-Rom curve, Excalidraw uses the rough.js jitter.

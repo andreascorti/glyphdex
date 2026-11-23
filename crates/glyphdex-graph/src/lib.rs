@@ -1,4 +1,4 @@
-//! The knowledge graph of a dex (docs/16-knowledge-graph-plan.md). Pure
+//! The knowledge graph of a dex (docs/integrations/16-knowledge-graph-plan.md). Pure
 //! logic: no GPUI, no IO beyond the proposal store. Two owners work in
 //! parallel here, so each module has one owner:
 //!

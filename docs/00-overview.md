@@ -6,7 +6,7 @@ For what the app does and how to build and run it, start with the `README.md` at
 
 ## Why
 
-Obsidian is Electron-heavy, drains battery, and ran many plugins that were not needed. A measured inventory of the real vault (`history/01-feature-inventory.md`) showed the handful of features in use. Glyphdex rebuilds those natively and fixes two things Obsidian does awkwardly: drawings were separate attachments, and brainstorming with an assistant ended in copy and paste.
+Obsidian is Electron-heavy, drains battery, and ran many plugins that were not needed. A measured inventory of the real vault (`../history/01-feature-inventory.md`) showed the handful of features in use. Glyphdex rebuilds those natively and fixes two things Obsidian does awkwardly: drawings were separate attachments, and brainstorming with an assistant ended in copy and paste.
 
 ## What makes it different
 
@@ -22,25 +22,10 @@ Obsidian is Electron-heavy, drains battery, and ran many plugins that were not n
 - The note text stays readable. Heavy data (drawing JSON) never mixes with the prose.
 - The user's data is never put at risk: atomic writes, a conflict rule instead of overwriting, deletes go to the Trash.
 
-## Document map
+## Current documentation
 
-Reference (how it works today):
+The website sidebar groups the current references into three sections:
 
-- `02-architecture.md`: the stack (GPUI, gpui-component) and the locked decisions
-- `03-note-model.md`: the file format: inline canvas blocks, tasks, tags, links
-- `04-diagram-engine.md`: the Excalidraw-compatible drawing engine
-- `05-search.md`: search and the SQLite index
-- `06-agent-integration.md`: how agents author notes (MCP)
-- `08-homepage-and-tasks.md`: Home, vault-wide tasks, the Inbox
-- `09-export-backends.md`: markdown + SVG and Confluence export
-- `10-editor.md`: the editing experience (live preview, source)
-- `11-links-and-backlinks.md`: wikilinks, autocomplete, backlinks, rename
-- `12-requirements.md`: baseline requirements (files, saving, safety)
-- `14-brand-assets.md`: the logo and macOS icons, and how the build uses them
-- `16-knowledge-graph-plan.md`: the knowledge graph, suggestions and insights
-- `17-okf-plan.md`: Open Knowledge Format: provenance, verification, export
-- `18-graph-mapping.md`: agents mapping the dex into link proposals
-- `19-meeting-notes-plan.md`: notes from Teams meeting transcripts (plan)
-- `adr/`: one file per locked decision (0001 to 0012)
-
-History (plans and spikes, kept for their reasoning): `history/`.
+- Product and usage: this overview, Home and tasks, and data safety.
+- Technical reference: architecture, note format, diagrams, search, editing, and links.
+- Integrations and export: MCP, export formats, the knowledge graph, and Open Knowledge Format.

@@ -1,4 +1,4 @@
-//! Insights (docs/16 feature 8): named clusters, gaps and missing notes, a
+//! Insights (docs/integrations/16-knowledge-graph-plan feature 8): named clusters, gaps and missing notes, a
 //! meeting timeline and overview statistics. Pure and deterministic: the same
 //! graph and texts give the same output, so names are stable between runs.
 //! Nothing here writes to a note; the one file written is the small growth

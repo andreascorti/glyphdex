@@ -1,6 +1,6 @@
 # 18. Agent graph mapping
 
-Status: implemented in `glyphdex-mcp` (stream G). Companion of `docs/16-knowledge-graph-plan.md` (Agents, Privacy). Runbook: `scripts/graph-mapping/README.md`.
+Status: implemented in `glyphdex-mcp` (stream G). Companion of `docs/integrations/16-knowledge-graph-plan.md` (Agents, Privacy). Runbook: `scripts/graph-mapping/README.md`.
 
 ## Goal
 

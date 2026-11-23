@@ -13,7 +13,7 @@ A note is a stream of blocks. Most blocks are markdown. Some are diagrams. The f
 
 ## The canvas block: inline placement, segregated payload (A-prime)
 
-The user wants drawings integrated into the note, not managed as attachments. But a drawing is heavy: measured median 36 KB of JSON, biggest 168 KB (see `history/01-feature-inventory.md`). Dropping that into the middle of a 4 KB note makes the prose unreadable and the diffs noisy.
+The user wants drawings integrated into the note, not managed as attachments. But a drawing is heavy: measured median 36 KB of JSON, biggest 168 KB (see `../history/01-feature-inventory.md`). Dropping that into the middle of a 4 KB note makes the prose unreadable and the diffs noisy.
 
 So: inline **placement**, segregated **payload**. The prose carries a one-line placeholder; the heavy JSON lives in a dedicated region (frontmatter or an appendix block at the file end). Still one file. The drawing travels with the note. The prose stays lean and diffable, exactly like a Mermaid reference does.
 
@@ -35,7 +35,7 @@ As you can see, each worker...
 
 This mirrors how text-sourced diagrams already work (small reference in prose, definition resolved by an engine), with the definition parked in-file.
 
-Implementation note: the inline canvas block is rendered through gpui-component's public `MarkdownPlugin` API (a block plugin that parses the placeholder and renders the glyphdex canvas entity in the document flow). Confirmed viable by the embed-canvas spike (ADR 0007, `history/research/gpui-embed-canvas-spike.md`).
+Implementation note: the inline canvas block is rendered through gpui-component's public `MarkdownPlugin` API (a block plugin that parses the placeholder and renders the glyphdex canvas entity in the document flow). Confirmed viable by the embed-canvas spike (ADR 0007, `../history/research/gpui-embed-canvas-spike.md`).
 
 ### Canvas payload format (defined in Phase 1, was open)
 

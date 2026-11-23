@@ -1,4 +1,4 @@
-//! The Graph page (docs/16, features 1 to 3): the whole dex as a graph, the
+//! The Graph page (docs/integrations/16-knowledge-graph-plan, features 1 to 3): the whole dex as a graph, the
 //! local graph and related notes next to a note's backlinks, and the orphans
 //! and ghosts lists. The graph, its layout and the lists are computed off the
 //! main thread; the pure parts are in `graph_view`.

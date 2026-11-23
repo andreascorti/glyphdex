@@ -1,4 +1,4 @@
-//! OKF v0.2 bundle export (docs/17-okf-plan.md section 4): the whole dex as
+//! OKF v0.2 bundle export (docs/integrations/17-okf-plan.md section 4): the whole dex as
 //! concept files plus `index.md`, `log.md` and `references/`, in a folder
 //! beside the dex. Reads the dex, never writes to it.
 

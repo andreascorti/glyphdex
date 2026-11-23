@@ -1,4 +1,4 @@
-//! The review queue of graph suggestions (docs/16 feature 6): the pure part.
+//! The review queue of graph suggestions (docs/integrations/16-knowledge-graph-plan feature 6): the pure part.
 //! No GPUI here, so it is tested on temp dexes and can run off the main thread.
 //!
 //! - "Find suggestions": [`mention_drafts`] and [`related_drafts`] compute

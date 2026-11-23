@@ -7,7 +7,7 @@ Measured from the real vault (`~/workspaces/archi_doc/notes`, 667 markdown notes
 | Feature | Evidence | Notes |
 |---|---|---|
 | Excalidraw drawings | 71 drawing files, embedded in 42 notes, biggest is 201 elements | Heaviest, stickiest feature |
-| Tasks | 437 checkboxes across 74 notes, 166 due dates, 24 scheduled, 22 priorities | Vault-wide: the Home note aggregates tasks from any note by date (see `08-homepage-and-tasks.md`), not just inline checkboxes |
+| Tasks | 437 checkboxes across 74 notes, 166 due dates, 24 scheduled, 22 priorities | Vault-wide: the Home note aggregates tasks from any note by date (see `../product/08-homepage-and-tasks.md`), not just inline checkboxes |
 | Tags | ~40 distinct, nested (`#p0_security`, `#p1_devops`) | Lightweight: tagging, not complex tag queries |
 | Wikilinks and backlinks | 550 `[[links]]` | The graph. Easy to underestimate |
 | Diagram as code | 14 mermaid, 6 plantuml | Modest but present |
@@ -23,7 +23,7 @@ Measured from the real vault (`~/workspaces/archi_doc/notes`, 667 markdown notes
 | Canvas (Obsidian) | 2 files, barely used |
 | Bases | 1 file, just trying it |
 
-Note: contribution-graph and the homepage plugin ARE used, on the Home dashboard. They moved to the used set (see `08-homepage-and-tasks.md`); they were not timer-plugins to cut.
+Note: contribution-graph and the homepage plugin ARE used, on the Home dashboard. They moved to the used set (see `../product/08-homepage-and-tasks.md`); they were not timer-plugins to cut.
 
 Cutting these is where the battery is reclaimed. Many ran on timers.
 

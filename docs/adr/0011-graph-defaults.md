@@ -1,6 +1,6 @@
 # 0011 Graph defaults: folders as edges, node sizing
 
-Status: accepted (phase 0 spike of docs/16-knowledge-graph-plan.md).
+Status: accepted (phase 0 spike of docs/integrations/16-knowledge-graph-plan.md).
 
 ## Measured on the dex copy (602 notes, explicit graph only)
 

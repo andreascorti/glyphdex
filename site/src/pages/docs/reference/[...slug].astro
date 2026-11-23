@@ -4,11 +4,17 @@ import ReferenceNav from '../../../components/ReferenceNav.astro';
 import { referenceDocuments, referenceTitle } from '../../../lib/referenceDocs.js';
 
 export function getStaticPaths() {
-  const referenceDocs = import.meta.glob('../../../../../docs/**/*.md', { eager: true });
+  const referenceDocs = {
+    ...import.meta.glob('../../../../../docs/00-overview.md', { eager: true }),
+    ...import.meta.glob('../../../../../docs/product/**/*.md', { eager: true }),
+    ...import.meta.glob('../../../../../docs/technical/**/*.md', { eager: true }),
+    ...import.meta.glob('../../../../../docs/integrations/**/*.md', { eager: true }),
+  };
+  const publicDocuments = new Set(referenceDocuments);
   const pages = Object.entries(referenceDocs).map(([path, module]) => {
     const slug = path.split('/docs/').at(-1).replace(/\.md$/, '');
     return { slug, Document: module.default };
-  });
+  }).filter(({ slug }) => publicDocuments.has(slug));
   return import('../../../../../README.md').then(({ default: Document }) =>
     [...pages, { slug: 'readme', Document }].map(({ slug, Document }) => ({
       params: { slug },

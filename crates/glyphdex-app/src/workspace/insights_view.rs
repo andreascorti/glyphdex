@@ -1,4 +1,4 @@
-//! Insights (docs/16 feature 8): clusters with names, gaps and missing notes,
+//! Insights (docs/integrations/16-knowledge-graph-plan feature 8): clusters with names, gaps and missing notes,
 //! a meeting timeline and overview numbers, plus the small Home card. The
 //! analysis is `glyphdex_graph::insights`; everything here runs off the main
 //! thread and nothing writes a note: "Propose as entity" adds one line to the

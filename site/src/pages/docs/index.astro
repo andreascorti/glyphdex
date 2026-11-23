@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import ReferenceNav from '../../components/ReferenceNav.astro';
+import { referenceGroups, referenceTitle } from '../../lib/referenceDocs.js';
 ---
 <Base title="Documentation — Glyphdex" description="Guides to Glyphdex, its data model, features and integrations.">
   <section class="wrap docs-hero"><div class="eyebrow">Glyphdex / Documentation</div><h1>Made to be <span class="accent">understood.</span></h1><p style="font-size:18px;max-width:690px">A practical guide to using Glyphdex, understanding where your data lives, and connecting the tools around your notes.</p></section>
@@ -18,23 +19,14 @@ import ReferenceNav from '../../components/ReferenceNav.astro';
 
       <div class="section-index" style="margin-top:55px">05 / Portability</div><h2 id="export">Export and compatibility</h2><p>Open the Markdown files in Obsidian or another editor. Glyphdex can export Markdown with SVG diagrams, Confluence content, or an Open Knowledge Format bundle. Import creates a new dex from a source vault, leaving the original vault untouched.</p>
 
-      <div class="section-index" style="margin-top:55px">06 / Reference</div><h2 id="project">Technical documentation</h2><p>The website guides above summarize the behavior of the app. These repository documents are the detailed reference for its design and implementation.</p><div class="docs-list">
-        <a class="doc-link" href="/docs/reference/readme/"><span>Feature overview and setup<small>Current features, build and MCP setup</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/00-overview/"><span>Product overview<small>Principles, product shape and document map</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/02-architecture/"><span>Architecture<small>Application crates and key design decisions</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/03-note-model/"><span>Note model<small>Markdown files, frontmatter and embedded drawings</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/04-diagram-engine/"><span>Diagram engine<small>Elements, connector binding and editing</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/05-search/"><span>Search<small>Local indexing and full-text search</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/06-agent-integration/"><span>Agent integration<small>MCP tools, permissions and review boundaries</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/08-homepage-and-tasks/"><span>Home and tasks<small>Task syntax, date buckets and Inbox</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/09-export-backends/"><span>Export formats<small>Markdown and SVG, Confluence, and OKF</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/10-editor/"><span>Editor<small>Live preview, source mode and completion</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/11-links-and-backlinks/"><span>Links and backlinks<small>Wikilinks, autocomplete and rename behavior</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/16-knowledge-graph-plan/"><span>Knowledge graph<small>Graph, suggestions and Insights</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/17-okf-plan/"><span>Open Knowledge Format<small>Verification, provenance and bundle export</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/18-graph-mapping/"><span>Graph mapping<small>Agent-assisted mapping and link proposals</small></span><span class="arrow-link">↗</span></a>
-        <a class="doc-link" href="/docs/reference/12-requirements/"><span>Requirements and safety<small>Data integrity and product requirements</small></span><span class="arrow-link">↗</span></a>
-      </div><p style="margin-top:24px">Glyphdex is an independent project under active development. See the <a class="accent" href="/docs/reference/readme/">project README ↗</a> for the current build and setup instructions.</p>
+      <div class="section-index" style="margin-top:55px">06 / Reference</div><h2 id="project">Technical documentation</h2><p>The website guides above summarize the behavior of the app. These repository documents are the detailed reference for its design and implementation.</p><a class="doc-link readme-link" href="/docs/reference/readme/"><span>Feature overview and setup<small>Current features, build and MCP setup</small></span><span class="arrow-link">↗</span></a>
+      <div class="reference-groups">{referenceGroups.map(({ title, documents }) => <section class="reference-group"><h3>{title}</h3><div class="docs-list">{documents.map((slug) => <a class="doc-link" href={`/docs/reference/${slug}/`}><span>{referenceTitle(slug)}</span><span class="arrow-link">↗</span></a>)}</div></section>)}</div>
+      <p style="margin-top:24px">Glyphdex is an independent project under active development. The public site focuses on current product, technical and integration references.</p>
     </article>
   </div></section>
 </Base>
+<style>
+  .readme-link { display: flex; max-width: 520px; margin-bottom: 28px; }
+  .reference-group + .reference-group { margin-top: 40px; }
+  .reference-group h3 { margin-bottom: 16px; font-size: 20px; }
+</style>

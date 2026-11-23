@@ -1,4 +1,4 @@
-//! Graph model: nodes, edges and adjacency (docs/16-knowledge-graph-plan.md).
+//! Graph model: nodes, edges and adjacency (docs/integrations/16-knowledge-graph-plan.md).
 
 use serde::{Deserialize, Serialize};
 
