@@ -1,40 +1,23 @@
 ---
 import Base from '../../../layouts/Base.astro';
-
-const titles = {
-  readme: 'Feature overview and setup',
-  '00-overview': 'Product overview',
-  '02-architecture': 'Architecture',
-  '03-note-model': 'Note model',
-  '04-diagram-engine': 'Diagram engine',
-  '05-search': 'Search',
-  '06-agent-integration': 'Agent integration',
-  '08-homepage-and-tasks': 'Home and tasks',
-  '09-export-backends': 'Export formats',
-  '10-editor': 'Editor',
-  '11-links-and-backlinks': 'Links and backlinks',
-  '12-requirements': 'Requirements and safety',
-  '16-knowledge-graph-plan': 'Knowledge graph',
-  '17-okf-plan': 'Open Knowledge Format',
-  '18-graph-mapping': 'Graph mapping',
-};
+import ReferenceNav from '../../../components/ReferenceNav.astro';
+import { referenceDocuments, referenceTitle } from '../../../lib/referenceDocs.js';
 
 export function getStaticPaths() {
-  const referenceDocs = import.meta.glob('../../../../../docs/*.md', { eager: true });
+  const referenceDocs = import.meta.glob('../../../../../docs/**/*.md', { eager: true });
   const pages = Object.entries(referenceDocs).map(([path, module]) => {
-    const slug = path.split('/').at(-1).replace(/\.md$/, '');
+    const slug = path.split('/docs/').at(-1).replace(/\.md$/, '');
     return { slug, Document: module.default };
   });
   return import('../../../../../README.md').then(({ default: Document }) =>
     [...pages, { slug: 'readme', Document }].map(({ slug, Document }) => ({
       params: { slug },
-      props: { slug, Document },
+      props: { slug, title: referenceTitle(slug), Document },
     })),
   );
 }
 
-const { slug, Document } = Astro.props;
-const title = titles[slug] ?? slug.replace(/^\d+-/, '').replaceAll('-', ' ');
+const { slug, title, Document } = Astro.props;
 ---
 
 <Base title={`${title} — Glyphdex documentation`} description={`Glyphdex documentation: ${title}.`}>
@@ -44,16 +27,16 @@ const title = titles[slug] ?? slug.replace(/^\d+-/, '').replaceAll('-', ' ');
     <p style="font-size:18px;max-width:690px">Project documentation, rendered directly from its Markdown source.</p>
   </section>
   <section class="section" style="padding-top:50px">
-    <div class="wrap reference-layout">
-      <a class="back-link" href="/docs/">← All documentation</a>
+    <div class="wrap docs-layout reference-layout">
+      <aside class="docs-nav" aria-label="Technical documentation"><a class="back-link" href="/docs/">← Docs overview</a><ReferenceNav activeSlug={slug} /></aside>
       <article class="docs-article markdown-content"><Document /></article>
     </div>
   </section>
 </Base>
 
 <style>
-  .reference-layout { max-width: 880px; }
-  .back-link { display: inline-block; margin-bottom: 32px; color: #b4aecb; font-size: 13px; }
+  .reference-layout { grid-template-columns: 230px minmax(0, 1fr); align-items: start; }
+  .back-link { display: inline-block; color: #b4aecb; font-size: 12px; }
   .markdown-content :global(h1) { font-size: clamp(34px, 4vw, 48px); margin: 0 0 25px; }
   .markdown-content :global(h2) { margin-top: 44px; font-size: 29px; }
   .markdown-content :global(h3) { margin-top: 30px; }

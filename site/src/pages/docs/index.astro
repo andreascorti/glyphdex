@@ -1,10 +1,11 @@
 ---
 import Base from '../../layouts/Base.astro';
+import ReferenceNav from '../../components/ReferenceNav.astro';
 ---
 <Base title="Documentation — Glyphdex" description="Guides to Glyphdex, its data model, features and integrations.">
   <section class="wrap docs-hero"><div class="eyebrow">Glyphdex / Documentation</div><h1>Made to be <span class="accent">understood.</span></h1><p style="font-size:18px;max-width:690px">A practical guide to using Glyphdex, understanding where your data lives, and connecting the tools around your notes.</p></section>
   <section class="section" style="padding-top:50px"><div class="wrap docs-layout">
-    <nav class="docs-nav" aria-label="Documentation sections"><a href="#getting-started">Getting started</a><a href="#your-data">Your data</a><a href="#features">Features</a><a href="#agents">Agents and MCP</a><a href="#export">Export and compatibility</a><a href="#project">Project notes</a></nav>
+    <aside class="docs-nav" aria-label="Documentation navigation"><div class="nav-heading">On this page</div><a href="#getting-started">Getting started</a><a href="#your-data">Your data</a><a href="#features">Features</a><a href="#agents">Agents and MCP</a><a href="#export">Export and compatibility</a><a href="#project">Project notes</a><ReferenceNav /></aside>
     <article class="docs-article">
       <div class="section-index">01 / Getting started</div><h2 id="getting-started">A workspace built from files</h2><p>Glyphdex is a native notes app for macOS. Its workspace, called a <em>dex</em>, is a folder of Markdown files. Open an existing dex or create one from an Obsidian vault; the importer copies the vault into a new folder and converts supported drawings.</p><div class="callout">Builds require macOS 13+ and Xcode Command Line Tools. Release DMGs are distributed as versioned assets on GitHub Releases.</div>
       <h3>Build from source</h3><p>Install the pinned Rust toolchain and Xcode Command Line Tools, then follow the <a class="accent" href="/docs/reference/readme/">build steps in the project README ↗</a>. The app and menu bar helper are bundled separately.</p>
