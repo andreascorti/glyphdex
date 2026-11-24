@@ -82,7 +82,9 @@ scripts/bundle-menubar-macos.sh
 
 The DMG script creates a drag-and-drop image with an Applications shortcut. The DMG is a build artifact, not a source file to commit; attach versioned DMGs to GitHub Releases. For public distribution, set `DEVELOPER_ID_APPLICATION` to a Developer ID Application identity, then notarize and staple the DMG.
 
-Pushing a tag matching the app version (for example, `v0.0.1`) runs `.github/workflows/release-macos.yml`. It builds Intel and Apple Silicon DMGs on native macOS runners and attaches them to a GitHub Release. The workflow currently produces ad-hoc signed builds; configure Developer ID signing and notarization before distributing builds broadly.
+To release, bump `version` in `[workspace.package]` of `Cargo.toml`, merge to `main`, then run the "Release macOS DMGs" workflow from `main` (Actions tab, Run workflow). It creates the tag `v<version>` at that commit, builds Intel and Apple Silicon DMGs on native macOS runners, and attaches them with a `SHA256SUMS.txt` to a GitHub Release. It fails early if that tag already exists, and a version with a suffix such as `0.1.0-rc1` is published as a prerelease.
+
+Builds are currently ad-hoc signed, so macOS shows a Gatekeeper warning on first launch: right-click the app and choose Open. Configure Developer ID signing and notarization before distributing builds broadly.
 
 To start from an Obsidian vault, use Settings, then "Create dex from an Obsidian vault". The vault is only read. Everything is copied into a new folder, drawings are converted, and creation dates are kept. From the terminal:
 
