@@ -1,0 +1,116 @@
+name: Release macOS DMGs
+
+# Run manually from main after bumping [workspace.package] version in Cargo.toml.
+# The workflow derives the tag (v<version>) and creates it at the built commit.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Require main
+        run: |
+          test "${GITHUB_REF}" = "refs/heads/main" || { echo "Run this workflow from main (got ${GITHUB_REF})" >&2; exit 1; }
+
+      - uses: actions/checkout@v4
+
+      - name: Read version and check the release is new
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          tag="v${version}"
+          if gh release view "${tag}" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            echo "Release or tag ${tag} already exists. Bump the version in Cargo.toml first." >&2
+            exit 1
+          fi
+          case "${version}" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "prerelease=${prerelease}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ matrix.arch }} DMG
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: intel
+            runner: macos-15-intel
+          - arch: apple-silicon
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the toolchain; rustup installs it on first use.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: macos-${{ matrix.arch }}-cargo-
+
+      - name: Build DMG
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          scripts/build-dmg-macos.sh release
+          mv "target/distribution/Glyphdex-${VERSION}-macos-$(uname -m).dmg" \
+             "target/distribution/Glyphdex-${VERSION}-macos-${{ matrix.arch }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg-${{ matrix.arch }}
+          path: target/distribution/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dmg-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          (cd dist && shasum -a 256 ./*.dmg > SHA256SUMS.txt)
+          flags=()
+          if [ "${PRERELEASE}" = "true" ]; then flags+=(--prerelease); fi
+          # --target creates the tag at the commit this run was started from.
+          gh release create "${TAG}" dist/*.dmg dist/SHA256SUMS.txt \
+            --target "${GITHUB_SHA}" \
+            --generate-notes \
+            --title "Glyphdex ${TAG}" \
+            "${flags[@]}"
