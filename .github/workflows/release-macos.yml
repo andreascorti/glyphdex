@@ -105,7 +105,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
-          (cd dist && shasum -a 256 *.dmg > SHA256SUMS.txt)
+          (cd dist && shasum -a 256 ./*.dmg > SHA256SUMS.txt)
           flags=()
           if [ "${PRERELEASE}" = "true" ]; then flags+=(--prerelease); fi
           # --target creates the tag at the commit this run was started from.
