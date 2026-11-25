@@ -41,6 +41,7 @@ use crate::{
     task_edit,
 };
 
+mod ai_writer;
 mod drawing_viewer;
 mod file_ops;
 mod graph_page;
@@ -59,6 +60,7 @@ mod suggestions_view;
 mod tab_view;
 mod toast;
 mod tree_view;
+mod weekly_view;
 
 use file_ops::Entry;
 
@@ -250,6 +252,8 @@ enum View {
     Suggestions,
     /// Clusters, gaps, timeline and overview of the dex.
     Insights,
+    /// The weekly update: facts of a week and the written update (ADR 0013).
+    Weekly,
     /// The knowledge graph, with the orphans and ghosts lists.
     Graph,
 }
@@ -316,6 +320,18 @@ pub struct Workspace {
     edit_text: Entity<InputState>,
     edit_due: Entity<InputState>,
     activity: std::collections::BTreeMap<NaiveDate, u32>,
+    /// The update shown on the Weekly page (Monday of that week, markdown),
+    /// the saved one when there is one (see `refresh_weekly`).
+    weekly: Option<(NaiveDate, String)>,
+    /// The written update of the week on the Weekly page, when one exists:
+    /// it is the report then, and the facts are one click away.
+    weekly_written: Option<String>,
+    /// The facts are shown under a written update.
+    weekly_show_facts: bool,
+    /// The week picked on the Weekly page; `None` is the default week.
+    weekly_week: Option<NaiveDate>,
+    /// The line of the Home card, for the default week.
+    weekly_home: Option<weekly_view::HomeLine>,
     notice: Option<String>,
     /// The notice on screen and the serial of its dismiss timer (see `toast`).
     notice_watch: Option<(String, u64)>,
@@ -370,6 +386,8 @@ pub struct Workspace {
     okf: okf_view::OkfUi,
     /// The HTTP MCP server this app hosts (ADR 0012).
     mcp: mcp_http::McpHttpUi,
+    /// The written weekly update (ADR 0013).
+    ai: ai_writer::AiUi,
     /// The Suggestions view: proposals, filters, this session's accepts.
     sugg: suggestions_view::SuggestUi,
     /// The Insights page and the Home card.
@@ -637,6 +655,11 @@ impl Workspace {
             edit_text,
             edit_due,
             activity: Default::default(),
+            weekly: None,
+            weekly_week: None,
+            weekly_written: None,
+            weekly_show_facts: false,
+            weekly_home: None,
             notice: None,
             notice_watch: None,
             notice_serial: 0,
@@ -667,6 +690,7 @@ impl Workspace {
             palette: None,
             okf: okf_view::OkfUi::new(window, cx),
             mcp: mcp_http::McpHttpUi::new(window, cx),
+            ai: ai_writer::AiUi::new(window, cx),
             sugg: suggestions_view::SuggestUi::new(window, cx),
             insights: insights_view::InsightsUi::new(),
             graph: graph_page::GraphUi::new(graph_cache, window, cx),
@@ -808,6 +832,7 @@ impl Workspace {
         if let Some(v) = &self.vault {
             self.tasks.extend(glyphdex_core::inbox::task_rows(v));
         }
+        self.refresh_weekly();
         self.sync_completion_index();
         self.refresh_suggestion_count();
     }
@@ -2071,6 +2096,7 @@ impl Workspace {
             View::Review => "Needs review".to_string(),
             View::Suggestions => "Suggestions".to_string(),
             View::Insights => "Insights".to_string(),
+            View::Weekly => "Weekly update".to_string(),
             View::Graph => "Graph".to_string(),
             View::Note | View::Canvas => String::new(),
         };
@@ -2449,6 +2475,7 @@ impl Render for Workspace {
             (View::Review, _) => self.render_review(cx).into_any_element(),
             (View::Suggestions, _) => self.render_suggestions(cx).into_any_element(),
             (View::Insights, _) => self.render_insights(cx).into_any_element(),
+            (View::Weekly, _) => self.render_weekly_page(cx).into_any_element(),
             (View::Graph, _) => self.render_graph_page(cx).into_any_element(),
             (View::Note, Mode::Preview) => div()
                 .flex_1()
@@ -2609,6 +2636,7 @@ mod ui_tests {
     mod move_to_tests;
     mod okf_view_tests;
     mod suggestions_view_tests;
+    mod weekly_view_tests;
 
     fn tempdir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

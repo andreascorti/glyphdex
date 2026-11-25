@@ -117,7 +117,7 @@ mod tests {
             &mut s,
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         );
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 17);
         let ok = call(
             &mut s,
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_note","arguments":{"path":"B","content":"# B"}}}),

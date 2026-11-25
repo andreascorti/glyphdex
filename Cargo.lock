@@ -2266,10 +2266,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "glyphdex-ai"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "glyphdex-app"
 version = "0.0.1"
 dependencies = [
  "chrono",
+ "glyphdex-ai",
  "glyphdex-core",
  "glyphdex-draw",
  "glyphdex-export",

@@ -701,6 +701,7 @@ impl Workspace {
                             ),
                     )
                     .children(self.render_insights_card(cx))
+                    .children(self.render_weekly_card(cx))
                     .child(self.render_stats(&counts, cx))
                     .child(
                         div()

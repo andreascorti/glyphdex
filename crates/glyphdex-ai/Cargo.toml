@@ -1,0 +1,13 @@
+[package]
+name = "glyphdex-ai"
+description = "glyphdex connector to the AI command-line tools already installed on the Mac (ADR 0013)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

@@ -640,13 +640,20 @@ fn the_nav_rail_reaches_every_page(cx: &mut TestAppContext) {
         (0, View::Graph),
         (1, View::Suggestions),
         (2, View::Review),
-        (3, View::Insights),
+        (3, View::Weekly),
+        (4, View::Insights),
     ] {
         with_ws(cx, &f, |ws, window, cx| {
             let items = ws.rail_views();
             assert_eq!(
                 items,
-                [View::Graph, View::Suggestions, View::Review, View::Insights]
+                [
+                    View::Graph,
+                    View::Suggestions,
+                    View::Review,
+                    View::Weekly,
+                    View::Insights
+                ]
             );
             ws.rail_open(items[open], window, cx)
         });

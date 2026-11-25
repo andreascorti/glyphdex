@@ -383,7 +383,7 @@ mod tests {
             &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         );
         let v: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 17);
         let (_, body) = post(
             &h,
             "",

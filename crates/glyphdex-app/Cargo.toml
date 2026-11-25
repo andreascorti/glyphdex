@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit.workspace = true
 glyphdex-core = { path = "../glyphdex-core" }
+glyphdex-ai = { path = "../glyphdex-ai" }
 glyphdex-draw = { path = "../glyphdex-draw" }
 glyphdex-export = { path = "../glyphdex-export" }
 glyphdex-graph = { path = "../glyphdex-graph" }

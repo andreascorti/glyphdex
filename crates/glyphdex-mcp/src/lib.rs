@@ -7,6 +7,7 @@ pub mod mapping;
 pub mod privacy;
 pub mod protocol;
 pub mod provenance;
+pub mod report_tools;
 pub mod tools;
 
 use glyphdex_core::Vault;

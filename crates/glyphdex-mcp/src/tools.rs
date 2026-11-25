@@ -340,6 +340,17 @@ impl Tools {
         Ok(out)
     }
 
+    /// The index, created on first use and brought up to date with the dex.
+    pub(crate) fn synced_index(&mut self) -> Result<&Index, String> {
+        if self.index.is_none() {
+            self.index = Some(Index::open_in_memory().map_err(|e| e.to_string())?);
+        }
+        let ix = self.index.as_mut().expect("just set");
+        ix.sync(&self.vault)
+            .map_err(|e| format!("indexing failed: {e}"))?;
+        Ok(ix)
+    }
+
     pub fn search_notes(&mut self, args: &Value) -> Out {
         let query = str_arg(args, "query")?;
         let limit = args
@@ -701,6 +712,7 @@ impl Tools {
             "graph_propose" => self.graph_propose(args),
             "graph_mapping_plan" => self.graph_mapping_plan(args),
             "graph_mapping_mark" => self.graph_mapping_mark(args),
+            "weekly_digest" => self.weekly_digest(args),
             other => Err(format!("unknown tool `{other}`")),
         }
     }
@@ -805,6 +817,12 @@ pub fn definitions() -> Value {
     if let Some(list) = defs.as_array_mut() {
         list.extend(
             crate::graph_tools::definitions()
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        list.extend(
+            crate::report_tools::definitions()
                 .as_array()
                 .cloned()
                 .unwrap_or_default(),
@@ -1379,10 +1397,12 @@ mod tests {
             .iter()
             .map(|d| d["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 17);
         for n in names {
             let mut t = tools(&[]).1;
-            assert!(!t.call(n, &json!({})).unwrap_err().contains("unknown tool"));
+            if let Err(e) = t.call(n, &json!({})) {
+                assert!(!e.contains("unknown tool"), "{n}: {e}");
+            }
         }
     }
 }

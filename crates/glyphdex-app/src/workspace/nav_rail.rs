@@ -49,6 +49,13 @@ impl Workspace {
                 badge: review,
             },
             Item {
+                id: "rail-weekly",
+                icon: IconName::Calendar,
+                tip: "Weekly update",
+                view: View::Weekly,
+                badge: None,
+            },
+            Item {
                 id: "rail-insights",
                 icon: IconName::Diamond,
                 tip: "Insights",
@@ -71,6 +78,7 @@ impl Workspace {
             View::Suggestions => self.open_suggestions(window, cx),
             View::Review => self.open_review(window, cx),
             View::Insights => self.open_insights(window, cx),
+            View::Weekly => self.open_weekly(window, cx),
             _ => {}
         }
     }

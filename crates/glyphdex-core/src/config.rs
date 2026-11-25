@@ -105,6 +105,9 @@ pub struct Config {
     pub mcp_http_token: Option<String>,
     /// The HTTP MCP server only reads and searches.
     pub mcp_http_read_only: bool,
+    /// The AI command-line tool that writes the weekly update (ADR 0013), by
+    /// id (`claude`, `kiro`). `None`, the default, keeps the feature off.
+    pub ai_writer: Option<String>,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
 }
@@ -142,6 +145,7 @@ impl Default for Config {
             mcp_http_port: DEFAULT_MCP_PORT,
             mcp_http_token: None,
             mcp_http_read_only: false,
+            ai_writer: None,
             other: Map::new(),
         }
     }
@@ -242,6 +246,10 @@ impl Config {
             .remove("mcp_http_read_only")
             .and_then(|a| a.as_bool())
             .unwrap_or(false);
+        let ai_writer = other
+            .remove("ai_writer")
+            .and_then(|a| a.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty());
         Ok(Config {
             dex,
             appearance,
@@ -256,6 +264,7 @@ impl Config {
             mcp_http_port,
             mcp_http_token,
             mcp_http_read_only,
+            ai_writer,
             other,
         })
     }
@@ -316,6 +325,9 @@ impl Config {
         }
         if self.mcp_http_read_only {
             map.insert("mcp_http_read_only".into(), json!(true));
+        }
+        if let Some(w) = &self.ai_writer {
+            map.insert("ai_writer".into(), json!(w));
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -581,6 +593,22 @@ mod tests {
             c.okf_type_rules().0,
             vec![("A".to_string(), "T".to_string())],
             "blank folders are ignored by the view"
+        );
+    }
+
+    #[test]
+    fn ai_writer_is_off_by_default_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        let mut c = Config::load_from(&p).unwrap();
+        assert_eq!(c.ai_writer, None);
+        c.save_to(&p).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("ai_writer"));
+        c.ai_writer = Some("kiro".into());
+        c.save_to(&p).unwrap();
+        assert_eq!(
+            Config::load_from(&p).unwrap().ai_writer.as_deref(),
+            Some("kiro")
         );
     }
 

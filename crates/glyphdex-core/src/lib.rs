@@ -12,6 +12,7 @@ pub mod note_ops;
 pub mod note_order;
 pub mod okf;
 pub mod open_url;
+pub mod report;
 pub mod task;
 pub mod task_edit;
 pub mod vault;

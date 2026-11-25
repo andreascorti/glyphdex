@@ -17,6 +17,8 @@ impl Workspace {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_save(cx);
         self.view = View::Settings;
+        // A tool installed since launch shows up.
+        self.rediscover_ai_tools();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -395,6 +397,7 @@ impl Workspace {
             .child(self.render_okf_settings(cx))
             .child(self.render_blocked_folders(cx))
             .child(self.render_mcp_http_settings(cx))
+            .child(self.render_ai_settings(cx))
             .child(
                 div()
                     .text_xs()
