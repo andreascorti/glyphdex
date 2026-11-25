@@ -10,10 +10,15 @@ pub struct OpenRequest {
     pub note: Option<String>,
     /// Show Settings instead of a note or Home.
     pub settings: bool,
+    /// Show the Needs review queue.
+    pub review: bool,
 }
 
 /// The link that opens Settings.
 pub const SETTINGS_LINK: &str = "glyphdex://settings";
+
+/// The link that opens the Needs review queue.
+pub const REVIEW_LINK: &str = "glyphdex://review";
 
 pub const SCHEME: &str = "glyphdex";
 
@@ -69,6 +74,15 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
             vault: None,
             note: None,
             settings: true,
+            review: false,
+        });
+    }
+    if url.trim_end_matches('/') == REVIEW_LINK {
+        return Some(OpenRequest {
+            vault: None,
+            note: None,
+            settings: false,
+            review: true,
         });
     }
     let rest = url.strip_prefix(&format!("{SCHEME}://open"))?;
@@ -80,6 +94,7 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
         vault: None,
         note: None,
         settings: false,
+        review: false,
     };
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
@@ -110,6 +125,7 @@ mod tests {
                 vault: Some("/Users/a/my notes".into()),
                 note: Some("02 Meeting Notes/Réunion & plan.md".into()),
                 settings: false,
+                review: false,
             })
         );
         assert_eq!(parse(&link("/v", None)).unwrap().note, None);
@@ -126,8 +142,10 @@ mod tests {
                 vault: None,
                 note: None,
                 settings: false,
+                review: false,
             }
         );
         assert!(parse("glyphdex://settings").unwrap().settings);
+        assert!(parse("glyphdex://review").unwrap().review);
     }
 }

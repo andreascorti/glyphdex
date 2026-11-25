@@ -8,6 +8,7 @@ pub mod concept;
 pub mod frontmatter;
 pub mod index;
 pub mod links;
+pub mod review;
 pub mod sidecar;
 pub mod trust;
 

@@ -89,6 +89,8 @@ pub struct Agenda {
     pub counts: Counts,
     pub overdue: Vec<Card>,
     pub today: Vec<Card>,
+    /// Notes that need a person's review (the app's Needs review queue).
+    pub review: usize,
 }
 
 /// The line starting at byte `offset`, without its `\n` or `\r\n`.
@@ -112,6 +114,9 @@ pub fn agenda(root: &Path, today: NaiveDate) -> std::io::Result<Agenda> {
             sources.push((f.rel, src));
         }
     }
+    let files = vault.scan()?;
+    a.review =
+        glyphdex_core::okf::review::scan(&vault, &files, chrono::Local::now().fixed_offset()).len();
     for (rel, src) in sources {
         let tasks = Note::parse(&src).tasks;
         add_tasks(&mut a.counts, &tasks, today);

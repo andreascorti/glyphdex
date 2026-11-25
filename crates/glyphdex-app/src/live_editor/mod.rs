@@ -438,8 +438,16 @@ impl LiveEditor {
         // The paragraph around the changed lines reads differently too.
         let last = (new_n - suffix).saturating_sub(1).max(first);
         let text = self.buf.text();
-        let a = markdown::paragraph(text, &self.infos, first.min(new_n - 1)).start;
-        let b = markdown::paragraph(text, &self.infos, last.min(new_n - 1)).end;
+        let reach = |i: usize| match self.infos[i].state {
+            State::FenceOpen
+            | State::FenceBody
+            | State::FenceClose
+            | State::Table
+            | State::Frontmatter => self.infos[i].unit.clone(),
+            _ => markdown::paragraph(text, &self.infos, i),
+        };
+        let a = reach(first.min(new_n - 1)).start;
+        let b = reach(last.min(new_n - 1)).end;
         for s in &mut slots[a..b.min(new_n)] {
             *s = Slot::default();
         }
@@ -822,7 +830,20 @@ impl LiveEditor {
         cx: &mut App,
     ) -> Rc<Cached> {
         let text = self.buf.text();
-        let p = markdown::paragraph(text, &self.infos, i);
+        // Lines of a fence, table or frontmatter are only meaningful with
+        // their whole unit: alone, a body line would read as a paragraph.
+        let p = if matches!(
+            self.infos[i].state,
+            State::FenceOpen
+                | State::FenceBody
+                | State::FenceClose
+                | State::Table
+                | State::Frontmatter
+        ) {
+            self.infos[i].unit.clone()
+        } else {
+            markdown::paragraph(text, &self.infos, i)
+        };
         let (pb, pe) = (
             self.infos[p.start].range.start,
             self.infos[p.end - 1].range.end,
@@ -1499,10 +1520,12 @@ impl LiveEditor {
             Some(p) if same && p.ctx.query == ctx.query => p.selected,
             _ => 0,
         };
+        let chosen = same && self.popup.as_ref().is_some_and(|p| p.chosen);
         let loading = look.loading;
         self.popup = (!look.items.is_empty() || loading).then(|| Popup {
             ctx,
             selected: selected.min(look.items.len().saturating_sub(1)),
+            chosen,
             items: look.items,
             loading,
         });
@@ -1547,6 +1570,7 @@ impl LiveEditor {
             return false;
         };
         let n = p.items.len();
+        p.chosen = true;
         p.selected = if down {
             (p.selected + 1) % n
         } else {
@@ -1582,7 +1606,14 @@ impl LiveEditor {
 
     /// Enter: continue the list, task or quote; end it on an empty item.
     fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.popup_accept(window, cx) {
+        // An untouched language list (nothing typed, nothing picked) must not
+        // swallow Enter: the block may be meant without highlighting.
+        let idle_lang = self.popup.as_ref().is_some_and(|p| {
+            p.ctx.kind == complete::Kind::FenceLang && p.ctx.query.is_empty() && !p.chosen
+        });
+        if idle_lang {
+            self.close_completion(cx);
+        } else if self.popup_accept(window, cx) {
             return;
         }
         let e = lists::enter(self.buf.text(), &self.infos, self.buf.selection().range());

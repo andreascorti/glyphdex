@@ -162,6 +162,11 @@ define_class!(
             open_url(glyphdex_core::open_url::SETTINGS_LINK);
         }
 
+        #[unsafe(method(openReview:))]
+        fn open_review(&self, _sender: Option<&AnyObject>) {
+            open_url(glyphdex_core::open_url::REVIEW_LINK);
+        }
+
         #[unsafe(method(refresh:))]
         fn refresh_action(&self, _sender: Option<&AnyObject>) {
             refresh(self.mtm(), "menu");
@@ -224,21 +229,36 @@ fn open_url(url: &str) {
     }
 }
 
-fn title(c: Counts) -> Option<Retained<NSAttributedString>> {
-    let (s, red_from) = match (c.today, c.overdue) {
-        (0, 0) => return None,
-        (t, 0) => (format!(" {t}"), None),
-        (0, o) => (format!(" {o}!"), Some(1)),
-        (t, o) => {
-            let a = format!(" {t} · ");
-            let n = a.encode_utf16().count();
-            (format!("{a}{o}!"), Some(n))
+fn title(c: Counts, review: usize) -> Option<Retained<NSAttributedString>> {
+    // Tasks: a checkbox, then today and overdue (red). Notes to review: a
+    // pencil and the count. The icons tell the two apart.
+    let mut s = String::new();
+    let mut red: Option<(usize, usize)> = None;
+    let len = |t: &str| t.encode_utf16().count();
+    if c.today > 0 || c.overdue > 0 {
+        s.push_str(" \u{2611} ");
+        if c.today > 0 {
+            s.push_str(&c.today.to_string());
         }
-    };
-    let total = s.encode_utf16().count();
+        if c.today > 0 && c.overdue > 0 {
+            s.push_str(" \u{b7} ");
+        }
+        if c.overdue > 0 {
+            let o = format!("{}!", c.overdue);
+            red = Some((len(&s), len(&o)));
+            s.push_str(&o);
+        }
+    }
+    if review > 0 {
+        s.push_str(if s.is_empty() { " " } else { "  " });
+        s.push_str(&format!("\u{270e} {review}"));
+    }
+    if s.is_empty() {
+        return None;
+    }
     let m = NSMutableAttributedString::from_nsstring(&NSString::from_str(&s));
-    if let Some(from) = red_from {
-        let range = NSRange::new(from, total - from);
+    if let Some((from, n)) = red {
+        let range = NSRange::new(from, n);
         unsafe {
             m.addAttribute_value_range(
                 NSForegroundColorAttributeName,
@@ -276,13 +296,14 @@ fn refresh(mtm: MainThreadMarker, reason: &str) {
             },
         };
         eprintln!(
-            "glyphdex-menubar: refresh ({reason}) {today} today={} overdue={} scan={:?}",
+            "glyphdex-menubar: refresh ({reason}) {today} today={} overdue={} review={} scan={:?}",
             a.counts.today,
             a.counts.overdue,
+            a.review,
             started.elapsed()
         );
         if let Some(b) = s.item.button(mtm) {
-            match title(a.counts) {
+            match title(a.counts, a.review) {
                 Some(t) => b.setAttributedTitle(&t),
                 None => b.setTitle(ns_string!("")),
             }
@@ -416,6 +437,16 @@ fn build_menu(
             menu.addItem(&more);
         }
     }
+    if a.review > 0 {
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let r = menu_item(
+            mtm,
+            &format!("Needs review  {}", a.review),
+            Some(sel!(openReview:)),
+            target,
+        );
+        menu.addItem(&r);
+    }
     if !has_dex {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let none = menu_item(
@@ -425,7 +456,7 @@ fn build_menu(
             target,
         );
         menu.addItem(&none);
-    } else if a.overdue.is_empty() && a.today.is_empty() {
+    } else if a.overdue.is_empty() && a.today.is_empty() && a.review == 0 {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let none = menu_item(mtm, "Nothing due today", None, target);
         none.setEnabled(false);

@@ -203,6 +203,7 @@ fn handle_links(urls: &[String], cx: &mut App) {
             .update(cx, |_, window, cx| {
                 ws.update(cx, |ws, cx| match req.note.as_deref() {
                     _ if req.settings => ws.open_settings(window, cx),
+                    _ if req.review => ws.open_review(window, cx),
                     Some(note) => ws.open_note(note, window, cx),
                     None => ws.go_home(window, cx),
                 });

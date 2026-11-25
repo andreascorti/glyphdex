@@ -14,6 +14,8 @@ pub struct Popup {
     pub ctx: Context,
     pub items: Vec<Candidate>,
     pub selected: usize,
+    /// The user moved the selection with Up / Down.
+    pub chosen: bool,
     /// Something is still loading: the editor asks again shortly.
     pub loading: bool,
 }

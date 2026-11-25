@@ -49,7 +49,7 @@ mod insights_view;
 mod live_view;
 mod mcp_http;
 mod nav_rail;
-mod okf_review;
+use glyphdex_core::okf::review as okf_review;
 mod okf_verify;
 mod okf_view;
 mod outline_view;

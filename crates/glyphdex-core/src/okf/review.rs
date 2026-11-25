@@ -14,11 +14,11 @@
 //! the note is unreviewed again and "Verify" is offered again. A current
 //! human verification also clears `draft`: the person has reviewed it.
 
+use super::trust::effective_status;
+use super::{OkfFrontmatter, Sidecar, TrustTier, is_stale, trust_tier};
+use crate::vault::NoteFile;
+use crate::{Note, Vault};
 use chrono::{DateTime, FixedOffset};
-use glyphdex_core::okf::trust::effective_status;
-use glyphdex_core::okf::{OkfFrontmatter, Sidecar, TrustTier, is_stale, trust_tier};
-use glyphdex_core::vault::NoteFile;
-use glyphdex_core::{Note, Vault};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -198,7 +198,7 @@ pub fn badge_label(t: TrustTier) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glyphdex_core::okf::Stamp;
+    use crate::okf::Stamp;
 
     fn now() -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339("2026-11-17T12:00:00+01:00").unwrap()
