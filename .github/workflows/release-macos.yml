@@ -86,6 +86,8 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           python3 scripts/release-version.py set "${VERSION}"
+          # The restored cache can hold DMGs from earlier releases.
+          rm -rf target/distribution
           scripts/build-dmg-macos.sh release
           mv "target/distribution/Glyphdex-${VERSION}-macos-$(uname -m).dmg" \
              "target/distribution/Glyphdex-${VERSION}-macos-${{ matrix.arch }}.dmg"
@@ -93,7 +95,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: dmg-${{ matrix.arch }}
-          path: target/distribution/*.dmg
+          path: target/distribution/Glyphdex-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
           retention-days: 7
 
