@@ -124,3 +124,86 @@ fn the_command_needs_an_open_note(cx: &mut TestAppContext) {
         assert!(ws.notice.as_deref().unwrap_or("").contains("Open a note"));
     });
 }
+
+#[gpui_kit::test]
+fn archive_keeps_the_folder_the_links_and_comes_back_on_restore(cx: &mut TestAppContext) {
+    let f = setup(cx, "archive", &dex());
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.archive_note("a/Plan.md", window, cx)
+    });
+    assert!(!f.dir.join("a/Plan.md").exists());
+    assert!(f.dir.join("Archive/a/Plan.md").is_file());
+    with_ws(cx, &f, |ws, window, cx| {
+        assert_eq!(ws.notice.as_deref(), Some("Archived \u{201c}Plan\u{201d}"));
+        // The note is still a note: links to it still resolve.
+        assert!(ws.files.iter().any(|n| n.rel == "Archive/a/Plan.md"));
+        // The archive is the last row of the tree, closed.
+        let rows = ws.tree_rows();
+        let last = rows.last().unwrap();
+        assert_eq!((last.0, last.1.rel.as_str()), (0, "Archive"));
+        assert!(!rows.iter().any(|(_, n)| n.rel == "Archive/a"));
+        ws.restore_note("Archive/a/Plan.md", window, cx);
+    });
+    assert!(f.dir.join("a/Plan.md").is_file());
+    assert_eq!(
+        fs::read_to_string(f.dir.join("Root.md")).unwrap(),
+        "links to [[Plan]]\n"
+    );
+}
+
+#[gpui_kit::test]
+fn archiving_a_folder_moves_it_whole_and_restoring_brings_it_back(cx: &mut TestAppContext) {
+    let f = setup(cx, "archive-dir", &dex());
+    with_ws(cx, &f, |ws, window, cx| ws.archive_folder("b", window, cx));
+    assert!(!f.dir.join("b").exists());
+    assert!(f.dir.join("Archive/b/Other.md").is_file());
+    assert!(f.dir.join("Archive/b/c/Deep.md").is_file());
+    with_ws(cx, &f, |ws, window, cx| {
+        assert_eq!(
+            ws.notice.as_deref(),
+            Some("Archived folder \u{201c}b\u{201d}")
+        );
+        // Links by title still resolve to the moved notes.
+        assert!(ws.files.iter().any(|n| n.rel == "Archive/b/Other.md"));
+        // Archiving the archive, or what is already in it, does nothing.
+        ws.archive_folder("Archive", window, cx);
+        ws.archive_folder("Archive/b", window, cx);
+        ws.restore_folder("Archive", window, cx);
+    });
+    assert!(f.dir.join("Archive/b/c/Deep.md").is_file());
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.restore_folder("Archive/b", window, cx)
+    });
+    assert!(f.dir.join("b/c/Deep.md").is_file());
+    assert!(!f.dir.join("Archive/b").exists());
+    // A taken destination is refused, nothing moves.
+    with_ws(cx, &f, |ws, window, cx| ws.archive_folder("a", window, cx));
+    fs::create_dir_all(f.dir.join("a")).unwrap();
+    fs::write(f.dir.join("a/New.md"), "x").unwrap();
+    with_ws(cx, &f, |ws, window, cx| {
+        let v = ws.vault.clone().unwrap();
+        ws.rescan_vault(&v);
+        ws.restore_folder("Archive/a", window, cx);
+        assert!(
+            ws.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("already exists")
+        );
+    });
+    assert!(f.dir.join("Archive/a/Plan.md").is_file());
+}
+
+#[gpui_kit::test]
+fn an_archived_note_shows_the_banner_and_restore_clears_it(cx: &mut TestAppContext) {
+    let f = setup(cx, "archive-banner", &dex());
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.open_path("a/Plan.md", window, cx);
+        assert!(ws.render_archived_banner(cx).is_none());
+        ws.archive_note("a/Plan.md", window, cx);
+        assert_eq!(ws.session.rel.as_deref(), Some("Archive/a/Plan.md"));
+        assert!(ws.render_archived_banner(cx).is_some());
+        ws.restore_note("Archive/a/Plan.md", window, cx);
+        assert!(ws.render_archived_banner(cx).is_none());
+    });
+}

@@ -1,5 +1,6 @@
 //! glyphdex-core: note model, vault and SQLite index. No UI dependencies.
 
+pub mod archive;
 pub mod canvas_payload;
 pub mod config;
 pub mod edit_view;

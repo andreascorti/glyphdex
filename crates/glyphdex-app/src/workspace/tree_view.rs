@@ -376,6 +376,8 @@ impl Workspace {
             let entry = if is_dir { Entry::Folder } else { Entry::Note };
             let count = is_dir.then(|| counts.get(&node.rel).copied().unwrap_or(0));
             let ring = theme.ring;
+            // The archive is a tree of its own: set apart below the notes.
+            let is_archive_root = is_dir && node.rel == glyphdex_core::archive::ARCHIVE_DIR;
 
             // One vertical guide per nesting level, lit on the path to the
             // open note so you can see which folders it sits in.
@@ -414,6 +416,9 @@ impl Workspace {
                 .overflow_hidden()
                 .cursor_pointer()
                 .children(guides)
+                .when(is_archive_root, |d| {
+                    d.mt_2().border_t_1().border_color(theme.sidebar_border)
+                })
                 .when(is_open, |d| {
                     d.bg(theme.sidebar_accent)
                         .text_color(theme.sidebar_accent_foreground)
@@ -499,6 +504,7 @@ impl Workspace {
                 })
                 .child(
                     Icon::new(match (is_dir, is_expanded) {
+                        _ if is_archive_root => IconName::Archive,
                         (true, true) => IconName::FolderOpen,
                         (true, false) => IconName::Folder,
                         _ => IconName::FileText,
@@ -548,6 +554,48 @@ impl Workspace {
             )));
         }
         list
+    }
+
+    /// "Archived" and a Restore button in the header while the open note is in
+    /// the archive. It sits in the header, so the note below never shifts.
+    pub(super) fn render_archived_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rel = self.session.rel.clone()?;
+        if !glyphdex_core::archive::is_archived(&rel) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        // Amber, the theme's warning colour: "this note is not in the tree".
+        let tone = theme.warning;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl_2()
+                .pr_0p5()
+                .py_0p5()
+                .rounded_md()
+                .bg(tone.opacity(0.15))
+                .text_color(tone)
+                .child(Icon::new(IconName::Archive).size_3p5().text_color(tone))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Archived"),
+                )
+                .child(
+                    Button::new("restore-archived")
+                        .label("Restore")
+                        .tooltip("Move the note back out of the archive")
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.restore_note(&rel, window, cx)
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The path of the open note in the header: every folder is a link that

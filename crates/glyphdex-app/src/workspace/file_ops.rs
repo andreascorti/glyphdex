@@ -477,15 +477,87 @@ impl Workspace {
                 return;
             }
         };
+        let what = format!(
+            "Renamed folder to \u{201c}{}\u{201d}",
+            note_ops::base_name(&new)
+        );
+        self.move_folder(old, &new, what, window, cx);
+    }
+
+    /// Archive folder `dir` (with everything in it) under `Archive`.
+    pub fn archive_folder(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if dir.is_empty() || glyphdex_core::archive::is_archived(dir) {
+            return;
+        }
+        let new = glyphdex_core::archive::archive_dir(dir);
+        let what = format!(
+            "Archived folder \u{201c}{}\u{201d}",
+            note_ops::base_name(dir)
+        );
+        self.move_folder_checked(dir, &new, what, window, cx);
+    }
+
+    /// Move folder `dir` out of the archive, back to where it came from.
+    pub fn restore_folder(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = glyphdex_core::archive::restore_dir(dir) else {
+            return;
+        };
+        let what = format!(
+            "Restored folder \u{201c}{}\u{201d}",
+            note_ops::base_name(dir)
+        );
+        self.move_folder_checked(dir, &new, what, window, cx);
+    }
+
+    /// [`Self::move_folder`] after checking that the destination is free.
+    fn move_folder_checked(
+        &mut self,
+        old: &str,
+        new: &str,
+        what: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let taken = self
+            .vault
+            .as_ref()
+            .and_then(|v| v.resolve(new).ok())
+            .is_some_and(|p| p.exists());
+        if taken {
+            self.notice = Some(format!("{new} already exists"));
+            cx.notify();
+            return;
+        }
+        self.move_folder(old, new, what, window, cx);
+    }
+
+    /// Move folder `old` to `new` (vault paths, the parent of `new` is made
+    /// when missing) and rewrite links to every note inside; `what` is the
+    /// start of the notice.
+    fn move_folder(
+        &mut self,
+        old: &str,
+        new: &str,
+        what: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let new = new.to_string();
         self.flush_save(cx);
         let open_has_unsaved = self.session.needs_save();
         let files_before = self.files.clone();
         let renamed = match (vault.resolve(old), vault.resolve(&new)) {
-            (Ok(a), Ok(b)) => std::fs::rename(a, b),
+            (Ok(a), Ok(b)) => b
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::rename(a, b)),
             _ => Err(std::io::Error::other("outside the dex")),
         };
         if let Err(e) = renamed {
-            self.notice = Some(format!("Could not rename {old}: {e}"));
+            self.notice = Some(format!("Could not move {old}: {e}"));
             cx.notify();
             return;
         }
@@ -515,14 +587,7 @@ impl Workspace {
             self.relink_vault(&moves, &files_before, open_has_unsaved, window, cx);
         self.rescan_vault(&vault);
         self.refresh_note();
-        self.notice = Some(super::moved_message(
-            format!(
-                "Renamed folder to \u{201c}{}\u{201d}",
-                note_ops::base_name(&new)
-            ),
-            updated,
-            &skipped,
-        ));
+        self.notice = Some(super::moved_message(what, updated, &skipped));
         cx.notify();
     }
 
@@ -608,8 +673,16 @@ pub(super) fn row_menu(
         let r = rel.clone();
         match entry {
             Entry::Note => {
-                let (open, newtab, rename, del, tasks, mv) =
-                    (r.clone(), r.clone(), r.clone(), r.clone(), r.clone(), r);
+                let (open, newtab, rename, del, tasks, mv, arch) = (
+                    r.clone(),
+                    r.clone(),
+                    r.clone(),
+                    r.clone(),
+                    r.clone(),
+                    r.clone(),
+                    r,
+                );
+                let archived = glyphdex_core::archive::is_archived(&arch);
                 menu.item(item(
                     "Open",
                     IconName::FileText,
@@ -632,6 +705,21 @@ pub(super) fn row_menu(
                     "Move to\u{2026}",
                     IconName::FolderOpen,
                     Rc::new(move |w, window, cx| w.open_move_to(mv.clone(), window, cx)),
+                ))
+                .item(item(
+                    if archived {
+                        "Restore from archive"
+                    } else {
+                        "Archive"
+                    },
+                    IconName::Archive,
+                    Rc::new(move |w, window, cx| {
+                        if archived {
+                            w.restore_note(&arch, window, cx)
+                        } else {
+                            w.archive_note(&arch, window, cx)
+                        }
+                    }),
                 ))
                 .item(item(
                     "Move open tasks to Inbox\u{2026}",
@@ -673,14 +761,37 @@ pub(super) fn row_menu(
                 if r.is_empty() {
                     return menu;
                 }
-                let (rename, del) = (r.clone(), r);
-                menu.item(item(
+                let (rename, del, arch) = (r.clone(), r.clone(), r);
+                // The archive folder itself is not archived or restored.
+                let place = if glyphdex_core::archive::is_archived(&arch) {
+                    glyphdex_core::archive::restore_dir(&arch).map(|_| true)
+                } else {
+                    Some(false)
+                };
+                let menu = menu.item(item(
                     "Rename",
                     IconName::Pencil,
                     Rc::new(move |w, window, cx| w.start_folder_rename(&rename, window, cx)),
-                ))
-                .separator()
-                .item(item(
+                ));
+                let menu = match place {
+                    Some(archived) => menu.item(item(
+                        if archived {
+                            "Restore from archive"
+                        } else {
+                            "Archive"
+                        },
+                        IconName::Archive,
+                        Rc::new(move |w, window, cx| {
+                            if archived {
+                                w.restore_folder(&arch, window, cx)
+                            } else {
+                                w.archive_folder(&arch, window, cx)
+                            }
+                        }),
+                    )),
+                    None => menu,
+                };
+                menu.separator().item(item(
                     "Move to Trash\u{2026}",
                     IconName::Trash,
                     Rc::new(move |w, window, cx| {

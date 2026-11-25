@@ -1330,6 +1330,48 @@ impl Workspace {
         }
     }
 
+    /// Move a note into the archive, keeping its folder under `Archive`.
+    pub fn archive_note(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if glyphdex_core::archive::is_archived(rel) {
+            return;
+        }
+        self.notice = None;
+        self.move_note(
+            rel,
+            &glyphdex_core::archive::archive_folder(rel),
+            window,
+            cx,
+        );
+        if self
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Moved to"))
+        {
+            self.notice = Some(format!("Archived \u{201c}{}\u{201d}", note_ops::stem(rel)));
+        }
+    }
+
+    /// Move a note out of the archive, back to the folder it came from.
+    pub fn restore_note(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !glyphdex_core::archive::is_archived(rel) {
+            return;
+        }
+        self.notice = None;
+        self.move_note(
+            rel,
+            &glyphdex_core::archive::restore_folder(rel),
+            window,
+            cx,
+        );
+        if self
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Moved to"))
+        {
+            self.notice = Some(format!("Restored \u{201c}{}\u{201d}", note_ops::stem(rel)));
+        }
+    }
+
     /// Rename or move `old` to `new` (vault paths) and rewrite every wikilink
     /// that pointed at it, in all notes, including the moved note itself.
     fn relocate(&mut self, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1782,6 +1824,18 @@ impl Workspace {
         if let Some(root) = &self.tree {
             walk(root, 0, &self.expanded, &mut out);
         }
+        // The archive is its own tree below the notes, closed until opened.
+        if let Some(at) = out
+            .iter()
+            .position(|(d, n)| *d == 0 && n.rel == glyphdex_core::archive::ARCHIVE_DIR)
+        {
+            let end = out[at + 1..]
+                .iter()
+                .position(|(d, _)| *d == 0)
+                .map_or(out.len(), |i| at + 1 + i);
+            let archive: Vec<_> = out.drain(at..end).collect();
+            out.extend(archive);
+        }
         out
     }
 
@@ -1823,7 +1877,27 @@ impl Workspace {
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             this.open_search_hit(&path, ev.modifiers().platform, window, cx)
                         }))
-                        .child(div().text_sm().child(h.title.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_sm()
+                                .child(h.title.clone())
+                                .when(glyphdex_core::archive::is_archived(&h.path), |d| {
+                                    d.child(
+                                        Icon::new(IconName::Archive)
+                                            .size_3p5()
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Archived"),
+                                    )
+                                }),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -2067,6 +2141,9 @@ impl Workspace {
                             .text_color(theme.muted_foreground)
                             .child(status),
                     )
+                    .when(self.view == View::Note, |d| {
+                        d.children(self.render_archived_banner(cx))
+                    })
                     .when(self.view == View::Note, |d| {
                         d.children(self.render_trust_badge(cx))
                             .when(self.okf.can_verify, |d| {

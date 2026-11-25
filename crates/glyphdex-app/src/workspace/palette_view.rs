@@ -237,6 +237,19 @@ impl Workspace {
                     cx.notify();
                 }
             },
+            Command::ArchiveNote => match self.session.rel.clone() {
+                Some(rel) if self.view == View::Note => {
+                    if glyphdex_core::archive::is_archived(&rel) {
+                        self.restore_note(&rel, window, cx)
+                    } else {
+                        self.archive_note(&rel, window, cx)
+                    }
+                }
+                _ => {
+                    self.notice = Some("Open a note to archive it".into());
+                    cx.notify();
+                }
+            },
             Command::ToggleEdit => {
                 if self.view == View::Note {
                     self.toggle_mode(window, cx);
@@ -276,7 +289,12 @@ impl Workspace {
                 match item {
                     Item::Note { rel } => {
                         let (t, folder) = palette::title_and_folder(rel);
-                        (IconName::FileText, t.to_string(), None, folder)
+                        let icon = if glyphdex_core::archive::is_archived(rel) {
+                            IconName::Archive
+                        } else {
+                            IconName::FileText
+                        };
+                        (icon, t.to_string(), None, folder)
                     }
                     Item::Content { rel, snippet } => {
                         let (t, folder) = palette::title_and_folder(rel);
@@ -289,7 +307,11 @@ impl Workspace {
                         let styled = StyledText::new(text)
                             .with_highlights(ranges.into_iter().map(|r| (r, bold)));
                         (
-                            IconName::Search,
+                            if glyphdex_core::archive::is_archived(rel) {
+                                IconName::Archive
+                            } else {
+                                IconName::Search
+                            },
                             t.to_string(),
                             Some(
                                 div()

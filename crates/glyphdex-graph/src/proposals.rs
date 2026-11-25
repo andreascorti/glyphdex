@@ -406,6 +406,11 @@ impl ProposalStore {
             .filter(|p| f.kind.is_none_or(|k| p.kind == k))
             .filter(|p| f.source.as_ref().is_none_or(|s| &p.source == s))
             .filter(|p| f.include_low_confidence || p.confidence >= CONFIDENCE_FLOOR)
+            // Archived notes get no suggestions; they come back on restore.
+            .filter(|p| {
+                !(glyphdex_core::archive::is_archived(&p.source)
+                    || glyphdex_core::archive::is_archived(&p.target))
+            })
             .collect();
         v.sort_by(|a, b| {
             b.confidence

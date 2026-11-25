@@ -14,6 +14,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
+use glyphdex_core::archive::is_archived;
 use glyphdex_core::links::resolve_link;
 use glyphdex_core::vault::NoteFile;
 use glyphdex_core::{Note, Vault};
@@ -73,6 +74,8 @@ pub fn mention_drafts(vault: &Vault) -> Vec<ProposalDraft> {
     finder
         .all()
         .iter()
+        // Archived notes neither get nor give suggestions.
+        .filter(|m| !is_archived(&m.source) && !is_archived(&m.target))
         .map(|m| {
             let text = texts
                 .entry(m.source.clone())
@@ -149,7 +152,7 @@ pub fn related_drafts(
         .collect();
     let mut seen: HashSet<(usize, usize)> = HashSet::new();
     let mut out = Vec::new();
-    for f in &files {
+    for f in files.iter().filter(|f| !is_archived(&f.rel)) {
         let a = index[f.rel.as_str()];
         let Some(evidence) = lead_line(&texts[f.rel.as_str()]) else {
             continue;
@@ -159,6 +162,7 @@ pub fn related_drafts(
                 continue;
             };
             if score < min_score
+                || is_archived(&other)
                 || linked.contains(&(a, b))
                 || proposed.contains(&(f.rel.as_str(), other.as_str()))
                 || !seen.insert((a.min(b), a.max(b)))
