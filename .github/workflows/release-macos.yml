@@ -1,9 +1,16 @@
 name: Release macOS DMGs
 
-# Run manually from main after bumping [workspace.package] version in Cargo.toml.
-# The workflow derives the tag (v<version>) and creates it at the built commit.
+# Run manually from main. The workflow works out the next version from the
+# conventional commits since the last release, builds the DMGs with it, then
+# commits the version bump to main and creates the tag and release.
 on:
   workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump (auto reads the conventional commits since the last release)
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
 
 permissions:
   contents: read
@@ -26,16 +33,19 @@ jobs:
           test "${GITHUB_REF}" = "refs/heads/main" || { echo "Run this workflow from main (got ${GITHUB_REF})" >&2; exit 1; }
 
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Read version and check the release is new
+      - name: Compute the next version
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
         run: |
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          version="$(python3 scripts/release-version.py next "${BUMP}")"
           tag="v${version}"
-          if gh release view "${tag}" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
-            echo "Release or tag ${tag} already exists. Bump the version in Cargo.toml first." >&2
+          if gh release view "${tag}" >/dev/null 2>&1 || git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "Release or tag ${tag} already exists." >&2
             exit 1
           fi
           case "${version}" in *-*) prerelease=true ;; *) prerelease=false ;; esac
@@ -44,6 +54,7 @@ jobs:
             echo "tag=${tag}"
             echo "prerelease=${prerelease}"
           } >> "${GITHUB_OUTPUT}"
+          echo "Releasing ${tag}" >> "${GITHUB_STEP_SUMMARY}"
 
   build:
     name: Build ${{ matrix.arch }} DMG
@@ -74,6 +85,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          python3 scripts/release-version.py set "${VERSION}"
           scripts/build-dmg-macos.sh release
           mv "target/distribution/Glyphdex-${VERSION}-macos-$(uname -m).dmg" \
              "target/distribution/Glyphdex-${VERSION}-macos-${{ matrix.arch }}.dmg"
@@ -92,11 +104,31 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           pattern: dmg-*
           path: dist
           merge-multiple: true
+
+      - name: Commit the version bump to main
+        id: bump
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "${GITHUB_SHA}" || { echo "main moved since this run started; run the workflow again" >&2; exit 1; }
+          python3 scripts/release-version.py set "${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "sha=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+          else
+            git commit -am "chore(release): v${VERSION}"
+            git push origin HEAD:main
+            echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Create tag and release
         env:
@@ -104,13 +136,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          TARGET: ${{ steps.bump.outputs.sha }}
         run: |
           (cd dist && shasum -a 256 ./*.dmg > SHA256SUMS.txt)
           flags=()
           if [ "${PRERELEASE}" = "true" ]; then flags+=(--prerelease); fi
-          # --target creates the tag at the commit this run was started from.
+          # --target creates the tag at the commit that carries the version bump.
           gh release create "${TAG}" dist/*.dmg dist/SHA256SUMS.txt \
-            --target "${GITHUB_SHA}" \
+            --target "${TARGET}" \
             --generate-notes \
             --title "Glyphdex ${TAG}" \
             "${flags[@]}"

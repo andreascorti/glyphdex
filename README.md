@@ -82,7 +82,7 @@ scripts/bundle-menubar-macos.sh
 
 The DMG script creates a drag-and-drop image with an Applications shortcut. The DMG is a build artifact, not a source file to commit; attach versioned DMGs to GitHub Releases. For public distribution, set `DEVELOPER_ID_APPLICATION` to a Developer ID Application identity, then notarize and staple the DMG.
 
-To release, bump `version` in `[workspace.package]` of `Cargo.toml`, merge to `main`, then run the "Release macOS DMGs" workflow from `main` (Actions tab, Run workflow). It creates the tag `v<version>` at that commit, builds Intel and Apple Silicon DMGs on native macOS runners, and attaches them with a `SHA256SUMS.txt` to a GitHub Release. It fails early if that tag already exists, and a version with a suffix such as `0.1.0-rc1` is published as a prerelease.
+To release, run the "Release macOS DMGs" workflow from `main` (Actions tab, Run workflow). It works out the next version from the conventional commits since the last release (`feat` bumps minor, a breaking change bumps minor before 1.0 and major after, anything else bumps patch; you can force `patch`, `minor` or `major`). It builds Intel and Apple Silicon DMGs on native macOS runners with that version, then commits `chore(release): v<version>` to `main`, tags it and attaches the DMGs with a `SHA256SUMS.txt` to a GitHub Release. If `main` moves while the run is in progress, nothing is released and you run it again. This needs `main` to accept pushes from GitHub Actions, so a branch protection rule that requires pull requests would block it.
 
 Builds are currently ad-hoc signed, so macOS shows a Gatekeeper warning on first launch: right-click the app and choose Open. Configure Developer ID signing and notarization before distributing builds broadly.
 
