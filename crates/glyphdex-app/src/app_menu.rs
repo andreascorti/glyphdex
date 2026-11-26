@@ -6,9 +6,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
 use crate::workspace::{
-    CloseTab, CopyForConfluence, ExportConfluence, ExportMarkdown, ExportOkf, FocusSearch, GoHome,
-    InsertDrawing, NavBack, NavForward, NewFolder, NewNote, NextTab, OpenDex, OpenPalette,
-    OpenSettings, PrevTab, RenameNote, ToggleEditMode,
+    CloseTab, CopyForConfluence, ExportConfluence, ExportMarkdown, ExportOkf, Find, FindNext,
+    FindPrev, FindReplace, FocusSearch, GoHome, InsertDrawing, NavBack, NavForward, NewFolder,
+    NewNote, NextTab, OpenDex, OpenPalette, OpenSettings, PrevTab, RenameNote, ToggleEditMode,
 };
 
 gpui_kit::actions!(
@@ -80,6 +80,11 @@ pub fn install(cx: &mut App) {
                 MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action("Go to Anything\u{2026}", OpenPalette),
+                MenuItem::action("Find in Note\u{2026}", Find),
+                MenuItem::action("Find Next", FindNext),
+                MenuItem::action("Find Previous", FindPrev),
+                MenuItem::action("Find and Replace\u{2026}", FindReplace),
+                MenuItem::separator(),
                 MenuItem::action("Search Notes", FocusSearch),
             ],
             disabled: false,
@@ -95,7 +100,7 @@ pub fn install(cx: &mut App) {
                 MenuItem::action("Next Tab", NextTab),
                 MenuItem::action("Previous Tab", PrevTab),
                 MenuItem::separator(),
-                MenuItem::action("Toggle Edit / Preview", ToggleEditMode),
+                MenuItem::action("Toggle Read / Edit", ToggleEditMode),
             ],
             disabled: false,
         },

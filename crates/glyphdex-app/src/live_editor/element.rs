@@ -34,6 +34,19 @@ const PAD_TOP: f32 = 16.0;
 /// Room below the last line so the end of a note can scroll up and be clicked.
 const PAD_BOTTOM: f32 = 160.0;
 /// Time spent per frame shaping lines that are not on screen (ms).
+/// Find bar highlights: the accent sky blue, and amber for the current match.
+const FIND_MATCH: Rgba = Rgba {
+    r: 0.322,
+    g: 0.694,
+    b: 0.969,
+    a: 0.32,
+};
+const FIND_CURRENT: Rgba = Rgba {
+    r: 0.96,
+    g: 0.65,
+    b: 0.14,
+    a: 0.62,
+};
 const MEASURE_BUDGET_MS: u128 = 1;
 
 pub struct LiveElement {
@@ -46,6 +59,8 @@ struct VisLine {
     top: Pixels,
     cached: Rc<Cached>,
     selection: Vec<Bounds<Pixels>>,
+    /// The find bar's matches on this line, the current one flagged.
+    found: Vec<(Bounds<Pixels>, bool)>,
     /// Buttons drawn over the line (a drawing's, a code block's copy).
     overlay: Vec<AnyElement>,
 }
@@ -167,6 +182,9 @@ impl Element for LiveElement {
                         ));
                     }
                     _ => {}
+                }
+                for (r, cur) in &l.found {
+                    window.paint_quad(fill(*r, if *cur { FIND_CURRENT } else { FIND_MATCH }));
                 }
                 for r in &l.selection {
                     window.paint_quad(fill(*r, look.selection));
@@ -453,6 +471,27 @@ impl LiveEditor {
             }
         }
 
+        // Bring a find match into view, centred when it was off screen.
+        if let Some(at) = self.reveal {
+            let at = at.min(self.buf.len());
+            let li = markdown::line_at(&self.infos, at);
+            let a = self.active.contains(&li);
+            let c = self.shaped(li, a, &look, width, window, cx);
+            let t = self.tops(&look, width);
+            let local = at - self.infos[li].range.start;
+            let y = t[li] + c.pad_top + c.pos_for(c.display.src_to_disp(local)).y;
+            let (top, bottom) = (y, y + c.line_height);
+            let margin = px(24.0);
+            if top < self.scroll + margin || bottom > self.scroll + viewport - margin {
+                self.scroll = (top - viewport * 0.4).max(px(0.0));
+            }
+            if self.slots[..li].iter().all(|s| s.height.is_some()) {
+                self.reveal = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+
         // Shape what is on screen; shaping corrects heights, so repeat until
         // the visible range is stable.
         let (mut t, mut first, mut last);
@@ -546,6 +585,23 @@ impl LiveEditor {
                     size(px(1.5), c.line_height),
                 ));
             }
+            let mut found = Vec::new();
+            if !self.find.is_empty() && c.ext.is_none() {
+                let ls = info.range.start;
+                let first = self.find.partition_point(|m| m.end <= ls);
+                for (k, m) in self.find.iter().enumerate().skip(first) {
+                    if m.start > info.range.end {
+                        break;
+                    }
+                    let (a, b) = (m.start.max(ls), m.end.min(info.range.end));
+                    if a < b {
+                        let cur = self.find_cur == Some(k);
+                        for r in selection_rects(&c, a - ls..b - ls, x0, top, width, false) {
+                            found.push((r, cur));
+                        }
+                    }
+                }
+            }
             let mut overlay = Vec::new();
             match &c.ext {
                 Some(Ext::Canvas { id, size, .. }) => {
@@ -618,6 +674,7 @@ impl LiveEditor {
                 top,
                 cached: c,
                 selection,
+                found,
                 overlay,
             });
         }

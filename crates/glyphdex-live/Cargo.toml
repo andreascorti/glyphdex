@@ -10,3 +10,4 @@ publish.workspace = true
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 unicode-segmentation = "=1.13.3"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+regex = "=1.13.1"

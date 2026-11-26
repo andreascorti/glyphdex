@@ -10,7 +10,7 @@ Your notes stay plain markdown files in a folder (the **dex**). They open in Obs
 
 ## What it does
 
-- **Notes.** Live preview editing: the markdown syntax shows only on the line you are editing. A source mode is also available (Cmd+E). Edits autosave. Wikilinks with autocomplete, backlinks, and renames that update every link.
+- **Notes.** Three views: Read (rendered, read-only), Edit (rendered, you type in place; the markdown syntax shows only on the line you are editing) and Markdown (the raw text). Cmd+E toggles Read and Edit. Edits autosave. Wikilinks with autocomplete, backlinks, and renames that update every link.
 - **Inline drawings.** Boxes-and-arrows diagrams sit inside the note and are edited on a canvas. They are Excalidraw-compatible, and the import converts the drawings of an Obsidian vault.
 - **Tasks and Home.** Tasks written in any note (Obsidian Tasks syntax, `📅` due, `⏫` priority) are gathered on Home in buckets: overdue, today, this week, later. Home also has an activity heatmap. You can tick tasks or edit their text and date from Home. In a note, type `due` after a task to pick its due date (`scheduled` and `start` work too). Generic tasks that belong to no note go in a hidden Inbox.
 - **Finding things.** A sidebar folder tree that can be ordered by name, date created, date modified or by hand. Full-text search. A Cmd+K palette for notes, text and commands. Tabs, each with back and forward.
@@ -125,7 +125,9 @@ The tools are `list_notes`, `read_note`, `search_notes`, `create_note`, `append_
 |---|---|
 | Cmd+K / Cmd+P | Palette: notes, text, `>` for commands. Enter opens a note in a new tab, Cmd+Enter in the current one |
 | Cmd+N, Cmd+Shift+N | New note, new folder |
-| Cmd+E | Toggle edit / preview |
+| Cmd+E | Toggle read / edit |
+| Cmd+F | Find in the note (Read, Edit and Markdown). Enter / Shift+Enter or Cmd+G / Cmd+Shift+G step through matches, Esc closes; Aa, W and .* toggle case, whole word and regular expression |
+| Cmd+Opt+F | Find and replace (editors only; Replace all changes the matches counted and is one undo step; with regex on, `$1` works, write `${1}abc` before text). In a raw table of the Edit view it pads the pipes instead; use the Edit menu or Cmd+K there |
 | Cmd+Shift+D | Insert a drawing. A drawing's Zoom button opens it full window: pinch or Cmd+scroll to zoom, drag to move, `0` fits, Esc closes |
 | Cmd+O / Cmd+Shift+F | Focus the sidebar search (Esc clears it). Up / Down pick a result, Enter opens it in a new tab, Cmd+Enter in the current one |
 | Cmd+Shift+H | Home |

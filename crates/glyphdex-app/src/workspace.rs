@@ -21,7 +21,7 @@ use gpui_kit::component::{
     button::*,
     input::{Editor, EditorState, Input, InputEvent, InputState, TextareaState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
-    text::{MarkdownExtensions, TextView},
+    text::{MarkdownExtensions, TextView, TextViewState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -44,6 +44,7 @@ use crate::{
 mod ai_writer;
 mod drawing_viewer;
 mod file_ops;
+mod find_view;
 mod graph_page;
 mod home_view;
 mod insights_view;
@@ -87,7 +88,11 @@ gpui_kit::actions!(
         NavBack,
         NavForward,
         NextTab,
-        PrevTab
+        PrevTab,
+        Find,
+        FindReplace,
+        FindNext,
+        FindPrev
     ]
 );
 
@@ -106,6 +111,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-e", ExportMarkdown, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-k", OpenPalette, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("alt-cmd-f", FindReplace, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrev, None),
         KeyBinding::new("cmd-p", OpenPalette, None),
         KeyBinding::new("cmd-shift-o", OpenDex, None),
         KeyBinding::new("cmd-w", CloseTab, None),
@@ -357,6 +366,11 @@ pub struct Workspace {
     tree_scroll: ScrollHandle,
     /// Scroll position of the Preview, kept across re-renders of the note.
     preview_scroll: ScrollHandle,
+    /// The Preview's text view state, owned here so the find bar can read its
+    /// rendered text and paint matches in it.
+    preview_state: Entity<TextViewState>,
+    /// The Cmd+F bar, when open.
+    find: Option<find_view::Find>,
     /// Window bounds of the rendered note body in the Preview, measured each
     /// frame, so the outline knows where it starts and how tall it is apart
     /// from the blocks the app adds around it.
@@ -483,9 +497,14 @@ impl Workspace {
             InputState::new(window, cx).placeholder("Add a task to the Inbox, then press Enter")
         });
         let folder_input = cx.new(|cx| InputState::new(window, cx));
+        let preview_state = cx.new(|cx| TextViewState::markdown("", cx));
         let focus = cx.focus_handle();
 
         let subscriptions = vec![
+            // A new parse of the Preview text: the find bar searches it again.
+            cx.observe(&preview_state, |this: &mut Workspace, _, cx| {
+                this.find_preview_parsed(cx)
+            }),
             live_view::subscribe(&live_state, window, cx),
             cx.subscribe_in(
                 &live_editor,
@@ -493,6 +512,7 @@ impl Workspace {
                 |this: &mut Workspace, _, event: &LiveEvent, window, cx| match event {
                     LiveEvent::Changed => this.on_live_editor_changed(cx),
                     LiveEvent::Leave => this.toggle_mode(window, cx),
+                    LiveEvent::FindReplace => this.open_find(true, window, cx),
                     LiveEvent::OpenLink(t) => this.open_live_link(t, window, cx),
                     LiveEvent::OpenDrawing(id) => this.open_canvas(id, window, cx),
                     LiveEvent::ZoomDrawing(id) => this.open_drawing_viewer(id, window, cx),
@@ -675,6 +695,8 @@ impl Workspace {
             tree_cursor: None,
             tree_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
+            preview_state,
+            find: None,
             preview_body: Default::default(),
             outline_panel: Default::default(),
             scroll_tip: Default::default(),
@@ -947,6 +969,9 @@ impl Workspace {
     // ----- editing and saving ---------------------------------------------
 
     fn on_editor_change(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            self.find_recompute(false, cx);
+        }
         let full = edit_view::join(text, self.hidden.as_ref());
         let before = self.session.state.clone();
         if self.session.set_text(&full) {
@@ -2242,13 +2267,13 @@ impl Workspace {
                                     .gap_1()
                                     .child(flavour(
                                         "edit-source",
-                                        "Source",
+                                        "Markdown",
                                         mode == EditMode::Source,
                                         EditMode::Source,
                                     ))
                                     .child(flavour(
                                         "edit-live",
-                                        "Live",
+                                        "Edit",
                                         mode == EditMode::Live,
                                         EditMode::Live,
                                     ))
@@ -2265,7 +2290,7 @@ impl Workspace {
                         .child(
                             Button::new("toggle-mode")
                                 .label(if self.mode == Mode::Edit {
-                                    "Preview"
+                                    "Read"
                                 } else {
                                     "Edit"
                                 })
@@ -2334,9 +2359,23 @@ impl Workspace {
         // One view per note, kept across edits: a new id would remount the
         // view, drop its laid-out height for a frame and so reset the scroll.
         // The parser revision (in the extensions) re-parses on every change.
-        let key = self.session.rel.as_deref().unwrap_or("demo");
-        let view = TextView::markdown(format!("note-{key}"), n.body.clone())
+        self.preview_state
+            .update(cx, |s, cx| s.set_text(&n.body, cx));
+        let scroll = self.preview_scroll.clone();
+        let view = TextView::new(&self.preview_state)
             .markdown_extensions(extensions)
+            // The find bar reveals a match: scroll the note to it.
+            .on_reveal(move |b, window, _| {
+                let vp = scroll.bounds();
+                if b.top() >= vp.top() + px(24.0) && b.bottom() <= vp.bottom() - px(24.0) {
+                    return;
+                }
+                let want = vp.top() + vp.size.height * 0.4;
+                let mut off = scroll.offset();
+                off.y = (off.y + want - b.top()).clamp(-scroll.max_offset().y, px(0.0));
+                scroll.set_offset(off);
+                window.refresh();
+            })
             .selectable(true)
             .on_link_click({
                 let this = this.clone();
@@ -2467,6 +2506,7 @@ impl Render for Workspace {
         self.notice_check(cx);
         self.dex_refresh_check(cx);
         self.graph_fit_first(window);
+        self.find_check(cx);
         let theme = cx.theme().clone();
         let palette = self.render_palette(cx);
         let body = match (self.view, self.mode) {
@@ -2483,12 +2523,14 @@ impl Render for Workspace {
                 .flex()
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
                         .child(self.render_title(cx))
-                        .child(self.render_preview(window, cx)),
+                        .child(self.render_preview(window, cx))
+                        .children(self.render_find(cx)),
                 )
                 .children(self.render_outline(window, cx))
                 .into_any_element(),
@@ -2506,6 +2548,7 @@ impl Render for Workspace {
                 .flex()
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .flex()
@@ -2518,17 +2561,20 @@ impl Render for Workspace {
                                 .min_h_0()
                                 .child(self.live_editor.clone())
                                 .children(self.render_section_tip(window, cx)),
-                        ),
+                        )
+                        .children(self.render_find(cx)),
                 )
                 .children(self.render_outline(window, cx))
                 .into_any_element(),
             (View::Note, Mode::Edit) => div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
                 .child(self.render_title(cx))
                 .child(self.render_editor(cx))
+                .children(self.render_find(cx))
                 .into_any_element(),
             (View::Canvas, _) => match &self.canvas {
                 Some((_, editor, _)) => div()
@@ -2568,6 +2614,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.go_home(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &FindReplace, window, cx| this.open_find(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| this.find_step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &FindPrev, window, cx| this.find_step(-1, window, cx)))
+            // Cmd+F inside the editor is the input's own Search action, which
+            // an input that is not `searchable` passes on: it is ours.
+            .on_action(
+                cx.listener(|this, _: &gpui_kit::component::input::Search, window, cx| {
+                    this.open_find(false, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.tabs.active(), window, cx)
@@ -2631,6 +2690,7 @@ mod ui_tests {
     // which must be Rust's built-in one.
     use std::prelude::v1::test;
 
+    mod find_tests;
     mod graph_view_tests;
     mod insights_view_tests;
     mod move_to_tests;

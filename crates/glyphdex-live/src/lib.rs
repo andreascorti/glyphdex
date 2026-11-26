@@ -16,6 +16,7 @@ pub mod blocks;
 pub mod buffer;
 pub mod complete;
 pub mod display_map;
+pub mod find;
 pub mod format;
 pub mod highlight;
 pub mod lists;

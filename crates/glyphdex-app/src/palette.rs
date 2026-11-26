@@ -36,10 +36,12 @@ pub enum Command {
     OpenGraph,
     MoveNote,
     ArchiveNote,
+    FindInNote,
+    FindReplace,
 }
 
 impl Command {
-    pub const ALL: [Command; 20] = [
+    pub const ALL: [Command; 22] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -60,6 +62,8 @@ impl Command {
         Command::OpenGraph,
         Command::MoveNote,
         Command::ArchiveNote,
+        Command::FindInNote,
+        Command::FindReplace,
     ];
 
     pub fn label(self) -> &'static str {
@@ -75,7 +79,7 @@ impl Command {
             Command::ExportConfluence => "Export note for Confluence\u{2026}",
             Command::CopyForConfluence => "Copy note for Confluence",
             Command::ExportOkf => "Export OKF bundle",
-            Command::ToggleEdit => "Toggle edit / preview",
+            Command::ToggleEdit => "Toggle read / edit",
             Command::MarkVerified => "Mark as verified",
             Command::NeedsReview => "Needs review",
             Command::ReviewSuggestions => "Review suggestions",
@@ -84,6 +88,8 @@ impl Command {
             Command::OpenGraph => "Open graph",
             Command::MoveNote => "Move note to folder\u{2026}",
             Command::ArchiveNote => "Archive or restore note",
+            Command::FindInNote => "Find in note",
+            Command::FindReplace => "Find and replace in note",
         }
     }
 
@@ -97,6 +103,8 @@ impl Command {
             Command::ChooseDex => "\u{21e7}\u{2318}O",
             Command::ExportMarkdown => "\u{21e7}\u{2318}E",
             Command::ToggleEdit => "\u{2318}E",
+            Command::FindInNote => "\u{2318}F",
+            Command::FindReplace => "\u{2325}\u{2318}F",
             Command::ImportObsidian
             | Command::ExportConfluence
             | Command::CopyForConfluence

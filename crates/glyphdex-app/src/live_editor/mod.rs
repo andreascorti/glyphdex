@@ -172,6 +172,8 @@ pub enum LiveEvent {
     ZoomDrawing(String),
     /// Backspace or Delete next to a drawing: ask to delete it.
     DeleteDrawing(String),
+    /// Cmd+Opt+F outside a table: open the find bar with the replace row.
+    FindReplace,
 }
 
 impl EventEmitter<LiveEvent> for LiveEditor {}
@@ -268,6 +270,11 @@ pub struct LiveEditor {
     /// paste or an accepted completion).
     open_ok: bool,
     retry: Option<Task<()>>,
+    /// The matches of the find bar (source ranges) and the current one.
+    find: Vec<Range<usize>>,
+    find_cur: Option<usize>,
+    /// A source offset to bring into the middle of the view on the next frame.
+    reveal: Option<usize>,
 }
 
 impl LiveEditor {
@@ -308,6 +315,9 @@ impl LiveEditor {
             dismissed: None,
             open_ok: false,
             retry: None,
+            find: Vec::new(),
+            find_cur: None,
+            reveal: None,
         }
     }
 
@@ -357,6 +367,76 @@ impl LiveEditor {
         self.goal_x = None;
         self.bump();
         cx.notify();
+    }
+
+    /// Show the matches of the find bar (source ranges) and mark `cur`.
+    pub fn set_find(
+        &mut self,
+        matches: Vec<Range<usize>>,
+        cur: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find != matches || self.find_cur != cur {
+            self.find = matches;
+            self.find_cur = cur;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn find_painted(&self) -> usize {
+        self.find.len()
+    }
+
+    /// The selected text (empty without a selection), for the find bar.
+    pub fn selection_text(&self) -> &str {
+        self.buf.slice(self.buf.selection().range())
+    }
+
+    /// Scroll so that source offset `at` is in view (centred when it is not).
+    pub fn reveal_offset(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.reveal = Some(at);
+        cx.notify();
+    }
+
+    /// The matches that show as text when no line is being edited: a match
+    /// inside hidden syntax (the `**` of bold, a fence line, a link target)
+    /// or inside a drawing or an image is left out, so "n of m" counts only
+    /// what the reader can see and highlight.
+    pub fn visible_matches(&self, matches: Vec<Range<usize>>) -> Vec<Range<usize>> {
+        if matches.is_empty() {
+            return matches;
+        }
+        let text = self.buf.text();
+        let specs = markdown::analyze(text);
+        let mut out = Vec::with_capacity(matches.len());
+        let mut li = 0;
+        for m in matches {
+            while li > 0 && specs[li].range.start > m.start {
+                li -= 1;
+            }
+            while li + 1 < specs.len() && specs[li].range.end < m.start {
+                li += 1;
+            }
+            let mut ok = false;
+            let mut k = li;
+            while k < specs.len() && specs[k].range.start < m.end {
+                let spec = &specs[k];
+                if !matches!(spec.kind, LineKind::Canvas { .. } | LineKind::Image(_)) {
+                    let d = glyphdex_live::display_map::build(text, spec, false);
+                    ok |=
+                        glyphdex_live::find::visible_in_line(&m, &spec.range, |o| d.src_to_disp(o));
+                }
+                if ok {
+                    break;
+                }
+                k += 1;
+            }
+            if ok {
+                out.push(m);
+            }
+        }
+        out
     }
 
     /// Where the view is: the scroll offset and the caret (to come back to).
@@ -1654,6 +1734,8 @@ impl LiveEditor {
         let head = self.buf.selection().head;
         let li = markdown::line_at(&self.infos, head);
         if self.infos[li].state != State::Table {
+            // The shortcut is shared with find and replace.
+            cx.emit(LiveEvent::FindReplace);
             return;
         }
         let unit = self.infos[li].unit.clone();

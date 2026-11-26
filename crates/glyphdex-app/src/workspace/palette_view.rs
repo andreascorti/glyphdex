@@ -250,6 +250,8 @@ impl Workspace {
                     cx.notify();
                 }
             },
+            Command::FindInNote => self.open_find(false, window, cx),
+            Command::FindReplace => self.open_find(true, window, cx),
             Command::ToggleEdit => {
                 if self.view == View::Note {
                     self.toggle_mode(window, cx);

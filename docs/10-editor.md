@@ -4,6 +4,8 @@ The markdown editing experience. This is most of the app and the biggest MVP ris
 
 ## Editing mode: live preview (from Obsidian)
 
+User-facing names: Read (preview), Edit (live preview, typed in place) and Markdown (raw source). The names below are the internal ones.
+
 **Status:** shipped. Live preview is Glyphdex's own editor (ADR 0009, crates `glyphdex-live` and `glyphdex-app/src/live_editor`): one continuous editor where the syntax shows only on the caret lines, with smart completion (ADR 0010). Source (raw markdown) is the other flavour. The older block editing (ADR 0008) is still selectable as "blocks" in `edit_mode`.
 
 A single surface where markdown renders formatted in place while you type, and the raw syntax reveals only on the line/block the cursor is in. Not a split source/preview pane by default.

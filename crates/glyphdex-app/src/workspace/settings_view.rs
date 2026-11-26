@@ -345,14 +345,14 @@ impl Workspace {
                     .gap_3()
                     .child(section(
                         "Editing",
-                        "Live preview shows the note rendered and shows the markdown only on the line you are on. Source is the plain markdown. Cmd+E opens the one chosen here.",
+                        "Edit shows the note rendered and shows the markdown only on the line you are on. Markdown is the plain markdown text. Cmd+E opens the one chosen here.",
                     ))
                     .child(
                         div()
                             .flex()
                             .gap_2()
-                            .child(edit_choice("edit-default-live", "Live preview", EditMode::Live))
-                            .child(edit_choice("edit-default-source", "Source", EditMode::Source)),
+                            .child(edit_choice("edit-default-live", "Edit", EditMode::Live))
+                            .child(edit_choice("edit-default-source", "Markdown", EditMode::Source)),
                     ),
             )
             .child(
