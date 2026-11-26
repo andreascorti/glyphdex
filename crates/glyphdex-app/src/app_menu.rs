@@ -8,7 +8,8 @@ use gpui_kit::*;
 use crate::workspace::{
     CloseTab, CopyForConfluence, ExportConfluence, ExportMarkdown, ExportOkf, Find, FindNext,
     FindPrev, FindReplace, FocusSearch, GoHome, InsertDrawing, NavBack, NavForward, NewFolder,
-    NewNote, NextTab, OpenDex, OpenPalette, OpenSettings, PrevTab, RenameNote, ToggleEditMode,
+    NewNote, NextTab, OpenDex, OpenPalette, OpenSettings, PrevTab, RenameNote, RunSetup, TakeTour,
+    ToggleEditMode,
 };
 
 gpui_kit::actions!(
@@ -109,6 +110,14 @@ pub fn install(cx: &mut App) {
             items: vec![
                 MenuItem::action("Minimize", Minimize),
                 MenuItem::action("Zoom", Zoom),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Take the Tour", TakeTour),
+                MenuItem::action("Run Setup Again\u{2026}", RunSetup),
             ],
             disabled: false,
         },

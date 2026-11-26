@@ -17,6 +17,7 @@ Your notes stay plain markdown files in a folder (the **dex**). They open in Obs
 - **Knowledge graph.** A graph of the whole dex and of each note's neighbours, plus orphans and ghosts (links to notes that do not exist). Suggested links (unlinked mentions, similar notes, agent proposals) are reviewed in a queue. Nothing is written until you accept. An Insights page shows clusters, gaps and a meeting timeline.
 - **Export.** Markdown + SVG, Confluence, or an [OKF](https://github.com/GoogleCloudPlatform/open-knowledge-format) bundle of the whole dex.
 - **Menu bar helper.** Shows today's and overdue task counts and lets you tick tasks. It starts with the app.
+- **First run.** With no dex yet, a three-step setup (welcome, dex, appearance) opens, then Finish (which adds a welcome note only to a dex the wizard just created), Take a tour (an outlined walk through the app, with an in-memory example note for the edit modes and drawings; it returns you to where you were) or the optional Advanced setup (AI writing, MCP server, menu bar helper). Run it again from Settings, the Help menu or the palette; the tour is under Help and the palette too. See [ADR 0014](docs/adr/0014-setup-wizard-and-tour.md).
 - **MCP server.** An assistant can read, search and create notes, tasks and drawings, and propose graph links.
 
 ## How it works

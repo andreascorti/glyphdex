@@ -9,6 +9,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use glyphdex_core::setup::Target;
+
 use super::{BRAND_ICON, BRAND_ICON_SIZE, View, Workspace, chrome_gradient};
 
 /// Width of the rail.
@@ -146,9 +148,20 @@ impl Workspace {
             let view = item.view;
             let on = self.view == view;
             let n = item.badge.filter(|n| *n > 0);
+            let ring = matches!(
+                (self.tour_target(), view),
+                (Some(Target::RailGraph), View::Graph) | (Some(Target::RailWeekly), View::Weekly)
+            );
             rail = rail.child(
                 div()
                     .relative()
+                    .rounded_md()
+                    .border_2()
+                    .border_color(if ring {
+                        theme.primary
+                    } else {
+                        theme.primary.opacity(0.0)
+                    })
                     .child(
                         Button::new(item.id)
                             .icon(Icon::new(item.icon))

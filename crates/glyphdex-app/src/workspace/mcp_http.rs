@@ -18,9 +18,9 @@ use super::Workspace;
 pub(super) struct McpHttpUi {
     port: Entity<InputState>,
     /// The running server; dropping it stops it.
-    running: Option<Handle>,
+    pub(super) running: Option<Handle>,
     /// Why it is not running although it is on.
-    error: Option<String>,
+    pub(super) error: Option<String>,
     _sub: Subscription,
 }
 

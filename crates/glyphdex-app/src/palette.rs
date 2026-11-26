@@ -38,10 +38,12 @@ pub enum Command {
     ArchiveNote,
     FindInNote,
     FindReplace,
+    RunSetup,
+    TakeTour,
 }
 
 impl Command {
-    pub const ALL: [Command; 22] = [
+    pub const ALL: [Command; 24] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -64,6 +66,8 @@ impl Command {
         Command::ArchiveNote,
         Command::FindInNote,
         Command::FindReplace,
+        Command::RunSetup,
+        Command::TakeTour,
     ];
 
     pub fn label(self) -> &'static str {
@@ -90,6 +94,8 @@ impl Command {
             Command::ArchiveNote => "Archive or restore note",
             Command::FindInNote => "Find in note",
             Command::FindReplace => "Find and replace in note",
+            Command::RunSetup => "Run setup again\u{2026}",
+            Command::TakeTour => "Take the tour",
         }
     }
 
@@ -116,7 +122,9 @@ impl Command {
             | Command::Insights
             | Command::OpenGraph
             | Command::MoveNote
-            | Command::ArchiveNote => "",
+            | Command::ArchiveNote
+            | Command::RunSetup
+            | Command::TakeTour => "",
         }
     }
 }

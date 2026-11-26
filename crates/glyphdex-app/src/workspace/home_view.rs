@@ -401,20 +401,26 @@ impl Workspace {
         let rows = agenda::in_bucket(&self.tasks, b, today, FIRST_DAY);
         let this = cx.entity();
 
-        let mut list = self.card(cx).flex_1().min_w(px(460.0)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .mb_3()
-                .child(div().size(px(10.0)).rounded_full().bg(rgb(b.color())))
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{} · {}", b.label(), rows.len())),
-                ),
-        );
+        let ring = self.tour_target() == Some(glyphdex_core::setup::Target::HomeTasks);
+        let mut list = self
+            .card(cx)
+            .flex_1()
+            .min_w(px(460.0))
+            .when(ring, |d| d.border_2().border_color(theme.primary))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mb_3()
+                    .child(div().size(px(10.0)).rounded_full().bg(rgb(b.color())))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} · {}", b.label(), rows.len())),
+                    ),
+            );
         list = list.child(self.render_add_task(cx));
         if rows.is_empty() {
             return list.child(

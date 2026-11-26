@@ -35,8 +35,14 @@ impl Workspace {
             if let Ok(Ok(Some(paths))) = picked.await
                 && let Some(dir) = paths.into_iter().next()
             {
-                this.update_in(cx, |ws, window, cx| ws.set_dex(&dir, window, cx))
-                    .ok();
+                this.update_in(cx, |ws, window, cx| {
+                    ws.set_dex(&dir, window, cx);
+                    // A folder the user already had: the wizard adds nothing.
+                    if let Some(w) = ws.setup.as_mut() {
+                        w.set_fresh_dex(false);
+                    }
+                })
+                .ok();
             }
         })
         .detach();
@@ -61,6 +67,9 @@ impl Workspace {
         let config_path = self.config_path.clone();
         let trasher = self.trasher.clone();
         let watching = self.watching;
+        // The wizard and the tour survive the reload that a new dex causes.
+        let setup = self.setup.take();
+        let tour = self.tour.take();
         // The new workspace starts its own server: free the port first.
         self.stop_mcp_http();
         *self = Workspace::new(Some(vault), index_file, watching, window, cx);
@@ -68,7 +77,13 @@ impl Workspace {
         self.config = config;
         self.okf_sync_inputs(window, cx);
         self.trasher = trasher;
-        self.view = View::Home;
+        self.tour = tour;
+        self.view = if setup.is_some() {
+            View::Setup
+        } else {
+            View::Home
+        };
+        self.setup = setup;
         self.notice = Some(match saved {
             Ok(()) => format!("Dex: {}", dir.display()),
             Err(e) => format!(
@@ -124,6 +139,9 @@ impl Workspace {
             this.update_in(cx, |ws, window, cx| match result {
                 Ok(report) => {
                     ws.set_dex(&dest, window, cx);
+                    if let Some(w) = ws.setup.as_mut() {
+                        w.set_fresh_dex(true);
+                    }
                     ws.notice = Some(format!(
                         "New dex at {}: {}",
                         dest.display(),
@@ -398,6 +416,24 @@ impl Workspace {
             .child(self.render_blocked_folders(cx))
             .child(self.render_mcp_http_settings(cx))
             .child(self.render_ai_settings(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("run-setup")
+                            .label("Run setup again")
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| this.start_setup(window, cx))),
+                    )
+                    .child(
+                        Button::new("take-tour")
+                            .label("Take the tour")
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| this.start_tour(window, cx))),
+                    ),
+            )
             .child(
                 div()
                     .text_xs()

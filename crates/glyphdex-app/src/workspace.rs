@@ -52,11 +52,13 @@ mod live_view;
 mod mcp_http;
 mod nav_rail;
 use glyphdex_core::okf::review as okf_review;
+use glyphdex_core::setup::Target;
 mod okf_verify;
 mod okf_view;
 mod outline_view;
 mod palette_view;
 mod settings_view;
+mod setup_view;
 mod suggestions_view;
 mod tab_view;
 mod toast;
@@ -92,7 +94,9 @@ gpui_kit::actions!(
         Find,
         FindReplace,
         FindNext,
-        FindPrev
+        FindPrev,
+        RunSetup,
+        TakeTour
     ]
 );
 
@@ -200,6 +204,15 @@ static BRAND_ICON: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyL
     std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, BRAND_ICON_PNG.to_vec()))
 });
 
+/// The symbol on the setup Welcome screen: 320 px shown at 160 px (retina 2x).
+/// Exported at twice the display size, as the others are: GPUI shrinks a large
+/// image poorly, and the wordmark PNG rendered badly on Home.
+const SETUP_LOGO_PNG: &[u8] = include_bytes!("../assets/brand/glyphdex-symbol-320.png");
+const SETUP_LOGO_SIZE: f32 = 160.0;
+static SETUP_LOGO: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
+    std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, SETUP_LOGO_PNG.to_vec()))
+});
+
 /// The larger symbol at the top of Home: the same export at 112 px, shown at
 /// 56 px (retina 2x).
 const HOME_LOGO_PNG: &[u8] = include_bytes!("../assets/brand/glyphdex-symbol-112.png");
@@ -255,6 +268,8 @@ enum View {
     Canvas,
     /// Dex folder and appearance.
     Settings,
+    /// The first-run setup wizard (ADR 0014).
+    Setup,
     /// Notes that need a person's review (OKF).
     Review,
     /// The review queue of suggested links (knowledge graph).
@@ -402,6 +417,12 @@ pub struct Workspace {
     mcp: mcp_http::McpHttpUi,
     /// The written weekly update (ADR 0013).
     ai: ai_writer::AiUi,
+    /// The setup wizard, while it is open (ADR 0014).
+    setup: Option<glyphdex_core::setup::Wizard>,
+    /// The guided tour, while it is running.
+    tour: Option<glyphdex_core::setup::Tour>,
+    /// Where the user was when the tour started (see `setup_view`).
+    tour_resume: Option<setup_view::TourResume>,
     /// The Suggestions view: proposals, filters, this session's accepts.
     sugg: suggestions_view::SuggestUi,
     /// The Insights page and the Home card.
@@ -713,6 +734,9 @@ impl Workspace {
             okf: okf_view::OkfUi::new(window, cx),
             mcp: mcp_http::McpHttpUi::new(window, cx),
             ai: ai_writer::AiUi::new(window, cx),
+            setup: None,
+            tour: None,
+            tour_resume: None,
             sugg: suggestions_view::SuggestUi::new(window, cx),
             insights: insights_view::InsightsUi::new(),
             graph: graph_page::GraphUi::new(graph_cache, window, cx),
@@ -728,6 +752,7 @@ impl Workspace {
             ws.completion.set_enabled(ws.config.autocomplete);
             ws.restore_tree();
             ws.restart_mcp_http();
+            ws.setup_at_launch();
         }
         ws.sync_completion_index();
         ws.okf_sync_inputs(window, cx);
@@ -2017,6 +2042,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
                     ),
             );
+        let ring = self.tour_target() == Some(Target::Sidebar);
         div()
             .w(px(300.0))
             .h_full()
@@ -2024,6 +2050,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
+            .when(ring, |d| d.border_2().border_color(theme.primary))
             .border_r_1()
             .border_color(theme.sidebar_border)
             .bg(chrome_gradient(&theme))
@@ -2037,6 +2064,13 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
+                            .rounded_md()
+                            .border_2()
+                            .border_color(if self.tour_target() == Some(Target::Search) {
+                                theme.primary
+                            } else {
+                                theme.primary.opacity(0.0)
+                            })
                             // Esc empties the box and brings the folder tree back.
                             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 if this.query.is_empty() {
@@ -2115,9 +2149,21 @@ impl Workspace {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // The tour outlines the element a step is about.
+        let ring = |t: Target| {
+            div()
+                .rounded_md()
+                .border_2()
+                .border_color(if self.tour_target() == Some(t) {
+                    theme.primary
+                } else {
+                    theme.primary.opacity(0.0)
+                })
+        };
         let title = match self.view {
             View::Home => "Home".to_string(),
             View::Settings => "Settings".to_string(),
+            View::Setup => "Setup".to_string(),
             View::Review => "Needs review".to_string(),
             View::Suggestions => "Suggestions".to_string(),
             View::Insights => "Insights".to_string(),
@@ -2241,14 +2287,16 @@ impl Workspace {
                                 }),
                         )
                         .child(
-                            Button::new("insert-drawing")
-                                .icon(Icon::new(IconName::ImagePlus))
-                                .label("Drawing")
-                                .tooltip("Insert a drawing (Cmd+Shift+D)")
-                                .ghost()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.insert_drawing(window, cx);
-                                })),
+                            ring(Target::InsertDrawing).child(
+                                Button::new("insert-drawing")
+                                    .icon(Icon::new(IconName::ImagePlus))
+                                    .label("Drawing")
+                                    .tooltip("Insert a drawing (Cmd+Shift+D)")
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.insert_drawing(window, cx);
+                                    })),
+                            ),
                         )
                         .when(self.mode == Mode::Edit, |d| {
                             let mode = self.config.edit_mode;
@@ -2262,7 +2310,7 @@ impl Workspace {
                                 if on { b.primary() } else { b.ghost() }
                             };
                             d.child(
-                                div()
+                                ring(Target::ModeSwitch)
                                     .flex()
                                     .gap_1()
                                     .child(flavour(
@@ -2288,15 +2336,17 @@ impl Workspace {
                             )
                         })
                         .child(
-                            Button::new("toggle-mode")
-                                .label(if self.mode == Mode::Edit {
-                                    "Read"
-                                } else {
-                                    "Edit"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_mode(window, cx);
-                                })),
+                            ring(Target::ModeToggle).child(
+                                Button::new("toggle-mode")
+                                    .label(if self.mode == Mode::Edit {
+                                        "Read"
+                                    } else {
+                                        "Edit"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_mode(window, cx);
+                                    })),
+                            ),
                         )
                     }),
             )
@@ -2512,6 +2562,7 @@ impl Render for Workspace {
         let body = match (self.view, self.mode) {
             (View::Home, _) => self.render_home(cx).into_any_element(),
             (View::Settings, _) => self.render_settings(cx).into_any_element(),
+            (View::Setup, _) => self.render_setup(cx).into_any_element(),
             (View::Review, _) => self.render_review(cx).into_any_element(),
             (View::Suggestions, _) => self.render_suggestions(cx).into_any_element(),
             (View::Insights, _) => self.render_insights(cx).into_any_element(),
@@ -2640,6 +2691,23 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &OpenDex, window, cx| this.choose_dex(window, cx)))
+            .on_action(cx.listener(|this, _: &RunSetup, window, cx| this.start_setup(window, cx)))
+            .on_action(cx.listener(|this, _: &TakeTour, window, cx| this.start_tour(window, cx)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.tour.is_none() {
+                    return;
+                }
+                // The arrows are the tour's only while the window itself has
+                // the focus, not a text field or the editor.
+                let own = this.focus.is_focused(window);
+                match ev.keystroke.key.as_str() {
+                    "escape" => this.end_tour(window, cx),
+                    "right" if own => this.tour_next(window, cx),
+                    "left" if own => this.tour_back(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
             )
@@ -2659,8 +2727,11 @@ impl Render for Workspace {
             }))
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(self.render_nav_rail(cx))
-            .children(self.sidebar_open.then(|| self.render_sidebar(window, cx)))
+            .children((self.view != View::Setup).then(|| self.render_nav_rail(cx)))
+            .children(
+                (self.sidebar_open && self.view != View::Setup)
+                    .then(|| self.render_sidebar(window, cx)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -2674,6 +2745,7 @@ impl Render for Workspace {
             )
             .children(self.render_drawing_viewer(cx))
             .children(palette)
+            .children(self.render_tour(cx))
             .children(self.render_toast(cx))
     }
 }
@@ -2695,6 +2767,7 @@ mod ui_tests {
     mod insights_view_tests;
     mod move_to_tests;
     mod okf_view_tests;
+    mod setup_tests;
     mod suggestions_view_tests;
     mod weekly_view_tests;
 
@@ -6985,6 +7058,15 @@ mod ui_tests {
         let dim = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
         assert_eq!((dim(16), dim(20)), (112, 112), "IHDR width and height");
         assert_eq!(dim(16) as f32, HOME_LOGO_SIZE * 2.0);
+    }
+
+    #[test]
+    fn setup_logo_is_a_png_twice_its_display_size() {
+        let b = SETUP_LOGO_PNG;
+        assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+        let dim = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
+        assert_eq!((dim(16), dim(20)), (320, 320));
+        assert_eq!(dim(16) as f32, SETUP_LOGO_SIZE * 2.0);
     }
 
     #[test]

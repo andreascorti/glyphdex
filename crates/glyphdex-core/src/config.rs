@@ -108,6 +108,8 @@ pub struct Config {
     /// The AI command-line tool that writes the weekly update (ADR 0013), by
     /// id (`claude`, `kiro`). `None`, the default, keeps the feature off.
     pub ai_writer: Option<String>,
+    /// The first-run setup wizard was finished or skipped.
+    pub setup_done: bool,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
 }
@@ -146,6 +148,7 @@ impl Default for Config {
             mcp_http_token: None,
             mcp_http_read_only: false,
             ai_writer: None,
+            setup_done: false,
             other: Map::new(),
         }
     }
@@ -250,6 +253,10 @@ impl Config {
             .remove("ai_writer")
             .and_then(|a| a.as_str().map(|s| s.trim().to_string()))
             .filter(|s| !s.is_empty());
+        let setup_done = other
+            .remove("setup_done")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(false);
         Ok(Config {
             dex,
             appearance,
@@ -265,6 +272,7 @@ impl Config {
             mcp_http_token,
             mcp_http_read_only,
             ai_writer,
+            setup_done,
             other,
         })
     }
@@ -325,6 +333,9 @@ impl Config {
         }
         if self.mcp_http_read_only {
             map.insert("mcp_http_read_only".into(), json!(true));
+        }
+        if self.setup_done {
+            map.insert("setup_done".into(), json!(true));
         }
         if let Some(w) = &self.ai_writer {
             map.insert("ai_writer".into(), json!(w));
@@ -594,6 +605,19 @@ mod tests {
             vec![("A".to_string(), "T".to_string())],
             "blank folders are ignored by the view"
         );
+    }
+
+    #[test]
+    fn setup_done_is_off_by_default_and_round_trips() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        let mut c = Config::default();
+        assert!(!c.setup_done);
+        c.save_to(&p).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("setup_done"));
+        c.setup_done = true;
+        c.save_to(&p).unwrap();
+        assert!(Config::load_from(&p).unwrap().setup_done);
     }
 
     #[test]

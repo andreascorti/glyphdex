@@ -219,6 +219,8 @@ impl Workspace {
             Command::Home => self.go_home(window, cx),
             Command::Settings => self.open_settings(window, cx),
             Command::ChooseDex => self.choose_dex(window, cx),
+            Command::RunSetup => self.start_setup(window, cx),
+            Command::TakeTour => self.start_tour(window, cx),
             Command::ImportObsidian => self.import_obsidian(window, cx),
             Command::ExportMarkdown => self.export(Format::Markdown, window, cx),
             Command::ExportConfluence => self.export(Format::Confluence, window, cx),
