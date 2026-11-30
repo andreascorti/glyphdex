@@ -591,6 +591,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Put the absolute path of vault entry `rel` (the vault root for `""`)
+    /// on the clipboard.
+    pub(super) fn copy_full_path(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.as_ref() else {
+            return;
+        };
+        let full = if rel.is_empty() {
+            vault.root().to_path_buf()
+        } else {
+            vault.root().join(rel)
+        };
+        let text = full.to_string_lossy().into_owned();
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.notice = Some(format!("Copied {text}"));
+        cx.notify();
+    }
+
     /// Rewrite links after `moves` (old path, new path; files already moved)
     /// in every note of the vault. Returns how many notes outside the moved
     /// set changed, and the notes that could not be updated (the open note
@@ -673,7 +690,8 @@ pub(super) fn row_menu(
         let r = rel.clone();
         match entry {
             Entry::Note => {
-                let (open, newtab, rename, del, tasks, mv, arch) = (
+                let (open, newtab, rename, del, tasks, mv, arch, copy) = (
+                    r.clone(),
                     r.clone(),
                     r.clone(),
                     r.clone(),
@@ -692,6 +710,11 @@ pub(super) fn row_menu(
                     "Open in new tab",
                     IconName::Plus,
                     Rc::new(move |w, window, cx| w.open_in_new_tab(&newtab, window, cx)),
+                ))
+                .item(item(
+                    "Copy full path",
+                    IconName::Copy,
+                    Rc::new(move |w, _, cx| w.copy_full_path(&copy, cx)),
                 ))
                 .item(item(
                     "Rename",
@@ -758,6 +781,12 @@ pub(super) fn row_menu(
                         IconName::FolderPlus,
                         Rc::new(move |w, window, cx| w.new_folder(&folder_in, window, cx)),
                     ));
+                let copy = r.clone();
+                let menu = menu.item(item(
+                    "Copy full path",
+                    IconName::Copy,
+                    Rc::new(move |w, _, cx| w.copy_full_path(&copy, cx)),
+                ));
                 if r.is_empty() {
                     return menu;
                 }

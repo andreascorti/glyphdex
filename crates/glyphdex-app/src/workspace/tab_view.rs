@@ -6,11 +6,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
+    menu::ContextMenuExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{View, Workspace, note_ops};
+use super::{View, Workspace, file_ops, note_ops};
 
 /// Widest a tab gets before its name is cut.
 const TAB_MAX_W: f32 = 180.0;
@@ -143,11 +144,14 @@ impl Workspace {
                 self.tabs.can_forward(),
                 false,
             ));
+        let ws = cx.entity();
         for (i, rel) in self.tabs.paths().enumerate() {
+            let menu = file_ops::row_menu(ws.clone(), rel.to_string(), file_ops::Entry::Note);
             let active = showing && i == self.tabs.active();
             let title = note_ops::stem(rel).to_string();
             strip = strip.child(
                 div()
+                    .id(("tab-box", i))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -198,7 +202,8 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_tab(i, window, cx)
                             })),
-                    ),
+                    )
+                    .context_menu(menu),
             );
         }
         // Pushed to the right end: the outline toggle.

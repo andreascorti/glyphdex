@@ -40,6 +40,25 @@ pub fn absolute_points(e: &Element) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// The painter draws something for `e`. An element that leaves no mark (empty
+/// text, an invisible shape, a kind the painter skips) must not widen the
+/// extent, or the drawing is shown with blank margins around its content.
+fn paints_something(e: &Element) -> bool {
+    if e.opacity.is_some_and(|o| o <= 0.0) {
+        return false;
+    }
+    match e.kind.as_str() {
+        "text" => e.text.as_deref().is_some_and(|t| !t.trim().is_empty()),
+        "rectangle" | "ellipse" | "diamond" => {
+            let none = |c: &Option<String>| c.as_deref().is_some_and(|c| parse_color(c).is_none());
+            let no_fill = e.background_color.is_none() || none(&e.background_color);
+            !(no_fill && none(&e.stroke_color))
+        }
+        "arrow" | "line" | "image" => true,
+        _ => false,
+    }
+}
+
 /// Extent of all live elements, or `None` for an empty scene.
 pub fn scene_extent(scene: &Scene) -> Option<Extent> {
     let mut ext: Option<Extent> = None;
@@ -55,7 +74,7 @@ pub fn scene_extent(scene: &Scene) -> Option<Extent> {
         r.x1 = r.x1.max(x);
         r.y1 = r.y1.max(y);
     };
-    for e in scene.live() {
+    for e in scene.live().filter(|e| paints_something(e)) {
         if matches!(e.kind.as_str(), "arrow" | "line") && e.points.is_some() {
             for p in absolute_points(e) {
                 grow(p[0], p[1]);
@@ -477,6 +496,16 @@ fn paint_text(
     }
 }
 
+/// Width a drawing is shown at when there is room: its natural width, scaled
+/// by [`crate::canvas_plugin::fit_scale`] for `max_width`.
+pub fn drawn_width(scene: &Scene, max_width: f32) -> f32 {
+    let Some(ext) = scene_extent(scene) else {
+        return 0.0;
+    };
+    let w = ext.width().max(1.0) as f32;
+    w * crate::canvas_plugin::fit_scale(max_width, w)
+}
+
 /// A GPUI element that paints a scene at natural size, scaled down to fit
 /// `max_width` and to the width of the space it is in (a narrow window), keeping
 /// its aspect ratio. Read-only (Phase 2).
@@ -489,8 +518,11 @@ pub fn scene_element(scene: Arc<Scene>, max_width: f32) -> impl IntoElement {
     let s = crate::canvas_plugin::fit_scale(max_width, natural_w);
     let log = std::env::var_os("GLYPHDEX_PAINT_LOG").is_some();
     div()
-        .w(px(natural_w * s))
-        .max_w_full()
+        // Full width, capped at the drawing's size: a fixed width clamped by
+        // `max_w_full` keeps the height of the unclamped width, which left a
+        // blank band under a drawing in a narrow window.
+        .w_full()
+        .max_w(px(natural_w * s))
         // The height follows the width, so shrinking keeps the proportions.
         .aspect_ratio(natural_w / natural_h)
         .child(
@@ -517,6 +549,21 @@ mod tests {
 
     fn scene(json: &str) -> Scene {
         Scene::new(schema::parse(json).expect("valid drawing"))
+    }
+
+    #[test]
+    fn invisible_elements_do_not_widen_the_extent() {
+        let sc = scene(
+            r#"{"elements":[
+            {"id":"a","type":"rectangle","x":0,"y":0,"width":100,"height":50},
+            {"id":"t","type":"text","x":900,"y":700,"width":40,"height":20,"text":"  "},
+            {"id":"g","type":"rectangle","x":500,"y":500,"width":10,"height":10,"strokeColor":"transparent","backgroundColor":"transparent"},
+            {"id":"h","type":"rectangle","x":600,"y":600,"width":10,"height":10,"opacity":0},
+            {"id":"f","type":"freedraw","x":800,"y":800,"width":10,"height":10}
+        ]}"#,
+        );
+        let e = scene_extent(&sc).unwrap();
+        assert_eq!((e.x1, e.y1), (100.0, 50.0));
     }
 
     #[test]

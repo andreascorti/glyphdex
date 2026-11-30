@@ -154,7 +154,10 @@ impl MarkdownPlugin for CanvasPlugin {
                     .child(
                         div()
                             .id(SharedString::from(format!("canvas-{id}")))
-                            .max_w_full()
+                            // Full width capped at the drawing's own, so the
+                            // drawing below can keep its aspect ratio.
+                            .w_full()
+                            .max_w(px(crate::canvas::drawn_width(scene, MAX_CANVAS_WIDTH)))
                             .debug_selector({
                                 let id = id.clone();
                                 move || format!("canvas-{id}")

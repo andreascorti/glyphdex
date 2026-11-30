@@ -381,6 +381,8 @@ pub struct Workspace {
     tree_scroll: ScrollHandle,
     /// Scroll position of the Preview, kept across re-renders of the note.
     preview_scroll: ScrollHandle,
+    /// Pinch zoom of the note text in Read mode (1.0 = normal).
+    read_zoom: f32,
     /// The Preview's text view state, owned here so the find bar can read its
     /// rendered text and paint matches in it.
     preview_state: Entity<TextViewState>,
@@ -716,6 +718,7 @@ impl Workspace {
             tree_cursor: None,
             tree_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
+            read_zoom: 1.0,
             preview_state,
             find: None,
             preview_body: Default::default(),
@@ -2460,13 +2463,17 @@ impl Workspace {
 
         let measured = self.preview_body.clone();
         let mut col = div().max_w(px(crate::canvas_plugin::READING_WIDTH)).child(
-            div().relative().child(view).child(
-                // `inset_0`: an absolute child without an offset sits where
-                // it would in the flow, i.e. below the view, not over it.
-                canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            ),
+            div()
+                .relative()
+                .text_size(theme.font_size * self.read_zoom)
+                .child(view)
+                .child(
+                    // `inset_0`: an absolute child without an offset sits where
+                    // it would in the flow, i.e. below the view, not over it.
+                    canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                ),
         );
         if !n.problems.is_empty() {
             col = col.child(
@@ -2528,6 +2535,10 @@ impl Workspace {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.preview_scroll)
+                    .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                        this.read_zoom = (this.read_zoom * (1.0 + ev.delta)).clamp(0.6, 3.0);
+                        cx.notify();
+                    }))
                     .p_8()
                     .child(col),
             )
@@ -3331,6 +3342,8 @@ mod ui_tests {
             "the drawing stays inside the window: {d:?}"
         );
         assert!(d.size.width > px(100.0), "and is still drawn: {d:?}");
+        let (w, h) = (f32::from(d.size.width), f32::from(d.size.height));
+        assert!((h - w / 5.0).abs() < 2.0, "no blank band below it: {d:?}");
     }
 
     #[gpui_kit::test]

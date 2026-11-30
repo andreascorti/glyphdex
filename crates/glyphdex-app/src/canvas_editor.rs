@@ -891,6 +891,13 @@ impl Render for CanvasEditor {
                         }
                         cx.notify();
                     }))
+                    .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                        let at = this.view_pt(ev.position);
+                        this.ctl
+                            .cam
+                            .zoom_at(at, f64::from(1.0 + ev.delta).clamp(0.5, 2.0));
+                        cx.notify();
+                    }))
                     .child(surface)
                     .children(self.render_inline_editor())
                     .children(self.render_style_panel(cx))
