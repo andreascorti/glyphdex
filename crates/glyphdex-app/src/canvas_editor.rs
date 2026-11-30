@@ -56,6 +56,8 @@ pub enum CanvasEvent {
     Changed(String),
     /// The user is done editing.
     Done,
+    /// The user threw a new drawing away: it must not stay in the note.
+    Discard,
 }
 
 impl EventEmitter<CanvasEvent> for CanvasEditor {}
@@ -79,6 +81,8 @@ pub struct CanvasEditor {
     fitted: bool,
     /// Last pointer position over the canvas (view space), for paste.
     last_pointer: Option<[f64; 2]>,
+    /// A drawing just created: the toolbar offers Discard.
+    discardable: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,6 +136,7 @@ impl CanvasEditor {
             stroke_picker,
             fill_picker,
             pending_color: None,
+            discardable: false,
             ctl,
             bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
@@ -277,6 +282,17 @@ impl CanvasEditor {
         if o == Outcome::Changed {
             self.apply(o, window, cx);
         }
+    }
+
+    /// Offer Discard in the toolbar (a drawing that was just created).
+    pub fn set_discardable(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.discardable = on;
+        cx.notify();
+    }
+
+    /// Leave without keeping the drawing.
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        cx.emit(CanvasEvent::Discard);
     }
 
     /// Commit everything and leave the editor.
@@ -557,6 +573,17 @@ impl CanvasEditor {
                     .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
             )
             .child(div().flex_1())
+            .when(self.discardable, |d| {
+                d.child(
+                    Button::new("discard")
+                        .icon(Icon::new(IconName::Trash))
+                        .label("Discard")
+                        .tooltip("Throw this drawing away")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                )
+            })
             .child(
                 Button::new("done")
                     .label("Done")

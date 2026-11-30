@@ -199,7 +199,8 @@ impl Element for LiveElement {
                         size,
                         ..
                     }) => {
-                        let b = Bounds::new(point(frame.x0, l.top + px(6.0)), *size);
+                        let b =
+                            Bounds::new(point(frame.x0, l.top + px(layout::CANVAS_MARGIN)), *size);
                         crate::canvas::paint_scene(scene, *extent, b, window, cx);
                     }
                     Some(Ext::Image { data, size }) => {
@@ -605,7 +606,10 @@ impl LiveEditor {
             let mut overlay = Vec::new();
             match &c.ext {
                 Some(Ext::Canvas { id, size, .. }) => {
-                    let at = point(x0, top + px(6.0) + size.height + px(2.0));
+                    let at = point(
+                        x0,
+                        top + px(layout::CANVAS_MARGIN) + size.height + px(layout::CANVAS_GAP),
+                    );
                     let (ed, ed2, ed3) = (cx.entity(), cx.entity(), cx.entity());
                     let (id1, id2, id3) = (id.clone(), id.clone(), id.clone());
                     let mut el = div()

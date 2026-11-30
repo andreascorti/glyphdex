@@ -340,6 +340,9 @@ impl Workspace {
         }
         let (view, hidden) = edit_view::split(&self.session.text);
         self.hidden = hidden;
+        // The drawings come from the note's payloads: re-read them, or a
+        // drawing added or changed under the editor shows as `{canvas: id}`.
+        self.refresh_note();
         let at = self.live_editor.read(cx).caret().min(view.len());
         self.live_editor.update(cx, |e, cx| e.load(&view, at, cx));
         self.live_synced = self.session.text.clone();

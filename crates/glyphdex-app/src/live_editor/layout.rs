@@ -452,6 +452,10 @@ const BLOCK_GAP: f32 = 4.0;
 
 /// Room around an inline drawing or image.
 const BLOCK_MARGIN: f32 = 6.0;
+/// Room above and below a drawing, as in Read (`my_3`).
+pub const CANVAS_MARGIN: f32 = 12.0;
+/// Gap between a drawing and its buttons, as in Read (`gap_1`).
+pub const CANVAS_GAP: f32 = 4.0;
 /// Height of the buttons under a drawing.
 pub const BUTTONS_H: f32 = 30.0;
 
@@ -479,7 +483,7 @@ fn external(
             let max = f32::from(width).min(crate::canvas_plugin::MAX_CANVAS_WIDTH);
             let s = crate::canvas_plugin::fit_scale(max, nw);
             let size = gpui_kit::size(px(nw * s), px(nh * s));
-            let h = px(BLOCK_MARGIN * 2.0) + size.height + px(BUTTONS_H);
+            let h = px(CANVAS_MARGIN * 2.0) + size.height + px(CANVAS_GAP) + px(BUTTONS_H);
             Some((
                 Ext::Canvas {
                     id: id.clone(),

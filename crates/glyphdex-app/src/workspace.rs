@@ -1252,6 +1252,7 @@ impl Workspace {
             move |this: &mut Workspace, _, event: &CanvasEvent, window, cx| match event {
                 CanvasEvent::Changed(json) => this.on_canvas_changed(&canvas_id, json, cx),
                 CanvasEvent::Done => this.close_canvas(window, cx),
+                CanvasEvent::Discard => this.discard_new_drawing(window, cx),
             },
         );
         editor.update(cx, |e, cx| e.focus(window, cx));
@@ -1739,6 +1740,23 @@ impl Workspace {
             self.refresh_note();
         }
         self.open_canvas(&id, window, cx);
+        if let Some((_, editor, _)) = &self.canvas {
+            editor.update(cx, |e, cx| e.set_discardable(true, cx));
+        }
+    }
+
+    /// Throw away the drawing being edited: it is removed from the note, and
+    /// the view goes back to where the note was.
+    fn discard_new_drawing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, _, _)) = &self.canvas else {
+            return;
+        };
+        let id = id.clone();
+        self.delete_drawing(&id, window, cx);
+        self.notice = None;
+        self.live = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// Files, tree, index and Home after the vault changed on disk.
@@ -4725,6 +4743,22 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
+    fn discarding_a_new_drawing_leaves_the_note_as_it_was(cx: &mut TestAppContext) {
+        let note = "# Title\n\nfirst\nsecond\n";
+        let f = setup(cx, "discard", &[("n.md", note)]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.insert_drawing(window, cx);
+            assert_eq!(ws.view, View::Canvas);
+            ws.discard_new_drawing(window, cx);
+            assert_eq!(ws.view, View::Note, "back in the note");
+            assert!(ws.canvas.is_none());
+            assert_eq!(ws.session.text, note, "no drawing, no payload");
+        });
+        assert_eq!(fs::read_to_string(f.dir.join("n.md")).unwrap(), note);
+    }
+
+    #[gpui_kit::test]
     fn insert_drawing_in_edit_mode_goes_after_the_cursor_line(cx: &mut TestAppContext) {
         let f = setup(cx, "inscur", &[("n.md", "first\nsecond\n")]);
         with_ws(cx, &f, |ws, window, cx| {
@@ -5159,6 +5193,24 @@ mod ui_tests {
         cx.run_until_parked();
         let saved = fs::read_to_string(f.dir.join("n.md")).unwrap();
         assert!(saved.contains("- [x] task"), "{saved}");
+    }
+
+    #[gpui_kit::test]
+    fn the_edit_view_learns_drawings_added_under_it(cx: &mut TestAppContext) {
+        let f = setup(cx, "scenes", &[("n.md", "# T\n\nhello\n")]);
+        with_ws(cx, &f, |ws, window, cx| {
+            ws.open(0, window, cx);
+            ws.set_edit_mode(EditMode::Live, window, cx);
+            ws.toggle_mode(window, cx);
+            assert!(ws.live_editor_enabled());
+            assert!(ws.note.scenes.is_empty());
+            ws.session.set_text(DRAWING_NOTE);
+            ws.live_editor_check(cx);
+            assert!(
+                ws.note.scenes.contains_key("d"),
+                "the drawing is known, so it is drawn and not shown as {{canvas: d}}"
+            );
+        });
     }
 
     #[gpui_kit::test]
