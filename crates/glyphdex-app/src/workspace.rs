@@ -82,7 +82,6 @@ gpui_kit::actions!(
         ExportMarkdown,
         ExportConfluence,
         CopyForConfluence,
-        ExportOkf,
         OpenSettings,
         OpenDex,
         OpenPalette,
@@ -2268,7 +2267,6 @@ impl Workspace {
                                                 ws.update(cx, |w, cx| w.export(format, window, cx))
                                             })
                                     };
-                                    let ws_okf = ws.clone();
                                     menu.item(item(Format::Markdown))
                                         .item(item(Format::Confluence))
                                         .item({
@@ -2281,14 +2279,6 @@ impl Workspace {
                                                 },
                                             )
                                         })
-                                        .item(
-                                            PopupMenuItem::new("OKF bundle (whole dex)\u{2026}")
-                                                .on_click(move |_, window, cx| {
-                                                    ws_okf.update(cx, |w, cx| {
-                                                        w.export_okf(window, cx)
-                                                    })
-                                                }),
-                                        )
                                 }),
                         )
                         .child(
@@ -2733,7 +2723,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CopyForConfluence, window, cx| {
                 this.copy_for_confluence(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ExportOkf, window, cx| this.export_okf(window, cx)))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
                 let parent = this.new_note_folder();
                 this.new_folder(&parent, window, cx)
