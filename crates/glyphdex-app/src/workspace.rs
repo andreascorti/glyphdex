@@ -59,6 +59,7 @@ mod outline_view;
 mod palette_view;
 mod settings_view;
 mod setup_view;
+mod status_bar;
 mod suggestions_view;
 mod tab_view;
 mod toast;
@@ -2192,11 +2193,6 @@ impl Workspace {
             View::Graph => "Graph".to_string(),
             View::Note | View::Canvas => String::new(),
         };
-        let status = if matches!(self.view, View::Note | View::Canvas) {
-            self.session.state.label()
-        } else {
-            String::new()
-        };
         div()
             .flex()
             .items_center()
@@ -2253,20 +2249,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(status),
-                    )
                     .when(self.view == View::Note, |d| {
                         d.children(self.render_archived_banner(cx))
-                    })
-                    .when(self.view == View::Note, |d| {
-                        d.children(self.render_trust_badge(cx))
-                            .when(self.okf.can_verify, |d| {
-                                d.child(self.render_verify_button(cx))
-                            })
                     })
                     .when(self.view == View::Note, |d| {
                         let ws = cx.entity();
@@ -2770,7 +2754,8 @@ impl Render for Workspace {
                     .flex_col()
                     .children(self.render_tab_strip(window, cx))
                     .child(self.render_header(cx))
-                    .child(body),
+                    .child(body)
+                    .children(self.render_status_bar(cx)),
             )
             .children(self.render_drawing_viewer(cx))
             .children(palette)

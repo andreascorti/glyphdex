@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use super::okf_review::{self, ReviewRow, badge_label};
+use super::okf_review::{self, ReviewRow};
 use super::okf_verify::{self, Placed};
 use super::{Mode, View, Workspace};
 use crate::palette;
@@ -459,21 +459,26 @@ impl Workspace {
     pub(super) fn render_trust_badge(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tier = self.okf.badge?;
         let theme = cx.theme().clone();
-        let (fg, bg) = match tier {
-            TrustTier::Unverified => (theme.muted_foreground, theme.muted),
-            TrustTier::MachineConfirmed => (theme.accent_foreground, theme.accent),
-            TrustTier::HumanReviewed => (theme.primary_foreground, theme.primary),
+        // An icon and one short word, in the colour of the state.
+        let (icon, label, fg) = match tier {
+            TrustTier::Unverified => (IconName::TriangleAlert, "Needs review", theme.warning),
+            TrustTier::MachineConfirmed => (
+                IconName::CircleCheck,
+                "Machine confirmed",
+                theme.muted_foreground,
+            ),
+            TrustTier::HumanReviewed => (IconName::CircleCheck, "Reviewed", theme.success),
         };
         Some(
             div()
                 .id("trust-badge")
-                .px_2()
-                .py_0p5()
-                .rounded_full()
+                .flex()
+                .items_center()
+                .gap_1()
                 .text_xs()
                 .text_color(fg)
-                .bg(bg)
-                .child(badge_label(tier))
+                .child(Icon::new(icon).size_4().text_color(fg))
+                .child(label)
                 .into_any_element(),
         )
     }
