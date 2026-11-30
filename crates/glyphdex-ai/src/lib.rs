@@ -8,8 +8,11 @@
 //!   text can never become a command;
 //! - it runs in a fresh empty folder, so no project file (`CLAUDE.md`,
 //!   `.kiro/`, MCP configs) from the dex or anywhere else is loaded;
-//! - it gets no tools and no MCP servers: the model can only write text;
-//! - its session history is not kept (Claude) or deleted afterwards (Kiro);
+//! - it gets no tools and no MCP servers: the model can only write text.
+//!   The exception is Codex, which cannot switch its built-in tools off: it
+//!   runs in a read-only sandbox instead (ADR 0013);
+//! - its session history is not kept (Claude, Codex) or deleted afterwards
+//!   (Kiro);
 //! - it has a timeout and can be cancelled.
 
 use std::io::{Read, Write};
@@ -23,16 +26,18 @@ use std::time::{Duration, Instant};
 pub enum Provider {
     Claude,
     Kiro,
+    Codex,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Kiro];
+    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::Kiro, Provider::Codex];
 
     /// Stable id, stored in the settings.
     pub fn id(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
             Provider::Kiro => "kiro",
+            Provider::Codex => "codex",
         }
     }
 
@@ -45,6 +50,7 @@ impl Provider {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Kiro => "Kiro",
+            Provider::Codex => "Codex",
         }
     }
 
@@ -53,6 +59,7 @@ impl Provider {
         match self {
             Provider::Claude => "claude",
             Provider::Kiro => "kiro-cli",
+            Provider::Codex => "codex",
         }
     }
 }
@@ -147,6 +154,23 @@ pub fn arguments(provider: Provider) -> Vec<String> {
             "--agent",
             KIRO_AGENT,
             "--trust-workspace",
+        ],
+        // Codex has no flag that removes its built-in tools (see ADR 0013):
+        // the shell stays, inside a read-only sandbox, in an empty folder.
+        Provider::Codex => &[
+            "exec",
+            // A read-only sandbox: no file written, no network from commands.
+            "--sandbox",
+            "read-only",
+            // No `config.toml` (so none of the user's MCP servers) and no
+            // execpolicy rules.
+            "--ignore-user-config",
+            "--ignore-rules",
+            // No session file kept; the work folder is not a git repository.
+            "--ephemeral",
+            "--skip-git-repo-check",
+            // The prompt is read from stdin.
+            "-",
         ],
     };
     v.iter().map(|s| s.to_string()).collect()
@@ -388,6 +412,12 @@ pub fn ask(
 ) -> Result<String, Error> {
     let dir = WorkDir::new(tool.provider).map_err(|e| Error::Start(e.to_string()))?;
     let mut cmd = Command::new(&tool.path);
+    // Codex has no system-prompt flag: the instructions lead the prompt.
+    let prompt = match tool.provider {
+        Provider::Codex => format!("{SYSTEM}\n\n{prompt}"),
+        _ => prompt.to_string(),
+    };
+    let prompt = prompt.as_str();
     cmd.args(arguments(tool.provider))
         .current_dir(&dir.0)
         .env("PATH", path_env(&tool.path));
@@ -428,6 +458,15 @@ mod tests {
         assert!(k.contains(&"--no-interactive".to_string()));
         assert!(k.contains(&"--trust-tools=".to_string()));
         assert!(!k.iter().any(|a| a == "-a" || a == "--trust-all-tools"));
+        let x = arguments(Provider::Codex);
+        let after = |flag: &str| x[x.iter().position(|a| a == flag).unwrap() + 1].clone();
+        assert_eq!(x[0], "exec");
+        assert_eq!(after("--sandbox"), "read-only");
+        for flag in ["--ignore-user-config", "--ignore-rules", "--ephemeral"] {
+            assert!(x.contains(&flag.to_string()), "{flag}");
+        }
+        assert_eq!(x.last().unwrap(), "-", "the prompt comes from stdin");
+        assert!(!x.iter().any(|a| a.contains("danger") || a == "--full-auto"));
         let agent: serde_json::Value = serde_json::from_str(&kiro_agent()).unwrap();
         assert_eq!(agent["tools"], serde_json::json!([]));
         assert_eq!(agent["mcpServers"], serde_json::json!({}));
@@ -446,6 +485,7 @@ mod tests {
         let f = find_in(Provider::Kiro, &dirs).unwrap();
         assert_eq!(f.path, std::fs::canonicalize(&p).unwrap());
         assert_eq!(find_in(Provider::Claude, &dirs), None);
+        assert_eq!(find_in(Provider::Codex, &dirs), None);
     }
 
     #[test]

@@ -430,7 +430,7 @@ impl Workspace {
             (_, Some(t)) => format!("Runs {}", t.path.display()),
             (Some(p), None) => format!("{} is not installed on this Mac", p.name()),
             (None, None) if self.ai.found.is_empty() => {
-                "No supported tool found: install Claude Code (claude) or Kiro (kiro-cli) and sign in."
+                "No supported tool found: install Claude Code (claude), Kiro (kiro-cli) or Codex (codex) and sign in."
                     .to_string()
             }
             (None, None) => "Off: Glyphdex sends nothing.".to_string(),
