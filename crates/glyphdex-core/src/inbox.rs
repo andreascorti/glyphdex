@@ -36,7 +36,8 @@ fn priority_mark(p: Priority) -> &'static str {
 }
 
 /// One task line: `- [ ] text 🔼 📅 date`. The text is made single line (line
-/// breaks become spaces); `None` when nothing is left of it.
+/// breaks become spaces); `None` when nothing is left of it. A `📅 date`
+/// already in the text wins over `due`, so a line never gets two.
 pub fn task_line(text: &str, due: Option<NaiveDate>, priority: Option<Priority>) -> Option<String> {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.is_empty() {
@@ -47,7 +48,9 @@ pub fn task_line(text: &str, due: Option<NaiveDate>, priority: Option<Priority>)
         line.push(' ');
         line.push_str(priority_mark(p));
     }
-    if let Some(d) = due {
+    if let Some(d) = due
+        && !crate::task_edit::has_due_marker(&line)
+    {
         line.push_str(&format!(" \u{1f4c5} {d}"));
     }
     Some(line)
@@ -263,6 +266,11 @@ mod tests {
             Some("- [ ] plain")
         );
         assert_eq!(task_line(" \n ", None, None), None);
+        // A date typed in the text wins: the line never gets a second one.
+        assert_eq!(
+            task_line("review \u{1f4c5} 2027-01-04", Some(d("2026-12-01")), None).as_deref(),
+            Some("- [ ] review \u{1f4c5} 2027-01-04")
+        );
     }
 
     #[test]

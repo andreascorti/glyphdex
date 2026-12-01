@@ -95,10 +95,26 @@ impl Workspace {
         if text.trim().is_empty() {
             return;
         }
-        let due = self.new_task_due.date(Local::now().date_naive());
+        let typed = self.home_task_date.read(cx).value().trim().to_string();
+        let due = if typed.is_empty() {
+            self.new_task_due.date(Local::now().date_naive())
+        } else {
+            match NaiveDate::parse_from_str(&typed, "%Y-%m-%d") {
+                Ok(d) => Some(d),
+                Err(_) => {
+                    self.notice = Some(format!(
+                        "The date must look like 2026-11-20, not \u{201c}{typed}\u{201d}"
+                    ));
+                    cx.notify();
+                    return;
+                }
+            }
+        };
         match inbox::add_task(&vault, &text, due, None) {
             Ok(_) => {
                 self.home_task_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.home_task_date
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.notice = None;
                 self.refresh_home();
@@ -269,6 +285,7 @@ impl Workspace {
     /// The "add a task" row: a field and the due date it will use.
     fn render_add_task(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let typed = !self.home_task_date.read(cx).value().trim().is_empty();
         let mut chips = div().flex().flex_wrap().items_center().gap_1();
         chips = chips.child(
             div()
@@ -278,7 +295,7 @@ impl Workspace {
                 .child("Due"),
         );
         for (i, d) in Due::ALL.into_iter().enumerate() {
-            let on = self.new_task_due == d;
+            let on = !typed && self.new_task_due == d;
             chips = chips.child(
                 div()
                     .id(("due-chip", i))
@@ -296,13 +313,22 @@ impl Workspace {
                         theme.muted_foreground
                     })
                     .hover(|c| c.bg(theme.accent))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.new_task_due = d;
+                        this.home_task_date
+                            .update(cx, |s, cx| s.set_value("", window, cx));
                         cx.notify();
                     }))
                     .child(d.label()),
             );
         }
+        // Any other day: typed, and it wins over the chips while filled.
+        chips = chips.child(
+            div()
+                .ml_1()
+                .w(px(130.0))
+                .child(Input::new(&self.home_task_date).small()),
+        );
         div()
             .mb_2()
             .flex()

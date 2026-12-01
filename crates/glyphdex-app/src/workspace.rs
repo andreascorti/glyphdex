@@ -339,6 +339,8 @@ pub struct Workspace {
     /// Home's "add a task" field and the due date it will use.
     home_task_input: Entity<InputState>,
     new_task_due: home_view::Due,
+    /// A typed due date for the new task; when filled it wins over the chip.
+    home_task_date: Entity<InputState>,
     /// The Home task being edited (path, 1-based line) and its fields.
     editing_task: Option<(String, usize)>,
     edit_text: Entity<InputState>,
@@ -519,6 +521,7 @@ impl Workspace {
         let home_task_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Add a task to the Inbox, then press Enter")
         });
+        let home_task_date = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
         let folder_input = cx.new(|cx| InputState::new(window, cx));
         let preview_state = cx.new(|cx| TextViewState::markdown("", cx));
         let focus = cx.focus_handle();
@@ -599,6 +602,16 @@ impl Workspace {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.save_task_edit(window, cx);
                     }
+                },
+            ),
+            cx.subscribe_in(
+                &home_task_date,
+                window,
+                |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.add_inbox_task(window, cx),
+                    // The chips show as unselected while a date is typed.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
                 },
             ),
             cx.subscribe_in(
@@ -694,6 +707,7 @@ impl Workspace {
             home_filter: Bucket::Today,
             home_task_input,
             new_task_due: home_view::Due::default_for(Bucket::Today),
+            home_task_date,
             editing_task: None,
             edit_text,
             edit_due,
@@ -1230,6 +1244,15 @@ impl Workspace {
                 true
             }
             Err(e) => {
+                // Inbox tasks have no note to open: name the file instead.
+                let e = if path == glyphdex_core::inbox::INBOX_REL {
+                    e.replace(
+                        "edit it in its note",
+                        "edit it in the Inbox file, .glyphdex/inbox.md in your dex folder",
+                    )
+                } else {
+                    e
+                };
                 self.notice = Some(e);
                 cx.notify();
                 false
@@ -4396,7 +4419,7 @@ mod ui_tests {
                 .count(),
             0
         );
-        with_ws(cx, &f, |ws, _, cx| {
+        with_ws(cx, &f, |ws, window, cx| {
             assert_eq!(ws.files.len(), 1);
             assert!(
                 ws.tree_rows()
@@ -4416,6 +4439,35 @@ mod ui_tests {
             assert_eq!(ws.new_task_due, home_view::Due::None);
             ws.set_home_filter(Bucket::Today, cx);
             assert_eq!(ws.new_task_due, home_view::Due::Today);
+            // A typed date wins over the chip; a bad one keeps the text.
+            ws.home_task_input
+                .update(cx, |s, cx| s.set_value("dated", window, cx));
+            ws.home_task_date
+                .update(cx, |s, cx| s.set_value("soon", window, cx));
+            ws.add_inbox_task(window, cx);
+            assert!(
+                ws.notice
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("must look like")
+            );
+            assert_eq!(ws.home_task_input.read(cx).value().as_ref(), "dated");
+            ws.home_task_date
+                .update(cx, |s, cx| s.set_value("2027-01-04", window, cx));
+            ws.add_inbox_task(window, cx);
+            let t = ws.tasks.iter().find(|t| t.description == "dated").unwrap();
+            assert_eq!(t.due, NaiveDate::from_ymd_opt(2027, 1, 4));
+            assert_eq!(ws.home_task_date.read(cx).value().as_ref(), "");
+            // And it edits like any other task.
+            let (p, l) = (t.path.clone(), t.line);
+            assert!(ws.edit_task_in_file(
+                &p,
+                l,
+                "dated",
+                NaiveDate::from_ymd_opt(2027, 1, 5),
+                window,
+                cx
+            ));
         });
     }
 

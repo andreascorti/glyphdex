@@ -137,6 +137,30 @@ fn due_span(tail: &str) -> Option<std::ops::Range<usize>> {
     Some(start..end + (after.len() - trimmed.len()) + 10)
 }
 
+/// Every `📅 date` marker in `tail`, in order. A line can carry more than one
+/// (typed by hand, or a date typed into Home's field plus a chip); the parser
+/// keeps the last, so an edit must change that one and drop the others.
+fn due_spans(tail: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(i) = tail[from..].find('\u{1f4c5}') {
+        let at = from + i;
+        match due_span(&tail[at..]) {
+            Some(r) => {
+                spans.push(at + r.start..at + r.end);
+                from = at + r.end;
+            }
+            None => from = at + '\u{1f4c5}'.len_utf8(),
+        }
+    }
+    spans
+}
+
+/// Whether `text` already carries a `📅 date` marker the parser reads.
+pub fn has_due_marker(text: &str) -> bool {
+    !due_spans(text).is_empty()
+}
+
 /// Replace the text and the due date of the task on zero-based `line`, keeping
 /// everything else on the line (checkbox state, priority, scheduled and start
 /// dates, recurrence, done date) as it is. `due: None` removes the date.
@@ -182,13 +206,23 @@ pub fn edit_task(
         return Err("This task starts with a symbol: edit it in its note".into());
     }
     let mut tail = body[first_marker..].trim_end().to_string();
-    match (due_span(&tail), due) {
-        (Some(r), Some(d)) => tail.replace_range(r, &format!("\u{1f4c5} {d}")),
-        (Some(r), None) => {
-            let from = tail[..r.start].trim_end().len();
-            tail.replace_range(from..r.end, "");
+    let spans = due_spans(&tail);
+    match (spans.is_empty(), due) {
+        (false, due) => {
+            // Back to front, so earlier ranges stay valid: the last marker
+            // (the one the parser reads) takes the new date, the rest go.
+            let n = spans.len();
+            for (i, r) in spans.into_iter().enumerate().rev() {
+                match due {
+                    Some(d) if i + 1 == n => tail.replace_range(r, &format!("\u{1f4c5} {d}")),
+                    _ => {
+                        let from = tail[..r.start].trim_end().len();
+                        tail.replace_range(from..r.end, "");
+                    }
+                }
+            }
         }
-        (None, Some(d)) => {
+        (true, Some(d)) => {
             let at = tail.find(['\u{2705}', '\u{274c}']).unwrap_or(tail.len());
             let (a, b) = tail.split_at(at);
             tail = if b.is_empty() {
@@ -201,7 +235,7 @@ pub fn edit_task(
                 format!("{lead}{sep}\u{1f4c5} {d} {b}")
             };
         }
-        (None, None) => {}
+        (true, None) => {}
     }
     let new_line = if tail.trim().is_empty() {
         format!("{head}{text}")
@@ -371,6 +405,27 @@ mod tests {
         // Nothing else in the note moves.
         let src = "- [ ] a\n- [ ] b\n";
         assert_eq!(edit_task(src, 1, "c", None).unwrap(), "- [ ] a\n- [ ] c\n");
+    }
+
+    #[test]
+    fn a_line_with_two_due_dates_edits_into_one() {
+        // The parser reads the last date; the edit sets that one and drops the
+        // other, instead of refusing the line as too unusual.
+        let src = "- [ ] Self-assessment \u{1f4c5} 2027-01-04 \u{1f4c5} 2026-12-01\n";
+        assert_eq!(
+            edit_task(src, 0, "Self-assessment", d("2027-01-04")).unwrap(),
+            "- [ ] Self-assessment \u{1f4c5} 2027-01-04\n"
+        );
+        assert_eq!(
+            edit_task(src, 0, "Self-assessment", None).unwrap(),
+            "- [ ] Self-assessment\n"
+        );
+        let done =
+            "- [x] a \u{1f4c5}2026-01-01 \u{23eb} \u{1f4c5} 2026-02-02 \u{2705} 2026-02-03\n";
+        assert_eq!(
+            edit_task(done, 0, "b", d("2026-03-03")).unwrap(),
+            "- [x] b \u{23eb} \u{1f4c5} 2026-03-03 \u{2705} 2026-02-03\n"
+        );
     }
 
     #[test]
