@@ -90,12 +90,13 @@ fn watcher(
     Ok(w)
 }
 
-/// Watch `dex` (recursively) and the settings file `config` (through its
-/// folder, filtered on its name); `fire` is called once per debounced burst.
-/// Either may be missing or fail to watch: the 60 s timer is the safety net.
+/// Watch `dex` (recursively) and single `files` such as the settings file and
+/// the update state (each through its folder, filtered on its name); `fire` is
+/// called once per debounced burst. Any may be missing or fail to watch: the
+/// 60 s timer is the safety net.
 pub fn start(
     dex: Option<&Path>,
-    config: Option<&Path>,
+    files: &[&Path],
     delay: Duration,
     fire: impl Fn() + Send + 'static,
 ) -> Watch {
@@ -111,9 +112,10 @@ pub fn start(
             Err(e) => eprintln!("glyphdex-menubar: cannot watch {}: {e}", root.display()),
         }
     }
-    if let Some(cfg) = config
-        && let (Some(dir), Some(name)) = (cfg.parent(), cfg.file_name())
-    {
+    for cfg in files {
+        let (Some(dir), Some(name)) = (cfg.parent(), cfg.file_name()) else {
+            continue;
+        };
         let dir: PathBuf = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         let name: OsString = name.to_os_string();
         let d = dir.clone();
@@ -219,7 +221,7 @@ mod tests {
         fs::create_dir_all(d.path().join(".obsidian")).unwrap();
         fs::create_dir_all(d.path().join(".glyphdex")).unwrap();
         let (n, fire) = counter();
-        let _w = start(Some(d.path()), None, DEBOUNCE, fire);
+        let _w = start(Some(d.path()), &[], DEBOUNCE, fire);
         settle();
 
         fs::write(d.path().join("a.txt"), "x").unwrap();
@@ -245,7 +247,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let cfg = d.path().join("config.json");
         let (n, fire) = counter();
-        let _w = start(None, Some(&cfg), DEBOUNCE, fire);
+        let _w = start(None, &[&cfg], DEBOUNCE, fire);
         settle();
         fs::write(d.path().join("other.json"), "{}").unwrap();
         std::thread::sleep(Duration::from_millis(800));

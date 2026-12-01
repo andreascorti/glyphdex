@@ -78,7 +78,10 @@ impl Workspace {
 
     /// The bar, only under a note or its drawing.
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.view, View::Note | View::Canvas) {
+        let in_note = matches!(self.view, View::Note | View::Canvas);
+        // Elsewhere the bar appears only to carry the update chip.
+        let chip = self.render_update_chip(cx);
+        if !in_note && chip.is_none() {
             return None;
         }
         let theme = cx.theme().clone();
@@ -105,7 +108,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(self.render_save_status(cx))
+                        .when(in_note, |d| d.child(self.render_save_status(cx)))
                         .when(note, |d| {
                             d.children(self.render_trust_badge(cx))
                                 .when(self.okf.can_verify, |d| {
@@ -113,47 +116,54 @@ impl Workspace {
                                 })
                         }),
                 )
-                .when(reading, |d| {
-                    d.child(
-                        div()
-                            .id("zoom-controls")
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                Button::new("zoom-out")
-                                    .icon(Icon::new(IconName::Minus))
-                                    .tooltip("Zoom out (pinch also works)")
-                                    .ghost()
-                                    .xsmall()
-                                    .disabled(self.read_zoom <= ZOOM_MIN + 0.01)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.zoom_read(Some(-1), cx)),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .children(chip)
+                        .when(reading, |d| {
+                            d.child(
+                                div()
+                                    .id("zoom-controls")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("zoom-out")
+                                            .icon(Icon::new(IconName::Minus))
+                                            .tooltip("Zoom out (pinch also works)")
+                                            .ghost()
+                                            .xsmall()
+                                            .disabled(self.read_zoom <= ZOOM_MIN + 0.01)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.zoom_read(Some(-1), cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("zoom-reset")
+                                            .label(format!("{zoom}%"))
+                                            .tooltip("Back to 100%")
+                                            .ghost()
+                                            .xsmall()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.zoom_read(None, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("zoom-in")
+                                            .icon(Icon::new(IconName::Plus))
+                                            .tooltip("Zoom in (pinch also works)")
+                                            .ghost()
+                                            .xsmall()
+                                            .disabled(self.read_zoom >= ZOOM_MAX - 0.01)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.zoom_read(Some(1), cx)
+                                            })),
                                     ),
                             )
-                            .child(
-                                Button::new("zoom-reset")
-                                    .label(format!("{zoom}%"))
-                                    .tooltip("Back to 100%")
-                                    .ghost()
-                                    .xsmall()
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.zoom_read(None, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("zoom-in")
-                                    .icon(Icon::new(IconName::Plus))
-                                    .tooltip("Zoom in (pinch also works)")
-                                    .ghost()
-                                    .xsmall()
-                                    .disabled(self.read_zoom >= ZOOM_MAX - 0.01)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.zoom_read(Some(1), cx)),
-                                    ),
-                            ),
-                    )
-                })
+                        }),
+                )
                 .into_any_element(),
         )
     }

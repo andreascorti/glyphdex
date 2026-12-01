@@ -465,6 +465,7 @@ impl Workspace {
             .child(self.render_blocked_folders(cx))
             .child(self.render_mcp_http_settings(cx))
             .child(self.render_ai_settings(cx))
+            .child(self.render_update_settings(cx))
             .child(
                 div()
                     .flex()

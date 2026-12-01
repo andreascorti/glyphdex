@@ -1,8 +1,15 @@
-name: Release macOS DMGs
+name: Release macOS DMGs and updates
 
 # Run manually from main. The workflow works out the next version from the
 # conventional commits since the last release, builds the DMGs with it, then
 # commits the version bump to main and creates the tag and release.
+#
+# Besides the DMGs it publishes the in-app update files (ADR 0015): one
+# .app.tar.gz per architecture and a signed latest.json. They need the secret
+# UPDATE_SIGNING_KEY; without it the release still happens, with a warning, and
+# the app ignores it. Developer ID signing and notarization are optional too:
+# MACOS_CERTIFICATE, MACOS_CERTIFICATE_PASSWORD, DEVELOPER_ID_APPLICATION,
+# APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD. Nothing fails without them.
 on:
   workflow_dispatch:
     inputs:
@@ -81,16 +88,45 @@ jobs:
           key: macos-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: macos-${{ matrix.arch }}-cargo-
 
-      - name: Build DMG
+      # Optional: a Developer ID certificate. Skipped when the secret is absent.
+      - name: Import the Developer ID certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "${MACOS_CERTIFICATE}" ]; then
+            echo "::notice::No MACOS_CERTIFICATE secret: building with an ad-hoc signature"
+            exit 0
+          fi
+          keychain="${RUNNER_TEMP}/release.keychain-db"
+          security create-keychain -p "${MACOS_CERTIFICATE_PASSWORD}" "${keychain}"
+          security set-keychain-settings -lut 21600 "${keychain}"
+          security unlock-keychain -p "${MACOS_CERTIFICATE_PASSWORD}" "${keychain}"
+          echo "${MACOS_CERTIFICATE}" | base64 --decode > "${RUNNER_TEMP}/certificate.p12"
+          security import "${RUNNER_TEMP}/certificate.p12" -k "${keychain}" -P "${MACOS_CERTIFICATE_PASSWORD}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "${MACOS_CERTIFICATE_PASSWORD}" "${keychain}"
+          security list-keychains -d user -s "${keychain}" login.keychain-db
+          rm -f "${RUNNER_TEMP}/certificate.p12"
+
+      - name: Build DMG and update archive
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          # Empty without the secret: bundle-macos.sh then signs ad hoc.
+          DEVELOPER_ID_APPLICATION: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           python3 scripts/release-version.py set "${VERSION}"
-          # The restored cache can hold DMGs from earlier releases.
+          # The restored cache can hold files from earlier releases.
           rm -rf target/distribution
-          scripts/build-dmg-macos.sh release
+          scripts/bundle-macos.sh release
+          # Notarizes and staples when the Apple secrets exist, otherwise a no-op.
+          scripts/notarize-macos.sh
+          SKIP_BUNDLE=1 scripts/build-dmg-macos.sh release
           mv "target/distribution/Glyphdex-${VERSION}-macos-$(uname -m).dmg" \
              "target/distribution/Glyphdex-${VERSION}-macos-${{ matrix.arch }}.dmg"
+          scripts/make-update-archive-macos.sh "${VERSION}" "${{ matrix.arch }}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -99,18 +135,84 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: update-${{ matrix.arch }}
+          path: target/distribution/Glyphdex-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}.app.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Signs the update archives and writes latest.json. The private key is only
+  # visible to this job. Without UPDATE_SIGNING_KEY it warns and publishes no
+  # update files, and installed apps ignore the release.
+  sign:
+    name: Sign the update manifest
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: update-*
+          path: update
+          merge-multiple: true
+
+      - name: Generate and sign latest.json
+        id: sign
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_KEY_PREVIOUS: ${{ secrets.UPDATE_SIGNING_KEY_PREVIOUS }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "${UPDATE_SIGNING_KEY}" ]; then
+            echo "::warning::UPDATE_SIGNING_KEY is not set. The release gets no in-app update files, and installed apps will not offer it."
+            echo "signed=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          python3 scripts/release-version.py notes > notes.txt
+          base="https://github.com/${REPO}/releases/download/${TAG}"
+          arm="Glyphdex-${VERSION}-macos-apple-silicon.app.tar.gz"
+          intel="Glyphdex-${VERSION}-macos-intel.app.tar.gz"
+          cargo run --release -p glyphdex-update --bin glyphdex-release -- manifest \
+            --version "${VERSION}" --notes-file notes.txt --out manifest \
+            --artifact "darwin-aarch64=${base}/${arm}=update/${arm}" \
+            --artifact "darwin-x86_64=${base}/${intel}=update/${intel}"
+          echo "signed=true" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.sign.outputs.signed == 'true'
+        with:
+          name: manifest
+          path: manifest/*
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish GitHub Release
-    needs: [prepare, build]
+    needs: [prepare, build, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v7
         with:
           pattern: dmg-*
+          path: dist
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v7
+        if: needs.sign.outputs.signed == 'true'
+        with:
+          pattern: '{update-*,manifest}'
           path: dist
           merge-multiple: true
 
@@ -139,12 +241,17 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           TARGET: ${{ steps.bump.outputs.sha }}
+          SIGNED: ${{ needs.sign.outputs.signed }}
         run: |
           (cd dist && shasum -a 256 ./*.dmg > SHA256SUMS.txt)
+          assets=(dist/*.dmg dist/SHA256SUMS.txt)
+          if [ "${SIGNED}" = "true" ]; then
+            assets+=(dist/*.app.tar.gz dist/latest.json dist/latest.json.sig)
+          fi
           flags=()
           if [ "${PRERELEASE}" = "true" ]; then flags+=(--prerelease); fi
           # --target creates the tag at the commit that carries the version bump.
-          gh release create "${TAG}" dist/*.dmg dist/SHA256SUMS.txt \
+          gh release create "${TAG}" "${assets[@]}" \
             --target "${TARGET}" \
             --generate-notes \
             --title "Glyphdex ${TAG}" \

@@ -37,6 +37,7 @@ mod tabs;
 mod task_edit;
 mod theme;
 mod tree_nav;
+mod updates;
 mod workspace;
 
 // Pure note editing, shared with glyphdex-mcp.
@@ -113,6 +114,13 @@ fn main() {
         theme::set_appearance(appearance, cx.window_appearance().into(), cx);
         app_menu::install(cx);
         menubar_launch::ensure_running();
+        // The update service lives for the whole app (ADR 0015).
+        let updates = cx.new(|cx| {
+            let mut service = updates::UpdateService::new(&config);
+            service.start(cx);
+            service
+        });
+        cx.set_global(updates::GlobalUpdates(updates));
         // A launch from a link opens the link's vault instead of the demo.
         let first_link = queue.lock().ok().and_then(|q| q.first().cloned());
         let link_vault = first_link
@@ -204,6 +212,7 @@ fn handle_links(urls: &[String], cx: &mut App) {
                 ws.update(cx, |ws, cx| match req.note.as_deref() {
                     _ if req.settings => ws.open_settings(window, cx),
                     _ if req.review => ws.open_review(window, cx),
+                    _ if req.updates => ws.show_updates(cx),
                     Some(note) => ws.open_note(note, window, cx),
                     None => ws.go_home(window, cx),
                 });

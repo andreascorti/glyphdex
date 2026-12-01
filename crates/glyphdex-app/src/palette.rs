@@ -40,6 +40,11 @@ pub enum Command {
     FindReplace,
     RunSetup,
     TakeTour,
+    About,
+}
+
+impl Command {
+    pub const ALL: [Command; 25] = [
     ToggleFormatToolbar,
     InsertLink,
 }
@@ -70,6 +75,7 @@ impl Command {
         Command::FindReplace,
         Command::RunSetup,
         Command::TakeTour,
+        Command::About,
         Command::ToggleFormatToolbar,
         Command::InsertLink,
     ];
@@ -100,6 +106,7 @@ impl Command {
             Command::FindReplace => "Find and replace in note",
             Command::RunSetup => "Run setup again\u{2026}",
             Command::TakeTour => "Take the tour",
+            Command::About => "About Glyphdex",
             Command::ToggleFormatToolbar => "Show or hide the formatting toolbar",
             Command::InsertLink => "Insert link",
         }
@@ -131,6 +138,8 @@ impl Command {
             | Command::MoveNote
             | Command::ArchiveNote
             | Command::RunSetup
+            | Command::TakeTour
+            | Command::About => "",
             | Command::ToggleFormatToolbar
             | Command::TakeTour => "",
         }
@@ -417,6 +426,16 @@ mod tests {
         assert_eq!(
             r.iter().map(|r| &t[r.clone()]).collect::<Vec<_>>(),
             ["cockpit", "SSO"]
+        );
+    }
+
+    #[test]
+    fn about_command_is_found() {
+        assert!(results("> about", &[], &[]).contains(&Item::Command(Command::About)));
+        assert!(
+            !Command::ALL
+                .iter()
+                .any(|c| c.label() == "Check for updates")
         );
     }
 }

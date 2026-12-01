@@ -60,6 +60,7 @@ Outside the dex:
 | `glyphdex-app` | The GPUI app: window, editor, canvas, Home, tree, graph pages, palette |
 | `glyphdex-menubar` | The macOS menu bar helper (AppKit), a separate small process |
 | `glyphdex-mcp` | The MCP server: over stdio as a binary, over local HTTP inside the app |
+| `glyphdex-update` | In-app updates: signed manifest, download, unpack, and the installer helper |
 
 Most logic sits in pure modules with unit tests, and the app wiring is covered by headless UI tests. The design and the decisions behind it are in `docs/`: start with `docs/00-overview.md`, then the ADRs in `docs/adr/`.
 
@@ -93,6 +94,10 @@ To start from an Obsidian vault, use Settings, then "Create dex from an Obsidian
 glyphdex --import <obsidian vault> <new dex folder>
 glyphdex --clean <dex> [--apply]   # apply the safe link suggestions; dry run without --apply
 ```
+
+### Updates
+
+Glyphdex updates itself from GitHub Releases. It checks at launch and once a day; a quiet "Update available" chip appears in the status bar, and it opens the release notes with Install and restart or Skip this version. The new version is downloaded, checked against our signing key, and swapped in with one restart; if it does not start, the old one is put back. Settings, Updates switches the check off, turns on automatic download and a macOS notification, and has Check now. About Glyphdex (app menu or palette) shows the version, the update line and a Check now button, plus Show when a version is on offer, which opens the update dialog with the release notes; the menu bar helper shows the same update line and a click on it opens the update dialog or About. Nothing about you is sent. How it works, how to create the signing key and how to release: [docs/20-updates.md](docs/20-updates.md) and [ADR 0015](docs/adr/0015-in-app-updates.md).
 
 ### MCP server
 

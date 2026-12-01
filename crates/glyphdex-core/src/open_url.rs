@@ -1,7 +1,8 @@
 //! `glyphdex://open?vault=<abs path>&note=<vault path>` links: how other
 //! processes (the menu bar helper) ask the app to show a vault, and
 //! optionally one note in it. Without `note` the app shows Home.
-//! `glyphdex://settings` opens Settings.
+//! `glyphdex://settings` opens Settings. `glyphdex://updates` shows the
+//! update dialog when a version is on offer, else About.
 
 /// A parsed `glyphdex://open` link.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +13,8 @@ pub struct OpenRequest {
     pub settings: bool,
     /// Show the Needs review queue.
     pub review: bool,
+    /// Show the update dialog (a version is on offer) or About.
+    pub updates: bool,
 }
 
 /// The link that opens Settings.
@@ -19,6 +22,9 @@ pub const SETTINGS_LINK: &str = "glyphdex://settings";
 
 /// The link that opens the Needs review queue.
 pub const REVIEW_LINK: &str = "glyphdex://review";
+
+/// The link that shows where updates stand.
+pub const UPDATES_LINK: &str = "glyphdex://updates";
 
 pub const SCHEME: &str = "glyphdex";
 
@@ -75,6 +81,7 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
             note: None,
             settings: true,
             review: false,
+            updates: false,
         });
     }
     if url.trim_end_matches('/') == REVIEW_LINK {
@@ -83,6 +90,16 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
             note: None,
             settings: false,
             review: true,
+            updates: false,
+        });
+    }
+    if url.trim_end_matches('/') == UPDATES_LINK {
+        return Some(OpenRequest {
+            vault: None,
+            note: None,
+            settings: false,
+            review: false,
+            updates: true,
         });
     }
     let rest = url.strip_prefix(&format!("{SCHEME}://open"))?;
@@ -95,6 +112,7 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
         note: None,
         settings: false,
         review: false,
+        updates: false,
     };
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
@@ -126,6 +144,7 @@ mod tests {
                 note: Some("02 Meeting Notes/Réunion & plan.md".into()),
                 settings: false,
                 review: false,
+                updates: false,
             })
         );
         assert_eq!(parse(&link("/v", None)).unwrap().note, None);
@@ -143,9 +162,12 @@ mod tests {
                 note: None,
                 settings: false,
                 review: false,
+                updates: false,
             }
         );
         assert!(parse("glyphdex://settings").unwrap().settings);
         assert!(parse("glyphdex://review").unwrap().review);
+        let c = parse("glyphdex://updates").unwrap();
+        assert!(c.updates && !c.settings && !c.review);
     }
 }

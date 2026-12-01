@@ -3,6 +3,7 @@
 
   release-version.py next [auto|patch|minor|major]   print the next version
   release-version.py set <version>                   write it to Cargo.toml and Cargo.lock
+  release-version.py notes                           print the commit subjects since the latest v* tag
 
 `next` starts from the latest v* tag and reads the conventional commits since it:
 a breaking change bumps minor (major from 1.0.0), feat bumps minor, anything else
@@ -105,6 +106,14 @@ def set_version(new):
         lock_path.write_text(lock)
 
 
+def notes():
+    """One bullet per commit subject since the latest tag, for the update manifest."""
+    tag = latest_tag()
+    rev = f"{tag}..HEAD" if tag else "HEAD"
+    subjects = git("log", rev, "--no-merges", "--format=%s").splitlines()
+    return "\n".join(f"- {s}" for s in subjects if s and not s.startswith("chore(release)"))
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ["next"]:
@@ -112,6 +121,8 @@ def main():
         if mode not in ("auto", "patch", "minor", "major"):
             sys.exit(f"Unknown bump '{mode}'")
         print(next_version(mode))
+    elif args[:1] == ["notes"]:
+        print(notes())
     elif args[:1] == ["set"] and len(args) == 2:
         set_version(args[1])
     else:

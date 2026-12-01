@@ -16,14 +16,15 @@ VERSION="$(cargo metadata --no-deps --format-version 1 --manifest-path "$ROOT/Ca
 SIGNING_IDENTITY="${DEVELOPER_ID_APPLICATION:-}"
 
 case "$PROFILE" in
-  release) cargo build --release -p glyphdex-app -p glyphdex-menubar --manifest-path "$ROOT/Cargo.toml" ;;
-  debug)   cargo build -p glyphdex-app -p glyphdex-menubar --manifest-path "$ROOT/Cargo.toml" ;;
+  release) cargo build --release -p glyphdex-app -p glyphdex-menubar -p glyphdex-update --bin glyphdex --bin glyphdex-menubar --bin glyphdex-install --manifest-path "$ROOT/Cargo.toml" ;;
+  debug)   cargo build -p glyphdex-app -p glyphdex-menubar -p glyphdex-update --bin glyphdex --bin glyphdex-menubar --bin glyphdex-install --manifest-path "$ROOT/Cargo.toml" ;;
   *) echo "profile must be debug or release" >&2; exit 2 ;;
 esac
 
 APP_BIN="$ROOT/target/$PROFILE/glyphdex"
 MENUBAR_BIN="$ROOT/target/$PROFILE/glyphdex-menubar"
-for required in "$APP_BIN" "$MENUBAR_BIN" \
+INSTALL_BIN="$ROOT/target/$PROFILE/glyphdex-install"
+for required in "$APP_BIN" "$MENUBAR_BIN" "$INSTALL_BIN" \
   "$ICONSET/icon_16x16.png" "$ICONSET/icon_32x32.png" "$ICONSET/icon_64x64.png" \
   "$ICONSET/icon_128x128.png" "$ICONSET/icon_256x256.png" \
   "$ICONSET/icon_512x512.png" "$ICONSET/icon_1024x1024.png"; do
@@ -37,6 +38,8 @@ mkdir -p \
   "$STAGE/Contents/Resources" \
   "$STAGE/Contents/Helpers/Glyphdex Menu.app/Contents/MacOS"
 cp "$APP_BIN" "$STAGE/Contents/MacOS/glyphdex"
+# The in-app updater copies this out and runs it while the app is replaced (ADR 0015).
+cp "$INSTALL_BIN" "$STAGE/Contents/MacOS/glyphdex-install"
 cp "$MENUBAR_BIN" "$STAGE/Contents/Helpers/Glyphdex Menu.app/Contents/MacOS/glyphdex-menubar"
 python3 "$ROOT/scripts/png-to-icns.py" "$ICONSET" "$STAGE/Contents/Resources/Glyphdex.icns"
 

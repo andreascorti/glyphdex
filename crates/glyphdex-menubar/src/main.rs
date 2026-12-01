@@ -3,6 +3,7 @@
 
 mod complete;
 mod counts;
+mod updates;
 mod watch;
 
 #[cfg(target_os = "macos")]

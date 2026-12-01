@@ -221,6 +221,7 @@ impl Workspace {
             Command::ChooseDex => self.choose_dex(window, cx),
             Command::RunSetup => self.start_setup(window, cx),
             Command::TakeTour => self.start_tour(window, cx),
+            Command::About => self.open_about(cx),
             Command::ToggleFormatToolbar => {
                 let on = !self.config.format_toolbar;
                 self.set_format_toolbar(on, cx);

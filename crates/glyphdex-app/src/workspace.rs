@@ -65,6 +65,7 @@ mod tab_view;
 mod toast;
 mod toolbar;
 mod tree_view;
+mod update_view;
 mod weekly_view;
 
 use file_ops::Entry;
@@ -97,7 +98,8 @@ gpui_kit::actions!(
         FindNext,
         FindPrev,
         RunSetup,
-        TakeTour
+        TakeTour,
+        ShowAbout
     ]
 );
 
@@ -363,6 +365,8 @@ pub struct Workspace {
     weekly_week: Option<NaiveDate>,
     /// The line of the Home card, for the default week.
     weekly_home: Option<weekly_view::HomeLine>,
+    /// The About dialog is open.
+    about_open: bool,
     notice: Option<String>,
     /// The notice on screen and the serial of its dismiss timer (see `toast`).
     notice_watch: Option<(String, u64)>,
@@ -773,6 +777,7 @@ impl Workspace {
             ai: ai_writer::AiUi::new(window, cx),
             setup: None,
             tour: None,
+            about_open: false,
             tour_resume: None,
             sugg: suggestions_view::SuggestUi::new(window, cx),
             insights: insights_view::InsightsUi::new(),
@@ -797,6 +802,15 @@ impl Workspace {
         window.focus(&ws.focus, cx);
         ws.refresh_home();
         ws.refresh_home_insights(cx);
+        // Follow the app wide update service (ADR 0015).
+        if let Some(svc) = cx
+            .try_global::<crate::updates::GlobalUpdates>()
+            .map(|g| g.0.clone())
+        {
+            ws._subscriptions
+                .push(cx.observe(&svc, |this, _, cx| this.on_update_changed(cx)));
+            ws.show_last_install_result(cx);
+        }
         ws
     }
 
@@ -2740,6 +2754,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenDex, window, cx| this.choose_dex(window, cx)))
             .on_action(cx.listener(|this, _: &RunSetup, window, cx| this.start_setup(window, cx)))
             .on_action(cx.listener(|this, _: &TakeTour, window, cx| this.start_tour(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowAbout, _, cx| this.open_about(cx)))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.tour.is_none() {
                     return;
@@ -2792,6 +2807,8 @@ impl Render for Workspace {
                     .children(self.render_status_bar(cx)),
             )
             .children(self.render_drawing_viewer(cx))
+            .children(self.render_update_dialog(cx))
+            .children(self.render_about_dialog(cx))
             .children(palette)
             .children(self.render_tour(cx))
             .children(self.render_toast(cx))
@@ -2817,6 +2834,7 @@ mod ui_tests {
     mod okf_view_tests;
     mod setup_tests;
     mod suggestions_view_tests;
+    mod update_tests;
     mod toolbar_tests;
     mod weekly_view_tests;
 

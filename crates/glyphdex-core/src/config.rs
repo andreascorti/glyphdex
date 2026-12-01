@@ -112,6 +112,14 @@ pub struct Config {
     pub ai_writer: Option<String>,
     /// The first-run setup wizard was finished or skipped.
     pub setup_done: bool,
+    /// Check for a new version at launch and every 24 hours (ADR 0015). On by default.
+    pub update_check: bool,
+    /// Download an update as soon as it is found. Off by default.
+    pub update_auto_download: bool,
+    /// The version the user chose to skip: no chip for it.
+    pub update_skipped_version: Option<String>,
+    /// Show a macOS notification when an update is found. Off by default.
+    pub update_notify: bool,
     /// Keys this version does not know, kept as they are on save.
     other: Map<String, Value>,
 }
@@ -152,6 +160,10 @@ impl Default for Config {
             mcp_http_read_only: false,
             ai_writer: None,
             setup_done: false,
+            update_check: true,
+            update_auto_download: false,
+            update_skipped_version: None,
+            update_notify: false,
             other: Map::new(),
         }
     }
@@ -264,6 +276,22 @@ impl Config {
             .remove("setup_done")
             .and_then(|a| a.as_bool())
             .unwrap_or(false);
+        let update_check = other
+            .remove("update_check")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(true);
+        let update_auto_download = other
+            .remove("update_auto_download")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(false);
+        let update_skipped_version = other
+            .remove("update_skipped_version")
+            .and_then(|a| a.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty());
+        let update_notify = other
+            .remove("update_notify")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(false);
         Ok(Config {
             dex,
             appearance,
@@ -281,6 +309,10 @@ impl Config {
             mcp_http_read_only,
             ai_writer,
             setup_done,
+            update_check,
+            update_auto_download,
+            update_skipped_version,
+            update_notify,
             other,
         })
     }
@@ -351,6 +383,20 @@ impl Config {
         }
         if let Some(w) = &self.ai_writer {
             map.insert("ai_writer".into(), json!(w));
+        }
+        // Written only when they differ from the default, so an existing
+        // config file stays as it was.
+        if !self.update_check {
+            map.insert("update_check".into(), json!(false));
+        }
+        if self.update_auto_download {
+            map.insert("update_auto_download".into(), json!(true));
+        }
+        if let Some(v) = &self.update_skipped_version {
+            map.insert("update_skipped_version".into(), json!(v));
+        }
+        if self.update_notify {
+            map.insert("update_notify".into(), json!(true));
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -444,6 +490,29 @@ mod tests {
         assert_eq!(again.appearance, Appearance::System);
         assert_eq!(again.dex, c.dex);
         assert!(std::fs::read_to_string(&p).unwrap().contains("\"future\""));
+    }
+
+    #[test]
+    fn the_update_settings_default_round_trip_and_keep_old_files_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"dex":"/x"}"#).unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert!(c.update_check, "on by default");
+        assert!(!c.update_auto_download && !c.update_notify);
+        assert_eq!(c.update_skipped_version, None);
+        // Saving defaults adds no update keys.
+        c.save_to(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.contains("update_"), "{text}");
+        c.update_check = false;
+        c.update_auto_download = true;
+        c.update_notify = true;
+        c.update_skipped_version = Some("0.3.0".into());
+        c.save_to(&p).unwrap();
+        let again = Config::load_from(&p).unwrap();
+        assert!(!again.update_check && again.update_auto_download && again.update_notify);
+        assert_eq!(again.update_skipped_version.as_deref(), Some("0.3.0"));
     }
 
     #[test]

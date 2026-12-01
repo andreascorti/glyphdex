@@ -73,7 +73,12 @@ impl MainTarget {
 fn start_watch(target: &Target, dex: Option<&Path>) -> crate::watch::Watch {
     let t = MainTarget(target as *const Target as *const AnyObject);
     let cfg = glyphdex_core::config::default_path();
-    crate::watch::start(dex, cfg.as_deref(), crate::watch::DEBOUNCE, move || {
+    let update_state = crate::updates::state_path();
+    let files: Vec<&Path> = [cfg.as_deref(), update_state.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    crate::watch::start(dex, &files, crate::watch::DEBOUNCE, move || {
         if !FS_PENDING.swap(true, Ordering::SeqCst) {
             t.refresh_on_main_thread();
         }
@@ -162,14 +167,14 @@ define_class!(
             open_url(glyphdex_core::open_url::SETTINGS_LINK);
         }
 
+        #[unsafe(method(openUpdates:))]
+        fn open_updates(&self, _sender: Option<&AnyObject>) {
+            open_url(glyphdex_core::open_url::UPDATES_LINK);
+        }
+
         #[unsafe(method(openReview:))]
         fn open_review(&self, _sender: Option<&AnyObject>) {
             open_url(glyphdex_core::open_url::REVIEW_LINK);
-        }
-
-        #[unsafe(method(refresh:))]
-        fn refresh_action(&self, _sender: Option<&AnyObject>) {
-            refresh(self.mtm(), "menu");
         }
 
         #[unsafe(method(refreshTimer:))]
@@ -315,6 +320,7 @@ fn refresh(mtm: MainThreadMarker, reason: &str) {
             s.notice = None;
         }
         let notice = s.notice.as_ref().map(|(m, _)| m.as_str());
+        let update = crate::updates::current();
         s.cards = build_menu(
             mtm,
             &s.menu,
@@ -322,7 +328,10 @@ fn refresh(mtm: MainThreadMarker, reason: &str) {
             &a,
             today,
             s.vault.is_some(),
-            notice,
+            Extras {
+                notice,
+                update: update.as_deref(),
+            },
         );
     });
 }
@@ -352,8 +361,16 @@ fn clip(s: &str) -> String {
     }
 }
 
+/// The lines at the top of the menu besides the task cards.
+struct Extras<'a> {
+    /// A short message with a timeout.
+    notice: Option<&'a str>,
+    /// The update line (ADR 0015).
+    update: Option<&'a str>,
+}
+
 /// Rebuild the dropdown: Open Glyphdex, an Overdue and a Today group of task
-/// cards (two lines: the task, then its note and when), Refresh, Quit.
+/// cards (two lines: the task, then its note and when), Quit.
 /// Returns the cards in tag order.
 fn build_menu(
     mtm: MainThreadMarker,
@@ -362,8 +379,9 @@ fn build_menu(
     a: &Agenda,
     today: chrono::NaiveDate,
     has_dex: bool,
-    notice: Option<&str>,
+    extras: Extras<'_>,
 ) -> Vec<Card> {
+    let Extras { notice, update } = extras;
     menu.removeAllItems();
     let mut cards = Vec::new();
     if let Some(msg) = notice {
@@ -375,6 +393,10 @@ fn build_menu(
     let open = menu_item(mtm, "Open Glyphdex", Some(sel!(openApp:)), target);
     open.setKeyEquivalent(ns_string!("o"));
     menu.addItem(&open);
+    // The app does the work; this line opens its update dialog, or About.
+    if let Some(line) = update {
+        menu.addItem(&menu_item(mtm, line, Some(sel!(openUpdates:)), target));
+    }
 
     let header_font = NSFont::boldSystemFontOfSize(11.0);
     let title_font = NSFont::menuFontOfSize(13.0);
@@ -472,9 +494,6 @@ fn build_menu(
     );
     settings.setKeyEquivalent(ns_string!(","));
     menu.addItem(&settings);
-    let refresh_mi = menu_item(mtm, "Refresh", Some(sel!(refresh:)), target);
-    refresh_mi.setKeyEquivalent(ns_string!("r"));
-    menu.addItem(&refresh_mi);
     let quit = menu_item(mtm, "Quit Glyphdex Menu", Some(sel!(quit:)), target);
     quit.setKeyEquivalent(ns_string!("q"));
     menu.addItem(&quit);

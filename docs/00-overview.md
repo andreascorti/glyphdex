@@ -41,6 +41,7 @@ Reference (how it works today):
 - `17-okf-plan.md`: Open Knowledge Format: provenance, verification, export
 - `18-graph-mapping.md`: agents mapping the dex into link proposals
 - `19-meeting-notes-plan.md`: notes from Teams meeting transcripts (plan)
-- `adr/`: one file per locked decision (0001 to 0012)
+- `20-updates.md`: in-app updates: how they work, the signing key, how to release (ADR 0015)
+- `adr/`: one file per locked decision (0001 to 0015)
 
 History (plans and spikes, kept for their reasoning): `history/`.

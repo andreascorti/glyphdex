@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build a drag-and-drop DMG containing Glyphdex.app and an Applications link.
 # For public distribution, set DEVELOPER_ID_APPLICATION to a Developer ID
-# Application identity, then notarize and staple the resulting DMG.
+# Application identity (the release workflow notarizes the app with
+# scripts/notarize-macos.sh before this runs, with SKIP_BUNDLE=1).
 #
 # Usage: scripts/build-dmg-macos.sh [debug|release] (default: release)
 set -euo pipefail
@@ -17,7 +18,10 @@ DMG="$OUT/Glyphdex-${VERSION}-macos-${ARCH}.dmg"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/glyphdex-dmg.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 
-"$ROOT/scripts/bundle-macos.sh" "$PROFILE"
+# SKIP_BUNDLE=1 reuses an app that was already built (and notarized) by the caller.
+if [ -z "${SKIP_BUNDLE:-}" ]; then
+  "$ROOT/scripts/bundle-macos.sh" "$PROFILE"
+fi
 mkdir -p "$OUT"
 ditto "$APP" "$STAGE/Glyphdex.app"
 ln -s /Applications "$STAGE/Applications"

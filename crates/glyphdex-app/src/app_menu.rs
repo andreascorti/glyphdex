@@ -8,8 +8,8 @@ use gpui_kit::*;
 use crate::workspace::{
     CloseTab, CopyForConfluence, ExportConfluence, ExportMarkdown, Find, FindNext, FindPrev,
     FindReplace, FocusSearch, GoHome, InsertDrawing, NavBack, NavForward, NewFolder, NewNote,
-    NextTab, OpenDex, OpenPalette, OpenSettings, PrevTab, RenameNote, RunSetup, TakeTour,
-    ToggleEditMode,
+    NextTab, OpenDex, OpenPalette, OpenSettings, PrevTab, RenameNote, RunSetup, ShowAbout,
+    TakeTour, ToggleEditMode,
 };
 
 gpui_kit::actions!(
@@ -42,6 +42,8 @@ pub fn install(cx: &mut App) {
         Menu {
             name: "Glyphdex".into(),
             items: vec![
+                MenuItem::action("About Glyphdex", ShowAbout),
+                MenuItem::separator(),
                 MenuItem::action("Settings\u{2026}", OpenSettings),
                 MenuItem::action("Choose Dex\u{2026}", OpenDex),
                 MenuItem::separator(),
