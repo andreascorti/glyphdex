@@ -1,4 +1,4 @@
-//! Swapping the installed app for a staged one, with rollback (ADR 0015).
+//! Swapping the installed app for a staged one, with rollback (ADR 0017).
 //!
 //! The swap runs in `glyphdex-install`, a small helper the app copies out of
 //! its bundle and starts detached, because the bundle it lives in is replaced.

@@ -112,7 +112,7 @@ pub struct Config {
     pub ai_writer: Option<String>,
     /// The first-run setup wizard was finished or skipped.
     pub setup_done: bool,
-    /// Check for a new version at launch and every 24 hours (ADR 0015). On by default.
+    /// Check for a new version at launch and every 24 hours (ADR 0017). On by default.
     pub update_check: bool,
     /// Download an update as soon as it is found. Off by default.
     pub update_auto_download: bool,

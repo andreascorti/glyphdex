@@ -1,4 +1,4 @@
-//! First-run setup wizard and guided tour (ADR 0014). The steps and the tour
+//! First-run setup wizard and guided tour (ADR 0015). The steps and the tour
 //! list are pure state in `glyphdex_core::setup`; this file draws them and
 //! calls the same settings code as the Settings page.
 

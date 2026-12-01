@@ -1,5 +1,5 @@
 //! Ed25519 signatures of the manifest and the artifacts, and key rotation
-//! (ADR 0015).
+//! (ADR 0017).
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;

@@ -1,4 +1,4 @@
-//! Release tooling for the update signing key and manifest (ADR 0015).
+//! Release tooling for the update signing key and manifest (ADR 0017).
 //!
 //!   glyphdex-release keygen
 //!       print a new private key and its public key

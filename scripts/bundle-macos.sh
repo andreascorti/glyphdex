@@ -38,7 +38,7 @@ mkdir -p \
   "$STAGE/Contents/Resources" \
   "$STAGE/Contents/Helpers/Glyphdex Menu.app/Contents/MacOS"
 cp "$APP_BIN" "$STAGE/Contents/MacOS/glyphdex"
-# The in-app updater copies this out and runs it while the app is replaced (ADR 0015).
+# The in-app updater copies this out and runs it while the app is replaced (ADR 0017).
 cp "$INSTALL_BIN" "$STAGE/Contents/MacOS/glyphdex-install"
 cp "$MENUBAR_BIN" "$STAGE/Contents/Helpers/Glyphdex Menu.app/Contents/MacOS/glyphdex-menubar"
 python3 "$ROOT/scripts/png-to-icns.py" "$ICONSET" "$STAGE/Contents/Resources/Glyphdex.icns"

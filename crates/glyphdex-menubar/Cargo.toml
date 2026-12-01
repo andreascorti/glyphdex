@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 glyphdex-core = { path = "../glyphdex-core" }
-# The update state file the app writes (ADR 0015).
+# The update state file the app writes (ADR 0017).
 glyphdex-update = { path = "../glyphdex-update" }
 notify = "=8.2.0"
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }

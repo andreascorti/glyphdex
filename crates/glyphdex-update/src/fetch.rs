@@ -1,5 +1,5 @@
 //! Network access. Requests go through the `curl` that ships with macOS: one
-//! TLS stack less, and resume and conditional requests for free (ADR 0015).
+//! TLS stack less, and resume and conditional requests for free (ADR 0017).
 //! The `Fetcher` trait keeps everything else testable without a network.
 
 use std::path::{Path, PathBuf};

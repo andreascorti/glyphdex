@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 
 /// Parses `1.2.3`, `v1.2.3`, `1.2.3-beta.1+build` and drops the pre-release and
-/// build fields (ADR 0015): `1.2.3-beta` is the same release as `1.2.3`.
+/// build fields (ADR 0017): `1.2.3-beta` is the same release as `1.2.3`.
 pub fn core(version: &str) -> Result<(u64, u64, u64)> {
     let trimmed = version.trim().trim_start_matches('v');
     let parsed = semver::Version::parse(trimmed)

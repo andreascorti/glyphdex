@@ -271,7 +271,7 @@ enum View {
     Canvas,
     /// Dex folder and appearance.
     Settings,
-    /// The first-run setup wizard (ADR 0014).
+    /// The first-run setup wizard (ADR 0015).
     Setup,
     /// Notes that need a person's review (OKF).
     Review,
@@ -430,7 +430,7 @@ pub struct Workspace {
     mcp: mcp_http::McpHttpUi,
     /// The written weekly update (ADR 0013).
     ai: ai_writer::AiUi,
-    /// The setup wizard, while it is open (ADR 0014).
+    /// The setup wizard, while it is open (ADR 0015).
     setup: Option<glyphdex_core::setup::Wizard>,
     /// The guided tour, while it is running.
     tour: Option<glyphdex_core::setup::Tour>,
@@ -802,7 +802,7 @@ impl Workspace {
         window.focus(&ws.focus, cx);
         ws.refresh_home();
         ws.refresh_home_insights(cx);
-        // Follow the app wide update service (ADR 0015).
+        // Follow the app wide update service (ADR 0017).
         if let Some(svc) = cx
             .try_global::<crate::updates::GlobalUpdates>()
             .map(|g| g.0.clone())

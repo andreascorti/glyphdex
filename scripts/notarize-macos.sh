@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Notarize and staple target/bundle/Glyphdex.app. Optional: without the Apple
 # credentials it prints a notice and exits 0, so ad-hoc release builds keep
-# working (ADR 0015). Needs a Developer ID signed app (DEVELOPER_ID_APPLICATION).
+# working (ADR 0017). Needs a Developer ID signed app (DEVELOPER_ID_APPLICATION).
 #
 # Environment: APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD (an app-specific password)
 set -euo pipefail

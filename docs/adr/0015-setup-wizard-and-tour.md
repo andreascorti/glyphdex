@@ -1,4 +1,4 @@
-# ADR 0014: First-run setup wizard and guided tour
+# ADR 0015: First-run setup wizard and guided tour
 
 Status: accepted
 

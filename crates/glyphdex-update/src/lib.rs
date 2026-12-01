@@ -1,4 +1,4 @@
-//! In-app updates for Glyphdex (ADR 0015): find a newer release, download it,
+//! In-app updates for Glyphdex (ADR 0017): find a newer release, download it,
 //! prove it is genuine, unpack it, and (see `install`) swap it in.
 //!
 //! This crate has no UI. The app drives it from a background thread and shows

@@ -4,7 +4,7 @@ name: Release macOS DMGs and updates
 # conventional commits since the last release, builds the DMGs with it, then
 # commits the version bump to main and creates the tag and release.
 #
-# Besides the DMGs it publishes the in-app update files (ADR 0015): one
+# Besides the DMGs it publishes the in-app update files (ADR 0017): one
 # .app.tar.gz per architecture and a signed latest.json. They need the secret
 # UPDATE_SIGNING_KEY; without it the release still happens, with a warning, and
 # the app ignores it. Developer ID signing and notarization are optional too:

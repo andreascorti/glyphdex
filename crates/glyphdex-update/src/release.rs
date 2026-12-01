@@ -1,4 +1,4 @@
-//! Building and signing `latest.json` for a release (used by CI, ADR 0015).
+//! Building and signing `latest.json` for a release (used by CI, ADR 0017).
 
 use std::path::PathBuf;
 

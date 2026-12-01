@@ -114,7 +114,7 @@ fn main() {
         theme::set_appearance(appearance, cx.window_appearance().into(), cx);
         app_menu::install(cx);
         menubar_launch::ensure_running();
-        // The update service lives for the whole app (ADR 0015).
+        // The update service lives for the whole app (ADR 0017).
         let updates = cx.new(|cx| {
             let mut service = updates::UpdateService::new(&config);
             service.start(cx);

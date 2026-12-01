@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::fetch::Fetcher;
 use crate::stage::stage;
 
-/// The bundle identifier, which names the update folders (ADR 0015).
+/// The bundle identifier, which names the update folders (ADR 0017).
 pub const BUNDLE_ID: &str = "dev.glyphdex.app";
 
 /// Where updates live on disk.

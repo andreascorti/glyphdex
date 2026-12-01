@@ -365,7 +365,7 @@ fn clip(s: &str) -> String {
 struct Extras<'a> {
     /// A short message with a timeout.
     notice: Option<&'a str>,
-    /// The update line (ADR 0015).
+    /// The update line (ADR 0017).
     update: Option<&'a str>,
 }
 

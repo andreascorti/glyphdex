@@ -1,4 +1,4 @@
-//! The update manifest (`latest.json`), Tauri style (ADR 0015).
+//! The update manifest (`latest.json`), Tauri style (ADR 0017).
 
 use std::collections::BTreeMap;
 

@@ -1,19 +1,21 @@
 ---
 import Base from '../layouts/Base.astro';
+const base = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/`;
+const releasesUrl = 'https://github.com/andreascorti/glyphdex/releases/latest';
 ---
 <Base>
   <section class="wrap hero">
     <div class="hero-copy">
-      <img class="hero-logo" src="/glyphdex.svg" alt="Glyphdex logo" />
+      <img class="hero-logo" src={`${base}glyphdex.svg`} alt="Glyphdex logo" />
       <div class="eyebrow">A local-first workspace for macOS</div>
       <h1>Your ideas, <span class="accent">connected.</span><br />Your files, still yours.</h1>
       <p>Notes, hand-drawn diagrams, tasks and AI agents in one native workspace. Glyphdex keeps everything in plain files on your Mac, where you can read, edit and move them whenever you want.</p>
-      <div class="hero-actions"><a class="button" href="#features">Explore features <span>↓</span></a><a class="button secondary" href="/docs/">Read the guide</a></div>
+      <div class="hero-actions"><a class="button" href="#features">Explore features <span>↓</span></a><a class="button secondary" href={`${base}docs/`}>Read the guide</a></div>
       <div class="mono hero-note">MACOS · MARKDOWN FILES · NO ACCOUNT REQUIRED</div>
     </div>
     <div class="hero-visual">
       <figure class="app-shot hero-shot">
-        <img src="/screenshots/glyphdex-note.webp" alt="Glyphdex showing a linked Markdown note with a hand-drawn diagram and tasks" fetchpriority="high" />
+        <img src={`${base}screenshots/glyphdex-note.webp`} alt="Glyphdex showing a linked Markdown note with a hand-drawn diagram and tasks" fetchpriority="high" />
         <figcaption><span>NOTES + CANVAS</span><span>Real app screenshot</span></figcaption>
       </figure>
     </div>
@@ -27,7 +29,7 @@ import Base from '../layouts/Base.astro';
         <div class="mono">TASKS · ACTIVITY · RECENT NOTES</div>
       </div>
       <figure class="app-shot dashboard-shot">
-        <img src="/screenshots/glyphdex-home.webp" alt="Glyphdex Home showing dated tasks, recent notes, and the activity calendar" loading="lazy" />
+        <img src={`${base}screenshots/glyphdex-home.webp`} alt="Glyphdex Home showing dated tasks, recent notes, and the activity calendar" loading="lazy" />
         <figcaption><span>HOME + TASKS</span><span>Real app screenshot</span></figcaption>
       </figure>
     </div>
@@ -49,7 +51,40 @@ import Base from '../layouts/Base.astro';
     <article class="card"><div class="number">03 — OPEN EDGES</div><h3>Keep your options</h3><p>Use your files in Obsidian or another editor. Export your work to formats made for sharing and reuse.</p></article>
   </div></div></section>
   <section class="section"><div class="wrap"><div class="section-head"><div class="section-index">05 / Documentation</div><h2>Understand how it <span class="accent">works.</span></h2><p>Product guides and technical notes for people evaluating Glyphdex, using it, or building on its file format.</p></div><div class="docs-list">
-    <a class="doc-link" href="/docs/#getting-started"><span>Getting started<small>macOS requirements, build and first dex</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href="/docs/#your-data"><span>Your data and privacy<small>Files, local indexes and safety behavior</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href="/docs/#features"><span>Features and workflows<small>Editor, drawings, tasks and graph</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href="/docs/#agents"><span>Agents and MCP<small>Connect an assistant with review controls</small></span><span class="arrow-link">↗</span></a>
+    <a class="doc-link" href={`${base}docs/#getting-started`}><span>Getting started<small>macOS requirements, build and first dex</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href={`${base}docs/#your-data`}><span>Your data and privacy<small>Files, local indexes and safety behavior</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href={`${base}docs/#features`}><span>Features and workflows<small>Editor, drawings, tasks and graph</small></span><span class="arrow-link">↗</span></a><a class="doc-link" href={`${base}docs/#agents`}><span>Agents and MCP<small>Connect an assistant with review controls</small></span><span class="arrow-link">↗</span></a>
   </div></div></section>
-  <section id="download" class="section"><div class="wrap"><div class="signup"><div><div class="section-index">06 / Download</div><h2>Get Glyphdex for macOS.</h2><p>The macOS disk image is being prepared. Download details will appear here when it is ready.</p></div><span class="smallprint">Coming soon</span></div></div></section>
+  <section id="download" class="section"><div class="wrap"><div class="signup"><div><div class="section-index">06 / Download</div><h2>Get Glyphdex for macOS.</h2><p id="release-status">Find the latest macOS disk image in GitHub Releases.</p><div id="dmg-links" class="dmg-links" aria-live="polite"><a class="button" href={releasesUrl}>View latest release <span>↗</span></a></div></div><a class="smallprint" href={releasesUrl}>All releases ↗</a></div></div></section>
 </Base>
+<script>
+  const releaseStatus = document.querySelector('#release-status');
+  const dmgLinks = document.querySelector('#dmg-links');
+  fetch('https://api.github.com/repos/andreascorti/glyphdex/releases/latest', {
+    headers: { Accept: 'application/vnd.github+json' },
+  })
+    .then((response) => {
+      if (!response.ok) throw new Error('Latest release unavailable');
+      return response.json();
+    })
+    .then((release) => {
+      const assets = release.assets.filter((asset) => asset.name.toLowerCase().endsWith('.dmg'));
+      if (!assets.length) {
+        releaseStatus.textContent = 'No macOS disk image is attached to the latest release yet.';
+        return;
+      }
+      releaseStatus.textContent = `Latest release: ${release.name || release.tag_name}`;
+      dmgLinks.replaceChildren(...assets.map((asset) => {
+        const link = document.createElement('a');
+        link.className = 'button';
+        link.href = asset.browser_download_url;
+        link.textContent = `Download ${asset.name}`;
+        return link;
+      }));
+    })
+    .catch(() => {
+      releaseStatus.textContent = 'Open GitHub Releases to choose the latest macOS disk image.';
+    });
+</script>
+<style>
+  .dmg-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+  .dmg-links .button { font-size: 13px; }
+</style>

@@ -1,6 +1,6 @@
 [package]
 name = "glyphdex-update"
-description = "glyphdex in-app updates: manifest, Ed25519 verification, download, unpack, install (ADR 0015)"
+description = "glyphdex in-app updates: manifest, Ed25519 verification, download, unpack, install (ADR 0017)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ serde_json = "=1.0.154"
 semver = "=1.0.28"
 sha2 = "=0.10.9"
 base64 = "=0.22.1"
-# Signatures of the manifest and the update artifacts (ADR 0015).
+# Signatures of the manifest and the update artifacts (ADR 0017).
 ed25519-dalek = "=2.2.0"
 flate2 = "=1.1.11"
 tar = "=0.4.46"

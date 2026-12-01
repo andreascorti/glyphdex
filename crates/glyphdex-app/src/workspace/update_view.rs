@@ -1,4 +1,4 @@
-//! The in-app update surfaces (ADR 0015): the chip in the status bar, the
+//! The in-app update surfaces (ADR 0017): the chip in the status bar, the
 //! dialog it opens, and the Updates section of Settings. The state itself is
 //! the app wide `UpdateService`; this file only shows it and forwards clicks.
 

@@ -1,4 +1,4 @@
-# 0011 Graph defaults: folders as edges, node sizing
+# ADR 0011: Graph defaults: folders as edges, node sizing
 
 Status: accepted (phase 0 spike of docs/16-knowledge-graph-plan.md).
 

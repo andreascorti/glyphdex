@@ -1,4 +1,4 @@
-//! The formatting toolbar of the Edit mode (ADR 0015): buttons for what a
+//! The formatting toolbar of the Edit mode (ADR 0016): buttons for what a
 //! writer needs, so nobody has to know Markdown. A fixed bar sits under the
 //! tabs; the same commands run from the floating bar over a selection.
 //!

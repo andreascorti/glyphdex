@@ -1,4 +1,4 @@
-# ADR 0015: In-app updates
+# ADR 0017: In-app updates
 
 Status: accepted
 

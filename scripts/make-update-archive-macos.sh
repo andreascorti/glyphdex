@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pack target/bundle/Glyphdex.app into the update artifact
-# target/distribution/Glyphdex-<version>-macos-<arch>.app.tar.gz (ADR 0015).
+# target/distribution/Glyphdex-<version>-macos-<arch>.app.tar.gz (ADR 0017).
 # Run after scripts/bundle-macos.sh (scripts/build-dmg-macos.sh does that).
 #
 # Usage: scripts/make-update-archive-macos.sh <version> <arch-label>

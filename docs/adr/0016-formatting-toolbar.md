@@ -1,4 +1,4 @@
-# ADR 0015: Formatting toolbar in Edit mode
+# ADR 0016: Formatting toolbar in Edit mode
 
 Status: accepted
 
@@ -22,4 +22,3 @@ Edit mode hides Markdown signs on the lines you are not on, but a writer still h
 
 - No new dependency. Icons come from the Lucide set already bundled.
 - The floating bar needs the editor's last painted layout, so it can trail one frame behind a scroll.
-- Numbering of ADRs: 0014 is used twice on main already; this one takes 0015.

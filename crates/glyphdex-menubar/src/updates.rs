@@ -1,5 +1,5 @@
 //! The update line of the menu: what the app wrote to its update state file
-//! (ADR 0015). The helper only shows it; the app does the work. The wording
+//! (ADR 0017). The helper only shows it; the app does the work. The wording
 //! is `StateFile::headline`, shared with the app.
 
 use glyphdex_update::flow::Dirs;

@@ -1,4 +1,4 @@
-//! The in-app update service (ADR 0015): one app wide entity that checks for a
+//! The in-app update service (ADR 0017): one app wide entity that checks for a
 //! new version, downloads and verifies it, and hands it to the installer. The
 //! windows only show its state (status bar chip, dialog, Settings).
 //!
@@ -539,7 +539,7 @@ impl UpdateService {
                     Status::Available(*release)
                 }
             }
-            // A release published without a signature is ignored (ADR 0015).
+            // A release published without a signature is ignored (ADR 0017).
             Err(e) if e.is_unsigned() => Status::UpToDate,
             Err(e) => {
                 eprintln!("glyphdex: update check failed: {e}");

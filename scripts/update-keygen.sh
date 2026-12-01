@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate the Ed25519 keypair that signs updates (ADR 0015, docs/20-updates.md).
+# Generate the Ed25519 keypair that signs updates (ADR 0017, docs/20-updates.md).
 #
 # Prints the private key (store it in the GitHub secret UPDATE_SIGNING_KEY and in
 # a password manager, never in the repo) and the public key (put it in

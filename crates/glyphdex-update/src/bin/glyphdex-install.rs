@@ -1,4 +1,4 @@
-//! The detached helper that swaps the installed app for a staged one (ADR 0015).
+//! The detached helper that swaps the installed app for a staged one (ADR 0017).
 //!
 //!   glyphdex-install --target APP --new APP --version V --support-dir DIR
 //!       [--wait-pid PID]... [--quit-name PROCESS]... [--start-timeout SECS]

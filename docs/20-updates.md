@@ -1,6 +1,6 @@
 # Updates
 
-How Glyphdex updates itself, how the signing key is made and kept, and how a release is published. The decisions are in [ADR 0015](adr/0015-in-app-updates.md).
+How Glyphdex updates itself, how the signing key is made and kept, and how a release is published. The decisions are in [ADR 0017](adr/0017-in-app-updates.md).
 
 ## What the user sees
 

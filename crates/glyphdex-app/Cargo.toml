@@ -20,7 +20,7 @@ glyphdex-graph = { path = "../glyphdex-graph" }
 glyphdex-live = { path = "../glyphdex-live" }
 # The HTTP MCP server the app hosts (ADR 0012).
 glyphdex-mcp = { path = "../glyphdex-mcp" }
-# In-app updates (ADR 0015).
+# In-app updates (ADR 0017).
 glyphdex-update = { path = "../glyphdex-update" }
 serde_json = "1"
 # The `verified` edit works on the frontmatter mapping (same pin as glyphdex-core).
