@@ -208,7 +208,11 @@ fn the_example_steps_show_an_in_memory_note_in_each_mode_and_leave_the_dex_alone
         assert!(ws.note.body.contains("An example note"));
         assert!(ws.note.scenes.get("arch").is_some(), "has a drawing");
     });
-    // Live, then Source, in Edit mode.
+    // Live and its toolbar, then Source, in Edit mode.
+    with_ws(cx, &f, |ws, window, cx| ws.tour_next(window, cx));
+    with_ws(cx, &f, |ws, _, _| {
+        assert_eq!((ws.mode, ws.config.edit_mode), (Mode::Edit, EditMode::Live));
+    });
     with_ws(cx, &f, |ws, window, cx| ws.tour_next(window, cx));
     with_ws(cx, &f, |ws, _, _| {
         assert_eq!((ws.mode, ws.config.edit_mode), (Mode::Edit, EditMode::Live));
@@ -296,5 +300,53 @@ fn the_example_is_gone_after_a_restart_because_it_was_never_stored(cx: &mut Test
     assert_eq!(during, vec![("a.md".to_string(), "# real\n".to_string())]);
     with_ws(cx, &f, |ws, _, _| {
         assert!(ws.files.iter().all(|n| !n.rel.contains("xample")));
+    });
+}
+
+#[gpui_kit::test]
+fn the_toolbar_choice_of_the_wizard_is_saved_and_never_touches_the_dex(cx: &mut TestAppContext) {
+    let f = setup(cx, "wiz-toolbar", &[("a.md", "# a\n")]);
+    let config = f.dir.join("outside-config.json");
+    let before = snapshot(&f.dir);
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.config_path = Some(config.clone());
+        assert!(ws.config.format_toolbar, "on by default");
+        ws.start_setup(window, cx);
+        ws.set_format_toolbar(false, cx);
+        ws.setup_finish(window, cx);
+        assert!(!ws.config.format_toolbar);
+    });
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("\"format_toolbar\": false")
+    );
+    let after: Vec<_> = snapshot(&f.dir)
+        .into_iter()
+        .filter(|(rel, _)| rel != "outside-config.json")
+        .collect();
+    assert_eq!(after, before, "the dex is as it was");
+}
+
+#[gpui_kit::test]
+fn the_toolbar_tour_step_shows_the_bar_even_when_the_setting_hides_it(cx: &mut TestAppContext) {
+    let f = setup(cx, "tour-toolbar", &[("a.md", "# a\n")]);
+    with_ws(cx, &f, |ws, window, cx| {
+        ws.config.format_toolbar = false;
+        ws.start_tour(window, cx);
+    });
+    let at = glyphdex_core::setup::TOUR
+        .iter()
+        .position(|s| s.target == glyphdex_core::setup::Target::FormatToolbar)
+        .unwrap();
+    for _ in 0..at {
+        with_ws(cx, &f, |ws, window, cx| ws.tour_next(window, cx));
+    }
+    draw(cx, &f);
+    draw(cx, &f);
+    with_ws(cx, &f, |ws, _, cx| {
+        assert_eq!(ws.mode, Mode::Edit);
+        assert_eq!(ws.config.edit_mode, EditMode::Live);
+        assert!(ws.format_toolbar.read(cx).show_bar, "shown for the step");
     });
 }

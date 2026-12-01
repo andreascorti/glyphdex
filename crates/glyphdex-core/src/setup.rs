@@ -198,6 +198,8 @@ pub enum Target {
     ModeSwitch,
     /// The Drawing button of the note header.
     InsertDrawing,
+    /// The formatting toolbar under the tabs.
+    FormatToolbar,
 }
 
 impl Target {
@@ -211,6 +213,7 @@ impl Target {
             Target::ModeToggle => "mode-toggle",
             Target::ModeSwitch => "mode-switch",
             Target::InsertDrawing => "insert-drawing",
+            Target::FormatToolbar => "format-toolbar",
         }
     }
 }
@@ -224,7 +227,7 @@ pub struct TourStep {
 }
 
 // Find and replace (Cmd+F) is not on this list until it is on main.
-pub const TOUR: [TourStep; 9] = [
+pub const TOUR: [TourStep; 10] = [
     TourStep {
         title: "Sidebar and tree",
         body: "Your notes and folders live in the sidebar tree on the left. Order them by name, by date or by hand. Cmd+\\ hides the sidebar.",
@@ -266,6 +269,12 @@ pub const TOUR: [TourStep; 9] = [
         body: "Edit with Live shows the formatting while you type, and the markdown signs only on the line you are on. Try typing: nothing here is saved.",
         go: Go::ExampleLive,
         target: Target::ModeSwitch,
+    },
+    TourStep {
+        title: "Formatting toolbar",
+        body: "The toolbar formats without any Markdown: headings, bold, lists, links, tables and more. Select some text to get the main buttons next to it. You can turn the toolbar off in Settings.",
+        go: Go::ExampleLive,
+        target: Target::FormatToolbar,
     },
     TourStep {
         title: "Edit, Source",
@@ -452,7 +461,7 @@ mod tests {
         let mut u = ids.clone();
         u.sort();
         u.dedup();
-        // Eight elements for nine steps: Live and Source share the switch.
+        // Nine elements for ten steps: Live and Source share the switch.
         assert_eq!(u.len(), ids.len() - 1);
     }
 
@@ -473,7 +482,13 @@ mod tests {
             .collect();
         assert_eq!(
             needing,
-            ["Preview", "Edit, Live", "Edit, Source", "Drawings"]
+            [
+                "Preview",
+                "Edit, Live",
+                "Formatting toolbar",
+                "Edit, Source",
+                "Drawings"
+            ]
         );
         assert!(!Go::Home.needs_example() && !Go::Stay.needs_example());
         // The example steps come last, so the tour leaves it once, at the end.

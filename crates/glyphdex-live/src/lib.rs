@@ -8,7 +8,7 @@
 //! - [`display_map`]: the mapping between source offsets and what is shown.
 //! - [`blocks`]: fenced code, tables, callouts and images, parsed from the source.
 //! - [`highlight`]: a small tokenizer for fenced code.
-//! - [`format`]: Cmd+B, Cmd+I and heading commands as pure edits.
+//! - [`format`]: Cmd+B, Cmd+I, headings and the toolbar commands as pure edits.
 //! - [`lists`]: Enter, Backspace and Tab in lists and quotes.
 //! - [`motions`]: character, word and line movement over the source.
 

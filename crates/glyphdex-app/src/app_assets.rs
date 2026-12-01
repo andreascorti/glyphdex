@@ -42,7 +42,25 @@ gpui_kit::assets::icon_assets!(
         ArrowLeft,
         ArrowRight,
         X,
-        ArrowUpDown
+        ArrowUpDown,
+        Bold,
+        Italic,
+        Strikethrough,
+        Code,
+        Link,
+        List,
+        ListOrdered,
+        ListTodo,
+        ListIndentDecrease,
+        ListIndentIncrease,
+        TextQuote,
+        MessageSquareQuote,
+        SquareCode,
+        SeparatorHorizontal,
+        Table,
+        Brackets,
+        Workflow,
+        Ellipsis
     ]
 );
 
@@ -112,6 +130,24 @@ mod tests {
             IconName::ArrowRight,
             IconName::X,
             IconName::ArrowUpDown,
+            IconName::Bold,
+            IconName::Italic,
+            IconName::Strikethrough,
+            IconName::Code,
+            IconName::Link,
+            IconName::List,
+            IconName::ListOrdered,
+            IconName::ListTodo,
+            IconName::ListIndentDecrease,
+            IconName::ListIndentIncrease,
+            IconName::TextQuote,
+            IconName::MessageSquareQuote,
+            IconName::SquareCode,
+            IconName::SeparatorHorizontal,
+            IconName::Table,
+            IconName::Brackets,
+            IconName::Workflow,
+            IconName::Ellipsis,
         ];
         for icon in icons {
             let path = icon.path();

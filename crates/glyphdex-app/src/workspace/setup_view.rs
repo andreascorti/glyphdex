@@ -648,6 +648,17 @@ impl Workspace {
                 b.outline()
             }
         };
+        let shown = self.config.format_toolbar;
+        let toolbar_choice = |id: &'static str, label: &'static str, on: bool| {
+            let b = Button::new(id)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_format_toolbar(on, cx)));
+            if shown == on {
+                b.primary()
+            } else {
+                b.outline()
+            }
+        };
         div()
             .flex()
             .flex_col()
@@ -664,6 +675,17 @@ impl Workspace {
                     .child(choice("setup-look-system", "System", IconName::Monitor, Appearance::System))
                     .child(choice("setup-look-light", "Light", IconName::Sun, Appearance::Light))
                     .child(choice("setup-look-dark", "Dark", IconName::Moon, Appearance::Dark)),
+            )
+            .child(para(
+                &theme,
+                "The formatting toolbar sits above a note while you edit it, with buttons for headings, bold, lists, links and tables, so you do not need to know Markdown. It only changes what the editor shows, never your notes. You can change it later in Settings.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(toolbar_choice("setup-toolbar-on", "Show the toolbar", true))
+                    .child(toolbar_choice("setup-toolbar-off", "Hide the toolbar", false)),
             )
             .child(para(
                 &theme,

@@ -221,6 +221,22 @@ impl Workspace {
             Command::ChooseDex => self.choose_dex(window, cx),
             Command::RunSetup => self.start_setup(window, cx),
             Command::TakeTour => self.start_tour(window, cx),
+            Command::ToggleFormatToolbar => {
+                let on = !self.config.format_toolbar;
+                self.set_format_toolbar(on, cx);
+            }
+            Command::InsertLink => {
+                if self.view == View::Note
+                    && self.mode == super::Mode::Edit
+                    && self.config.edit_mode == glyphdex_core::config::EditMode::Live
+                {
+                    let bar = self.format_toolbar.clone();
+                    bar.update(cx, |b, cx| b.open_link(window, cx));
+                } else {
+                    self.notice = Some("Open a note in Edit mode to insert a link".into());
+                    cx.notify();
+                }
+            }
             Command::ImportObsidian => self.import_obsidian(window, cx),
             Command::ExportMarkdown => self.export(Format::Markdown, window, cx),
             Command::ExportConfluence => self.export(Format::Confluence, window, cx),

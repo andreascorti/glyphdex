@@ -63,6 +63,7 @@ mod status_bar;
 mod suggestions_view;
 mod tab_view;
 mod toast;
+mod toolbar;
 mod tree_view;
 mod weekly_view;
 
@@ -313,6 +314,10 @@ pub struct Workspace {
     live_state: Entity<TextareaState>,
     /// The live preview editor (ADR 0009) and the note text it last held.
     live_editor: Entity<LiveEditor>,
+    /// The formatting toolbar and link panel of the Edit mode.
+    format_toolbar: Entity<toolbar::FormatToolbar>,
+    /// The floating bar over a selection.
+    selection_bar: Entity<toolbar::SelectionBar>,
     /// What smart completion offers (ADR 0010), shared by the editors.
     completion: std::rc::Rc<crate::completion::Shared>,
     live_synced: String,
@@ -503,6 +508,15 @@ impl Workspace {
         });
         let live_state = live_view::new_state(window, cx);
         let live_editor = cx.new(LiveEditor::new);
+        let ws_handle = cx.weak_entity();
+        let format_toolbar = {
+            let editor = live_editor.clone();
+            cx.new(|cx| toolbar::FormatToolbar::new(editor, ws_handle, window, cx))
+        };
+        let selection_bar = {
+            let (editor, bar) = (live_editor.clone(), format_toolbar.clone());
+            cx.new(|cx| toolbar::SelectionBar::new(editor, bar, cx))
+        };
         let completion = crate::completion::Shared::new();
         live_editor.update(cx, |e, _| e.set_completion(completion.clone()));
         editor.update(cx, |e, _| {
@@ -539,6 +553,10 @@ impl Workspace {
                     LiveEvent::Changed => this.on_live_editor_changed(cx),
                     LiveEvent::Leave => this.toggle_mode(window, cx),
                     LiveEvent::FindReplace => this.open_find(true, window, cx),
+                    LiveEvent::EditLink => {
+                        let bar = this.format_toolbar.clone();
+                        bar.update(cx, |b, cx| b.open_link(window, cx));
+                    }
                     LiveEvent::OpenLink(t) => this.open_live_link(t, window, cx),
                     LiveEvent::OpenDrawing(id) => this.open_canvas(id, window, cx),
                     LiveEvent::ZoomDrawing(id) => this.open_drawing_viewer(id, window, cx),
@@ -691,6 +709,8 @@ impl Workspace {
             live: None,
             live_state,
             live_editor,
+            format_toolbar,
+            selection_bar,
             completion,
             live_synced: String::new(),
             search,
@@ -2637,6 +2657,7 @@ impl Render for Workspace {
                                 .flex_1()
                                 .min_h_0()
                                 .child(self.live_editor.clone())
+                                .children(self.render_selection_bar())
                                 .children(self.render_section_tip(window, cx)),
                         )
                         .children(self.render_find(cx)),
@@ -2766,6 +2787,7 @@ impl Render for Workspace {
                     .flex_col()
                     .children(self.render_tab_strip(window, cx))
                     .child(self.render_header(cx))
+                    .children(self.render_format_toolbar(window, cx))
                     .child(body)
                     .children(self.render_status_bar(cx)),
             )
@@ -2795,6 +2817,7 @@ mod ui_tests {
     mod okf_view_tests;
     mod setup_tests;
     mod suggestions_view_tests;
+    mod toolbar_tests;
     mod weekly_view_tests;
 
     fn tempdir(name: &str) -> PathBuf {
@@ -5392,6 +5415,29 @@ mod ui_tests {
         assert_eq!(editor_text(cx, &f), "## plain word\n");
         cx.simulate_keystrokes(f.window, "cmd-2");
         assert_eq!(editor_text(cx, &f), "plain word\n");
+    }
+
+    #[gpui_kit::test]
+    fn live_editor_list_quote_and_code_shortcuts_are_one_undo_step_each(cx: &mut TestAppContext) {
+        let f = open_editor(cx, "le-fmt2", "one\ntwo\n");
+        cx.simulate_keystrokes(f.window, "cmd-up shift-down shift-end");
+        cx.simulate_keystrokes(f.window, "shift-cmd-8");
+        assert_eq!(editor_text(cx, &f), "- one\n- two\n");
+        cx.simulate_keystrokes(f.window, "shift-cmd-7");
+        assert_eq!(editor_text(cx, &f), "1. one\n2. two\n");
+        cx.simulate_keystrokes(f.window, "shift-cmd-9");
+        assert_eq!(editor_text(cx, &f), "- [ ] one\n- [ ] two\n");
+        cx.simulate_keystrokes(f.window, "cmd-z");
+        assert_eq!(editor_text(cx, &f), "1. one\n2. two\n", "one undo step");
+        cx.simulate_keystrokes(f.window, "shift-cmd-7");
+        cx.simulate_keystrokes(f.window, "shift-cmd-.");
+        assert_eq!(editor_text(cx, &f), "> one\n> two\n");
+        cx.simulate_keystrokes(f.window, "alt-cmd-c");
+        assert!(
+            editor_text(cx, &f).contains("```\n"),
+            "{}",
+            editor_text(cx, &f)
+        );
     }
 
     #[gpui_kit::test]

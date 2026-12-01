@@ -21,31 +21,31 @@ pub struct TextEdit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Marker {
+pub(crate) enum Marker {
     Bullet,
     Ordered { num: u64, delim: char },
 }
 
 /// The syntax at the start of a line, as offsets in the line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Prefix {
+pub(crate) struct Prefix {
     /// End of the quote markers (`> > `), 0 without any.
-    quote_end: usize,
+    pub(crate) quote_end: usize,
     /// End of the indentation after the quote markers.
-    indent_end: usize,
-    marker: Option<Marker>,
+    pub(crate) indent_end: usize,
+    pub(crate) marker: Option<Marker>,
     /// End of the marker (`-`, `3.`) and the spaces after it, before any box.
-    gap_end: usize,
+    pub(crate) gap_end: usize,
     /// End of the marker itself (`-`, `3.`), or of the task box when there is
     /// one: where the caret sits right after the glyph.
-    marker_end: usize,
+    pub(crate) marker_end: usize,
     /// Start of the text: after the marker, the box and their spaces.
-    content: usize,
+    pub(crate) content: usize,
     /// `Some(checked)` for a task.
-    task: Option<bool>,
+    pub(crate) task: Option<bool>,
 }
 
-fn parse_prefix(line: &str) -> Option<Prefix> {
+pub(crate) fn parse_prefix(line: &str) -> Option<Prefix> {
     let mut p = 0;
     loop {
         let rest = &line[p..];

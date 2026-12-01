@@ -33,6 +33,7 @@ use glyphdex_live::{
     blocks,
     buffer::{Buffer, Change, EditKind, Selection},
     complete,
+    format::{self, ListKind},
     lists::{self, TextEdit},
     markdown::{self, LineInfo, LineKind, LinkTarget, State},
     motions,
@@ -84,6 +85,12 @@ gpui_kit::actions!(
         Heading1,
         Heading2,
         Heading3,
+        BulletList,
+        NumberedList,
+        TaskList,
+        QuoteBlock,
+        CodeBlock,
+        InsertLink,
         Newline,
         Indent,
         Outdent,
@@ -96,6 +103,34 @@ gpui_kit::actions!(
         ShowCharacterPalette,
     ]
 );
+
+/// The text revision and selection an [`format::Active`] was computed for.
+type ActiveKey = ((u64, Range<usize>), format::Active);
+
+/// A command of the formatting toolbar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatCmd {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    /// 0 is a paragraph.
+    Heading(usize),
+    List(ListKind),
+    Quote,
+    Callout(&'static str),
+    CodeBlock,
+    Rule,
+    Table(usize, usize),
+    Mermaid,
+    Link {
+        label: String,
+        url: String,
+    },
+    Wikilink,
+    Indent,
+    Outdent,
+}
 
 pub const CONTEXT: &str = "LiveEditor";
 
@@ -144,6 +179,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-1", Heading1, c),
         KeyBinding::new("cmd-2", Heading2, c),
         KeyBinding::new("cmd-3", Heading3, c),
+        KeyBinding::new("shift-cmd-8", BulletList, c),
+        KeyBinding::new("shift-cmd-7", NumberedList, c),
+        KeyBinding::new("shift-cmd-9", TaskList, c),
+        KeyBinding::new("shift-cmd-.", QuoteBlock, c),
+        KeyBinding::new("alt-cmd-c", CodeBlock, c),
+        KeyBinding::new("shift-cmd-k", InsertLink, c),
         KeyBinding::new("enter", Newline, c),
         KeyBinding::new("tab", Indent, c),
         KeyBinding::new("shift-tab", Outdent, c),
@@ -174,6 +215,8 @@ pub enum LiveEvent {
     DeleteDrawing(String),
     /// Cmd+Opt+F outside a table: open the find bar with the replace row.
     FindReplace,
+    /// Cmd+Shift+K: ask for a link address (the toolbar shows its popover).
+    EditLink,
 }
 
 impl EventEmitter<LiveEvent> for LiveEditor {}
@@ -275,6 +318,9 @@ pub struct LiveEditor {
     find_cur: Option<usize>,
     /// A source offset to bring into the middle of the view on the next frame.
     reveal: Option<usize>,
+    /// Bumped on every text change: keys the toolbar's [`format::Active`] cache.
+    rev: u64,
+    active_cache: std::cell::RefCell<Option<ActiveKey>>,
 }
 
 impl LiveEditor {
@@ -318,6 +364,8 @@ impl LiveEditor {
             find: Vec::new(),
             find_cur: None,
             reveal: None,
+            rev: 0,
+            active_cache: Default::default(),
         }
     }
 
@@ -354,12 +402,22 @@ impl LiveEditor {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn select_for_test(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.buf.set_selection(Selection {
+            anchor: from,
+            head: to,
+        });
+        cx.notify();
+    }
+
     /// Show `text` with the caret at `caret`. Does not emit [`LiveEvent`]:
     /// loading is never an edit.
     pub fn load(&mut self, text: &str, caret: usize, cx: &mut Context<Self>) {
         self.buf.set_text(text);
         self.buf.set_selection(Selection::caret(caret));
         self.infos = markdown::scan(self.buf.text());
+        self.rev += 1;
         self.reset_slots();
         self.marked = None;
         self.scroll = px(0.0);
@@ -542,6 +600,7 @@ impl LiveEditor {
             [c] => self.remap_slots(&old, &c.range),
             _ => self.reset_slots(),
         }
+        self.rev += 1;
         self.scroll_to_caret = true;
         self.goal_x = None;
         self.bump();
@@ -1473,6 +1532,22 @@ impl Render for LiveEditor {
             .on_action(cx.listener(|this, _: &Italic, w, cx| this.wrap_selection("*", w, cx)))
             .on_action(cx.listener(|this, _: &Strike, w, cx| this.wrap_selection("~~", w, cx)))
             .on_action(cx.listener(|this, _: &InlineCode, w, cx| this.wrap_selection("`", w, cx)))
+            .on_action(cx.listener(|this, _: &BulletList, w, cx| {
+                this.format(FormatCmd::List(ListKind::Bullet), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NumberedList, w, cx| {
+                this.format(FormatCmd::List(ListKind::Ordered), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TaskList, w, cx| {
+                this.format(FormatCmd::List(ListKind::Task), w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &QuoteBlock, w, cx| this.format(FormatCmd::Quote, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CodeBlock, w, cx| this.format(FormatCmd::CodeBlock, w, cx)),
+            )
+            .on_action(cx.listener(|_, _: &InsertLink, _, cx| cx.emit(LiveEvent::EditLink)))
             .on_action(cx.listener(|this, _: &Heading1, w, cx| this.heading(1, w, cx)))
             .on_action(cx.listener(|this, _: &Heading2, w, cx| this.heading(2, w, cx)))
             .on_action(cx.listener(|this, _: &Heading3, w, cx| this.heading(3, w, cx)))
@@ -1752,6 +1827,86 @@ impl LiveEditor {
         let sel = self.buf.selection().range();
         let e = glyphdex_live::format::toggle_wrap(self.buf.text(), sel, marker);
         self.apply_edit(e, window, cx);
+    }
+
+    /// One toolbar command (or its shortcut): ONE undo step, and the editor
+    /// keeps the focus.
+    pub fn format(&mut self, cmd: FormatCmd, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.buf.text();
+        let sel = self.buf.selection().range();
+        let head = self.buf.selection().head;
+        let wiki = matches!(cmd, FormatCmd::Wikilink);
+        let e = match &cmd {
+            FormatCmd::Bold => format::toggle_wrap(text, sel, "**"),
+            FormatCmd::Italic => format::toggle_wrap(text, sel, "*"),
+            FormatCmd::Strike => format::toggle_wrap(text, sel, "~~"),
+            FormatCmd::Code => format::toggle_wrap(text, sel, "`"),
+            FormatCmd::Heading(level) => format::set_heading(text, head, *level),
+            FormatCmd::List(kind) => format::toggle_list(text, sel, *kind),
+            FormatCmd::Quote => format::toggle_quote(text, sel),
+            FormatCmd::Callout(kind) => format::toggle_callout(text, sel, kind),
+            FormatCmd::CodeBlock => format::code_block(text, sel, ""),
+            FormatCmd::Rule => format::insert_rule(text, sel),
+            FormatCmd::Table(rows, cols) => format::insert_table(text, sel, *rows, *cols),
+            FormatCmd::Mermaid => format::insert_mermaid(text, sel),
+            FormatCmd::Link { label, url } => format::insert_link(text, sel, label, url),
+            FormatCmd::Wikilink => format::insert_wikilink(text, sel),
+            FormatCmd::Indent => return self.tab(false, window, cx),
+            FormatCmd::Outdent => return self.tab(true, window, cx),
+        };
+        self.apply_edit(e, window, cx);
+        if wiki {
+            // Open the note completion inside the new `[[]]`.
+            self.open_ok = true;
+            self.refresh_completion(cx);
+            self.open_ok = false;
+        }
+        window.focus(&self.focus, cx);
+    }
+
+    /// Where the floating bar goes: the start of a non-empty selection as
+    /// (left, top, line height, editor width) relative to the editor, or
+    /// `None` without a selection, while the mouse is still selecting, or
+    /// when the start is out of view.
+    pub fn selection_anchor(&self) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
+        let sel = self.buf.selection();
+        if sel.is_empty() || self.selecting || self.marked.is_some() {
+            return None;
+        }
+        let snap = self.snapshot.as_ref()?;
+        let start = sel.range().start;
+        let li = markdown::line_at(&self.infos, start);
+        let (_, top, c) = snap.lines.iter().find(|(i, _, _)| *i == li)?;
+        let p = c.pos_for(c.display.src_to_disp(start - self.infos[li].range.start));
+        Some((
+            snap.x0 + p.x - snap.bounds.origin.x,
+            *top + c.pad_top + p.y - snap.bounds.origin.y,
+            c.line_height,
+            snap.bounds.size.width,
+        ))
+    }
+
+    /// What the caret is in, for the toolbar buttons.
+    pub fn active_formats(&self) -> format::Active {
+        let key = (self.rev, self.buf.selection().range());
+        if let Some((k, a)) = &*self.active_cache.borrow()
+            && *k == key
+        {
+            return a.clone();
+        }
+        let a = format::active_formats(self.buf.text(), key.1.clone());
+        *self.active_cache.borrow_mut() = Some((key, a.clone()));
+        a
+    }
+
+    /// The link under the selection, or the selected text: what the link
+    /// popover starts with, and whether it edits an existing link.
+    pub fn link_seed(&self) -> (String, String, bool) {
+        let sel = self.buf.selection().range();
+        match format::link_at(self.buf.text(), sel.start) {
+            Some(l) => (l.label, l.url, true),
+            None => (self.buf.text()[sel].to_string(), String::new(), false),
+        }
     }
 
     /// Cmd+1 to Cmd+3: the line becomes a heading of that level, or plain.

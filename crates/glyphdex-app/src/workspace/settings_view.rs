@@ -199,6 +199,16 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn set_format_toolbar(&mut self, on: bool, cx: &mut Context<Self>) {
+        let mut config = self.config.clone();
+        config.format_toolbar = on;
+        if let Err(e) = self.save_config(&config) {
+            self.notice = Some(format!("Formatting toolbar setting not saved: {e}"));
+        }
+        self.config = config;
+        cx.notify();
+    }
+
     pub fn set_default_edit_mode(
         &mut self,
         mode: EditMode,
@@ -371,6 +381,45 @@ impl Workspace {
                             .gap_2()
                             .child(edit_choice("edit-default-live", "Edit", EditMode::Live))
                             .child(edit_choice("edit-default-source", "Markdown", EditMode::Source)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(section(
+                        "Show formatting toolbar",
+                        "A bar of buttons above the note while you edit, and the main ones next to selected text, so you need no Markdown signs. The shortcuts keep working when it is off.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("format-toolbar-on")
+                                    .label("On")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_format_toolbar(true, cx)
+                                    }))
+                                    .when_else(
+                                        self.config.format_toolbar,
+                                        |b| b.primary(),
+                                        |b| b.outline(),
+                                    ),
+                            )
+                            .child(
+                                Button::new("format-toolbar-off")
+                                    .label("Off")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_format_toolbar(false, cx)
+                                    }))
+                                    .when_else(
+                                        !self.config.format_toolbar,
+                                        |b| b.primary(),
+                                        |b| b.outline(),
+                                    ),
+                            ),
                     ),
             )
             .child(

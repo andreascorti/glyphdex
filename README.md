@@ -10,7 +10,7 @@ Your notes stay plain markdown files in a folder (the **dex**). They open in Obs
 
 ## What it does
 
-- **Notes.** Three views: Read (rendered, read-only), Edit (rendered, you type in place; the markdown syntax shows only on the line you are editing) and Markdown (the raw text). Cmd+E toggles Read and Edit. Edits autosave. Wikilinks with autocomplete, backlinks, and renames that update every link.
+- **Notes.** Three views: Read (rendered, read-only), Edit (rendered, you type in place; the markdown syntax shows only on the line you are editing) and Markdown (the raw text). Cmd+E toggles Read and Edit. Edit has a formatting toolbar under the tabs, and a small bar over selected text, so no Markdown signs are needed (Settings: Show formatting toolbar). Edits autosave. Wikilinks with autocomplete, backlinks, and renames that update every link.
 - **Inline drawings.** Boxes-and-arrows diagrams sit inside the note and are edited on a canvas. They are Excalidraw-compatible, and the import converts the drawings of an Obsidian vault.
 - **Tasks and Home.** Tasks written in any note (Obsidian Tasks syntax, `📅` due, `⏫` priority) are gathered on Home in buckets: overdue, today, this week, later. Home also has an activity heatmap. You can tick tasks or edit their text and date from Home. In a note, type `due` after a task to pick its due date (`scheduled` and `start` work too). Generic tasks that belong to no note go in a hidden Inbox: add them on Home with a due chip (Today, Tomorrow, In a week, No date) or any typed date.
 - **Finding things.** A sidebar folder tree that can be ordered by name, date created, date modified or by hand. Full-text search. A Cmd+K palette for notes, text and commands. Tabs, each with back and forward.
@@ -139,6 +139,9 @@ The tools are `list_notes`, `read_note`, `search_notes`, `create_note`, `append_
 | F2 | Rename the note |
 | Cmd+B, Cmd+I | Bold, italic (toggle; on a bare caret the word is wrapped) |
 | Cmd+Shift+X, Cmd+Shift+C | Strikethrough, inline code |
+| Cmd+Shift+K | Link: opens the link panel (address and text) in Edit mode |
+| Cmd+Shift+8, Cmd+Shift+7, Cmd+Shift+9 | Bulleted, numbered, task list on the selected lines (again to clear) |
+| Cmd+Shift+., Opt+Cmd+C | Quote, code block |
 | Cmd+1, Cmd+2, Cmd+3 | Heading 1, 2, 3 on the line (again to clear) |
 | Cmd+Shift+E | Export as markdown + SVG |
 | Cmd+, | Settings |

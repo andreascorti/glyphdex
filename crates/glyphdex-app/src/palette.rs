@@ -40,10 +40,12 @@ pub enum Command {
     FindReplace,
     RunSetup,
     TakeTour,
+    ToggleFormatToolbar,
+    InsertLink,
 }
 
 impl Command {
-    pub const ALL: [Command; 24] = [
+    pub const ALL: [Command; 26] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -68,6 +70,8 @@ impl Command {
         Command::FindReplace,
         Command::RunSetup,
         Command::TakeTour,
+        Command::ToggleFormatToolbar,
+        Command::InsertLink,
     ];
 
     pub fn label(self) -> &'static str {
@@ -96,6 +100,8 @@ impl Command {
             Command::FindReplace => "Find and replace in note",
             Command::RunSetup => "Run setup again\u{2026}",
             Command::TakeTour => "Take the tour",
+            Command::ToggleFormatToolbar => "Show or hide the formatting toolbar",
+            Command::InsertLink => "Insert link",
         }
     }
 
@@ -111,6 +117,7 @@ impl Command {
             Command::ToggleEdit => "\u{2318}E",
             Command::FindInNote => "\u{2318}F",
             Command::FindReplace => "\u{2325}\u{2318}F",
+            Command::InsertLink => "\u{21e7}\u{2318}K",
             Command::ImportObsidian
             | Command::ExportConfluence
             | Command::CopyForConfluence
@@ -124,6 +131,7 @@ impl Command {
             | Command::MoveNote
             | Command::ArchiveNote
             | Command::RunSetup
+            | Command::ToggleFormatToolbar
             | Command::TakeTour => "",
         }
     }

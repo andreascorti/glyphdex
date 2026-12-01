@@ -86,6 +86,8 @@ pub struct Config {
     pub edit_mode: EditMode,
     /// Smart completion popups in the editors (on by default).
     pub autocomplete: bool,
+    /// The formatting toolbar and the floating bar in the Edit mode (on by default).
+    pub format_toolbar: bool,
     /// Folders open in the sidebar tree, so it looks the same on relaunch.
     pub tree_expanded: Vec<String>,
     /// How the tree orders the notes of each folder.
@@ -138,6 +140,7 @@ impl Default for Config {
             appearance: Appearance::default(),
             edit_mode: EditMode::default(),
             autocomplete: true,
+            format_toolbar: true,
             tree_expanded: Vec::new(),
             tree_sort: crate::note_order::TreeSort::default(),
             okf_human_id: None,
@@ -184,6 +187,10 @@ impl Config {
             .unwrap_or_default();
         let autocomplete = other
             .remove("autocomplete")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(true);
+        let format_toolbar = other
+            .remove("format_toolbar")
             .and_then(|a| a.as_bool())
             .unwrap_or(true);
         let tree_expanded = other
@@ -262,6 +269,7 @@ impl Config {
             appearance,
             edit_mode,
             autocomplete,
+            format_toolbar,
             tree_expanded,
             tree_sort,
             okf_human_id,
@@ -303,6 +311,10 @@ impl Config {
         }
         map.insert("edit_mode".into(), json!(self.edit_mode.as_str()));
         map.insert("autocomplete".into(), json!(self.autocomplete));
+        // Written only when off, so a default config stays as it was.
+        if !self.format_toolbar {
+            map.insert("format_toolbar".into(), json!(false));
+        }
         // Written only when set, so a default config stays as it was.
         if let Some(id) = &self.okf_human_id {
             map.insert("okf_human_id".into(), json!(id));
@@ -518,6 +530,26 @@ mod tests {
             "privileged port: default"
         );
         assert_eq!(bad.mcp_http_token, None, "blank token is unset");
+    }
+
+    #[test]
+    fn format_toolbar_defaults_on_and_is_written_only_when_off() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"dex":"/x"}"#).unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert!(c.format_toolbar && Config::default().format_toolbar);
+        c.save_to(&p).unwrap();
+        assert!(
+            !std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("format_toolbar")
+        );
+        c.format_toolbar = false;
+        c.save_to(&p).unwrap();
+        assert!(!Config::load_from(&p).unwrap().format_toolbar);
+        std::fs::write(&p, r#"{"format_toolbar":"nope"}"#).unwrap();
+        assert!(Config::load_from(&p).unwrap().format_toolbar);
     }
 
     #[test]
