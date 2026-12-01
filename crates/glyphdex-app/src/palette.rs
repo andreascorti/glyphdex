@@ -41,16 +41,12 @@ pub enum Command {
     RunSetup,
     TakeTour,
     About,
-}
-
-impl Command {
-    pub const ALL: [Command; 25] = [
     ToggleFormatToolbar,
     InsertLink,
 }
 
 impl Command {
-    pub const ALL: [Command; 26] = [
+    pub const ALL: [Command; 27] = [
         Command::NewNote,
         Command::NewFolder,
         Command::InsertDrawing,
@@ -139,9 +135,8 @@ impl Command {
             | Command::ArchiveNote
             | Command::RunSetup
             | Command::TakeTour
-            | Command::About => "",
-            | Command::ToggleFormatToolbar
-            | Command::TakeTour => "",
+            | Command::About
+            | Command::ToggleFormatToolbar => "",
         }
     }
 }

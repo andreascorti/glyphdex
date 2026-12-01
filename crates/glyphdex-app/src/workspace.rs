@@ -2834,8 +2834,8 @@ mod ui_tests {
     mod okf_view_tests;
     mod setup_tests;
     mod suggestions_view_tests;
-    mod update_tests;
     mod toolbar_tests;
+    mod update_tests;
     mod weekly_view_tests;
 
     fn tempdir(name: &str) -> PathBuf {
