@@ -4,7 +4,7 @@ Audit of everything non-Rust that Glyphdex ships or publishes, for step 3 of `do
 
 ## Findings
 
-Flagged items: 6.
+Flagged items: 6, of which finding 1 is resolved by the owner statement.
 
 1. **Brand artwork: resolved by owner statement on 2026-12-02: the artwork (logo, app icon, favicons, menu bar icon, site svg) was created by the owner, Andrea Scorti, who holds the rights. Not independently verified.** It is covered by the repository licence FSL-1.1-ALv2. Using the Glyphdex name or logo as a mark for a fork is a trademark request, not a licence term (see the trademark section of the README). This covers rows 1 to 9.
 2. **`assets/old_brand/` (7.3 MB, 24 files) was unused. Fixed on `chore/asset-cleanup`.** No script, crate or workflow referenced it. The commit `e88660b` deletes the whole directory (iconsets, wordmarks, PNGs, `README.md`, `source-reference.png`) and the `old_brand` sentence in `docs/14-brand-assets.md`. Git history still keeps the files, which matters for the history scan in step 1.
