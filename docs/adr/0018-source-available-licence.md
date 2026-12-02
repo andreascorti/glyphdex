@@ -1,4 +1,4 @@
-# ADR 0018: Source-available licence (FSL-1.1-Apache-2.0)
+# ADR 0018: Source-available licence (FSL-1.1-ALv2)
 
 Status: accepted
 
@@ -8,7 +8,7 @@ Glyphdex is being published. The workspace was `UNLICENSED`, so nobody could leg
 
 ## Decision
 
-License the code under the Functional Source License, version 1.1, Apache 2.0 future licence (FSL-1.1-Apache-2.0, published as FSL-1.1-ALv2 at fsl.software). The text in `LICENSE` is the official template with the licensor set to Andrea Scorti and the year 2026. Each version converts to Apache-2.0 on the second anniversary of its release.
+License the code under the Functional Source License, version 1.1, Apache 2.0 future licence (FSL-1.1-ALv2, the official id at fsl.software). The text in `LICENSE` is the official template with the licensor set to Andrea Scorti and the year 2026. Each version converts to Apache-2.0 on the second anniversary of its release.
 
 The project is described as source-available, never as open source, because the FSL is not approved by the OSI.
 
