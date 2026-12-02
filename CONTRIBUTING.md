@@ -1,6 +1,6 @@
 # Contributing to Glyphdex
 
-Thanks for your interest. Glyphdex is source-available under the FSL-1.1-Apache-2.0 licence (see `LICENSE` once the licence change is merged). It is not open source in the OSI sense, but you are welcome to report issues and send pull requests.
+Thanks for your interest. Glyphdex is source-available under the FSL-1.1-ALv2 licence (Functional Source License 1.1 with an Apache 2.0 future licence), see [LICENSE](LICENSE). It is not open source in the OSI sense, but you are welcome to report issues and send pull requests.
 
 Please read the [Code of Conduct](CODE_OF_CONDUCT.md) first. Security problems go through the private route in [SECURITY.md](SECURITY.md), not through issues.
 
@@ -12,9 +12,9 @@ Please read the [Code of Conduct](CODE_OF_CONDUCT.md) first. Security problems g
 
 ## Build and test
 
-The repository pins its Rust toolchain in `rust-toolchain.toml` (currently 1.100.0, with `clippy` and `rustfmt`). `rustup` picks it up automatically in the repo folder.
+The repository pins its Rust toolchain in `rust-toolchain.toml` (see that file for the version, with `clippy` and `rustfmt`). `rustup` picks it up automatically in the repo folder.
 
-Glyphdex targets macOS. Detailed build, bundle and release notes will live in `docs/development.md`, which is added by a separate change; once that is merged, start there.
+Glyphdex targets macOS. Detailed build, bundle and release notes are in [docs/development.md](docs/development.md), so start there.
 
 Before you open a pull request, run the gates from the repository root:
 
@@ -44,8 +44,9 @@ Never point a test run or a manual launch at your real notes or your real config
 
 By contributing, you agree that:
 
-1. Your contribution is licensed to the project under the project licence, FSL-1.1-Apache-2.0.
-2. You also grant the maintainer a perpetual, worldwide, non-exclusive, royalty-free right to relicense your contribution under other terms, including future licences of the project.
-3. You have the right to make the contribution, and it is your own work or you are allowed to submit it.
+1. Your contribution is licensed to the project under the project licence, FSL-1.1-ALv2 (which converts to Apache 2.0 two years after each release).
+2. Your sign-off is also a grant: you give the maintainer a perpetual, worldwide, non-exclusive, royalty-free right to relicense your contribution under other terms, including future licences of the project. The maintainer may therefore use it under terms other than the Apache 2.0 future licence.
+3. You keep the copyright in your contribution.
+4. You have the right to make the contribution, and it is your own work or you are allowed to submit it.
 
-You confirm this by adding a `Signed-off-by: Your Name <you@example.com>` line to each commit, in the style of the [Developer Certificate of Origin](https://developercertificate.org/). There is no CLA bot. This section may change before the repository goes public.
+You confirm this by adding a `Signed-off-by: Your Name <you@example.com>` line to each commit (`git commit -s`), in the style of the [Developer Certificate of Origin](https://developercertificate.org/). A check on every pull request (`.github/workflows/dco.yml`) fails when a commit has no such line. There is no CLA bot. This section may change before the repository goes public.

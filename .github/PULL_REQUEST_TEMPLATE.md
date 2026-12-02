@@ -15,6 +15,6 @@
 - [ ] `cargo fmt --all -- --check` passes
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes
 - [ ] `cargo test --workspace` passes
-- [ ] Commits follow Conventional Commits and carry a `Signed-off-by` line
+- [ ] Commits follow Conventional Commits and carry a `Signed-off-by` line (`git commit -s`), which also grants the maintainer the right to relicense my contribution, see CONTRIBUTING.md
 - [ ] Tests and checks used a scratch `HOME` and a copy of a dex, never real notes or config
 - [ ] README or docs are updated when behaviour changes
