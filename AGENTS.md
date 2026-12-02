@@ -4,7 +4,7 @@ Rules for any coding agent or contributor working on Glyphdex, a local-first not
 
 ## Crates
 
-All crates are in `crates/`. `core`, `draw`, `live`, `graph` and `export` have no UI dependency.
+All crates are in `crates/`. `core`, `draw`, `live`, `graph` and `export` do not depend on `gpui`, `gpui-kit` or any other UI crate. `gpui` only reaches them through Cargo feature unification in the app build.
 
 | Crate | Role |
 |---|---|
@@ -92,7 +92,7 @@ Calls to AI command line tools are opt in and started by the user, with a timeou
 ## Decisions and docs
 
 - Record each decision as an ADR in `docs/adr/` named `NNNN-short-title.md`, with the next free number.
-- Known issue: ADR numbers must be unique. On this branch they run 0001 to 0017 with no repeat. The local `origin/main` ref used while writing this showed two files numbered 0014 (find and replace, setup wizard). Run `ls docs/adr` before adding one, and fix any repeat in its own commit.
+- ADR numbers must be unique. Run `ls docs/adr` for the next free number.
 - `docs/` numbering has gaps on purpose: 01, 07, 13 and 15 are in `docs/history/`.
 - Docs are lean and in plain language. No filler. Do not use dashes as punctuation in prose.
 - Add a feature in this order: ADR or spec, tests, a UI test where it fits, then update README and docs.
