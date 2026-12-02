@@ -25,6 +25,7 @@ fi
 mkdir -p "$OUT"
 ditto "$APP" "$STAGE/Glyphdex.app"
 ln -s /Applications "$STAGE/Applications"
+cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/"
 rm -f "$DMG"
 hdiutil create -volname "Glyphdex ${VERSION}" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 
