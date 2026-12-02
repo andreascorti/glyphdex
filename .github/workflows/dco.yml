@@ -1,0 +1,39 @@
+name: DCO
+
+on:
+  pull_request:
+    types: ['opened', 'synchronize', 'reopened']
+
+permissions:
+  pull-requests: read
+
+jobs:
+  signoff:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Signed-off-by lines
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number,
+              per_page: 100,
+            });
+            const owner = context.repo.owner.toLowerCase();
+            const exempt = (c) =>
+              c.parents.length > 1 ||
+              (c.author && c.author.type === 'Bot') ||
+              (c.author && c.author.login.toLowerCase() === owner);
+            const missing = commits.filter(
+              (c) => !exempt(c) && !/^Signed-off-by: .+ <.+>\s*$/m.test(c.commit.message)
+            );
+            if (missing.length > 0) {
+              const list = missing
+                .map((c) => `${c.sha.slice(0, 7)} ${c.commit.message.split('\n')[0]}`)
+                .join('\n');
+              core.setFailed(
+                `Commits without a Signed-off-by line (use git commit -s):\n${list}`
+              );
+            }
