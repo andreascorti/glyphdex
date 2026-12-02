@@ -134,8 +134,10 @@ fn drag(cx: &mut TestAppContext, drawing: Drawing, moves: usize) -> Run {
 fn drag_timing(cx: &mut TestAppContext) {
     let demo = drag(cx, demo_drawing(), 100);
     println!("demo drawing: {demo:?}");
-    let root = std::env::var("GLYPHDEX_PERF_VAULT")
-        .unwrap_or_else(|_| "/Users/ascorti/workspaces/archi_doc/notes".into());
+    let Ok(root) = std::env::var("GLYPHDEX_PERF_VAULT") else {
+        println!("skipped large drawing: set GLYPHDEX_PERF_VAULT to a dex path");
+        return;
+    };
     let biggest = glyphdex_draw::vault::find_drawings(std::path::Path::new(&root))
         .into_iter()
         .filter_map(|p| glyphdex_draw::vault::load(&p).ok().map(|d| (p, d)))
