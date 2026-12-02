@@ -158,5 +158,5 @@ From step 7 of [21-source-available-release-plan.md](21-source-available-release
 - [ ] An installed older build updated to the new release from inside the app (Settings, Updates, Check now).
 - [ ] The repo is public.
 - [ ] Private vulnerability reporting is enabled (Settings, Code security).
-- [ ] Discussions or Issues are enabled, as chosen, (the issue forms declare no labels, so none need creating first).
+- [ ] Discussions or Issues are enabled, as chosen. The issue forms declare no labels, so none need creating first.
 - [ ] An ADR records the licence decision and the alternatives.
