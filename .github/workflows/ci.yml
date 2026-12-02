@@ -20,6 +20,7 @@ jobs:
   fmt:
     name: Format
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       # rust-toolchain.toml pins the toolchain; rustup installs it on first use.
@@ -29,6 +30,7 @@ jobs:
   portable:
     name: Clippy and tests (portable crates, Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       PORTABLE: >-
         -p glyphdex-core -p glyphdex-draw -p glyphdex-live -p glyphdex-graph
@@ -56,6 +58,10 @@ jobs:
   macos:
     name: Build, clippy and tests (workspace, macOS)
     runs-on: macos-26
+    # timeout-minutes counts running time only. It caps a hung build but does not shorten a queue
+    # wait: a job that never gets a runner is cancelled by GitHub after about 15 minutes
+    # ("not acquired by Runner"). Re-run the job when that happens.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6

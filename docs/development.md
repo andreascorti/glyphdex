@@ -37,6 +37,8 @@ Two test files read a dex and skip when none is set. Point them at a copy, never
 
 Tests run with a scratch `HOME`. The toolchain comes from `rust-toolchain.toml`, and `~/.cargo` and `target` are cached with `actions/cache`. Update the `portable` crate list when you add a crate without a UI dependency.
 
+Jobs have `timeout-minutes` (10, 30 and 45) so a hung build fails instead of running for hours. The timeout counts running time only, so a macOS job can still fail with "not acquired by Runner" after about 15 minutes when GitHub has no capacity, and the fix is to re-run the job.
+
 ## Run and bundle
 
 `scripts/` entries:
