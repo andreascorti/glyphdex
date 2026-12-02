@@ -54,10 +54,11 @@ jobs:
           export HOME="$(mktemp -d)"
           cargo test $PORTABLE
 
-  # The app uses GPUI, which builds on macOS only. It runs on the macos-26 runner (Apple silicon).
+  # The app uses GPUI, which builds on macOS only. It runs on the macos-15 runner (Apple silicon) with the newest installed Xcode 26 selected,
+  # which gives the macOS 26 SDK without waiting for the scarcer macos-26 capacity.
   macos:
     name: Build, clippy and tests (workspace, macOS)
-    runs-on: macos-26
+    runs-on: macos-15
     # timeout-minutes counts running time only. It caps a hung build but does not shorten a queue
     # wait: a job that never gets a runner is cancelled by GitHub after about 15 minutes
     # ("not acquired by Runner"). Re-run the job when that happens.
@@ -70,8 +71,21 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: macos26-ci-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: macos26-ci-cargo-
+          key: macos15-xcode26-ci-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: macos15-xcode26-ci-cargo-
+      - name: Select Xcode 26
+        run: |
+          # Newest installed Xcode 26 (sorted by version), no hard coded patch version.
+          XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$XCODE" ]; then
+            echo "::error::No Xcode 26 found on this runner. Installed:"
+            ls -d /Applications/Xcode* || true
+            exit 1
+          fi
+          echo "Selecting $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+          xcrun --show-sdk-version
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Clippy
