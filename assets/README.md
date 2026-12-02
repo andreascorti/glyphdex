@@ -4,7 +4,7 @@ This package contains editable SVG masters, transparent PNG exports, a macOS ico
 
 ## Install into your project
 Copy the contents of this folder into:
-`/Users/ascorti/personal_project/glyphdex/assets`
+`assets/` at the repository root
 
 ## Build macOS .icns (run on macOS)
 ```bash
