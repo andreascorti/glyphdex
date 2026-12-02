@@ -1,6 +1,6 @@
 # brand assets
 
-The user supplied the brand package in `assets/`, with its own guide (`assets/README.md`, `assets/brand/Brand-Guidelines.md`). Those two files are the authority; this page only records how the app and the build use them. The previous package is kept, unused, in `assets/old_brand/`.
+The user supplied the brand package in `assets/`, with its own guide (`assets/README.md`, `assets/brand/Brand-Guidelines.md`). Those two files are the authority; this page only records how the app and the build use them.
 
 ## The mark
 
