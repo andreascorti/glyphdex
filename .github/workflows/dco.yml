@@ -21,8 +21,13 @@ jobs:
               pull_number: context.payload.pull_request.number,
               per_page: 100,
             });
+            const owner = context.repo.owner.toLowerCase();
+            const exempt = (c) =>
+              c.parents.length > 1 ||
+              (c.author && c.author.type === 'Bot') ||
+              (c.author && c.author.login.toLowerCase() === owner);
             const missing = commits.filter(
-              (c) => !/^Signed-off-by: .+ <.+>\s*$/m.test(c.commit.message)
+              (c) => !exempt(c) && !/^Signed-off-by: .+ <.+>\s*$/m.test(c.commit.message)
             );
             if (missing.length > 0) {
               const list = missing

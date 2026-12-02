@@ -40,8 +40,6 @@ Never point a test run or a manual launch at your real notes or your real config
 
 ## Contribution terms
 
-<!-- decision pending: CLA or DCO -->
-
 By contributing, you agree that:
 
 1. Your contribution is licensed to the project under the project licence, FSL-1.1-ALv2 (which converts to Apache 2.0 two years after each release).
@@ -49,4 +47,4 @@ By contributing, you agree that:
 3. You keep the copyright in your contribution.
 4. You have the right to make the contribution, and it is your own work or you are allowed to submit it.
 
-You confirm this by adding a `Signed-off-by: Your Name <you@example.com>` line to each commit (`git commit -s`), in the style of the [Developer Certificate of Origin](https://developercertificate.org/). A check on every pull request (`.github/workflows/dco.yml`) fails when a commit has no such line. There is no CLA bot. This section may change before the repository goes public.
+You confirm this by adding a `Signed-off-by: Your Name <you@example.com>` line to each commit (`git commit -s`), in the style of the [Developer Certificate of Origin](https://developercertificate.org/). A check on every pull request (`.github/workflows/dco.yml`) fails when a commit has no such line. There is no CLA bot. The check skips merge commits, bot authors and commits authored by the repository owner, because the maintainer's own commits are covered by the grant above.
