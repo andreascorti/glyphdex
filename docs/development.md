@@ -4,7 +4,7 @@ How to build, test, bundle and release Glyphdex. The short rules are in [AGENTS.
 
 ## Requirements
 
-- macOS 13 or later and the Xcode command line tools.
+- The Xcode command line tools. The app runs on macOS 13 or later (`LSMinimumSystemVersion`).
 - rustup. The toolchain is pinned in `rust-toolchain.toml` with the reason; the first `cargo` call installs it. The global default is untouched.
 - Python 3 for the scripts in `scripts/`.
 
