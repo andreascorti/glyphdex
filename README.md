@@ -166,8 +166,10 @@ Tests never touch your settings or your dex: they use temporary folders and no c
 
 ## Licence
 
-Glyphdex is source-available under the Functional Source License (FSL-1.1-Apache-2.0), see [LICENSE](LICENSE). You can read, run, modify and self-host it, but you cannot use it to offer a competing commercial product or service. Each version converts to Apache-2.0 two years after its release. Third party components and their licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Source-available, not open source.
+
+Glyphdex is source-available under the Functional Source License (FSL-1.1-ALv2), see [LICENSE](LICENSE). You can use, copy, modify and redistribute it for any Permitted Purpose, which includes internal use, but not for a Competing Use. See the Competing Use definition in the [LICENSE](LICENSE) for the exact terms. Each version converts to an Apache 2.0 future licence on the second anniversary of its release, so old releases become Apache 2.0 after two years. Third party components and their licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ### Trademark
 
-The name Glyphdex and the Glyphdex logo are trademarks. A fork or redistributed modified version must be renamed and must not use the logo. These trademark terms are not part of the licence.
+The name Glyphdex and the Glyphdex logo are trademarks of the author. Please rename a fork or modified version and do not use the logo. This is a request that relies on trademark law, it is not a term of the licence, and the licence is unchanged by it.
