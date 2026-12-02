@@ -74,7 +74,7 @@ jobs:
           - arch: intel
             runner: macos-26-intel
           - arch: apple-silicon
-            runner: xcode-27
+            runner: macos-26
     steps:
       - uses: actions/checkout@v7
 

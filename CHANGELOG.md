@@ -18,7 +18,7 @@ Entries come from the git history and tags of `main`. Each release is cut by the
 
 ### Changed
 
-- The release workflow builds the DMGs on macOS 26 (Intel) and the Xcode 27 SDK (Apple silicon) runners (#20).
+- The release workflow builds the DMGs on macOS 26 runners, Intel and Apple silicon (#20).
 
 ## [0.2.0] - 2026-12-01
 
