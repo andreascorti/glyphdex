@@ -3,7 +3,7 @@ name = "glyphdex-live"
 description = "glyphdex live preview editor core: buffer, undo, markdown line analysis and the source/display map (no UI dependency)"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

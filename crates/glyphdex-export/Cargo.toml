@@ -3,7 +3,7 @@ name = "glyphdex-export"
 description = "glyphdex export backends: markdown+SVG (ADR 0003) and Confluence ADF (ADR 0006), no UI dependency"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]
