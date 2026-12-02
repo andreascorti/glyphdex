@@ -1,0 +1,39 @@
+# Third party notices
+
+Glyphdex is source-available under the Functional Source License (FSL-1.1-ALv2), see `LICENSE`. It includes the third party components below, each under its own licence.
+
+This file is generated. To regenerate it from `Cargo.lock` (no build needed), run from the repository root:
+
+```bash
+cargo install cargo-about --locked --features cli
+cargo about generate --locked about.hbs -o THIRD_PARTY_NOTICES.md
+```
+
+## Mozilla Public License 2.0 components
+
+These crates are under the MPL-2.0 and are linked unmodified. Their source code is available at the links below, and the full licence text is in the list further down.
+
+- nucleo-matcher: https://github.com/helix-editor/nucleo
+- option-ext: https://github.com/soc/option-ext
+
+## Licences in use
+
+{{#each overview}}
+- [{{{name}}}](#{{id}}) ({{count}} crates)
+{{/each}}
+
+{{#each licenses}}
+## {{{name}}}
+<a id="{{id}}"></a>
+
+Used by:
+
+{{#each used_by}}
+- [{{crate.name}} {{crate.version}}]({{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}})
+{{/each}}
+
+```text
+{{{text}}}
+```
+
+{{/each}}
