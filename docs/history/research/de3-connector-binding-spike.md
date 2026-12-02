@@ -45,10 +45,6 @@ No failure points at a wrong formula for a shape type. Rotated shapes (9 ends) a
 
 Box with 7 bound arrows in `secure-bootstrap-current.excalidraw.md`, moved by (120, 60), then resized x1.5. An unmoved re-route drifts 0.000 px. Arrows follow, stay on the outline at their gap, and the label moves with the box.
 
-- /Users/ascorti/.kiro/crew/scratch/runtime-8ad2e39a/de3-out/secure-bootstrap-0-original.png
-- /Users/ascorti/.kiro/crew/scratch/runtime-8ad2e39a/de3-out/secure-bootstrap-1-moved.png
-- /Users/ascorti/.kiro/crew/scratch/runtime-8ad2e39a/de3-out/secure-bootstrap-2-resized.png (not inspected by eye)
-
 Caveat: arrow endpoints on a moved box jump when the stored end was inside the shape; that matches Excalidraw.
 
 ## Verdict: DE3 risk reduced (geometry sound, not fully retired)

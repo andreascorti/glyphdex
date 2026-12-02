@@ -29,7 +29,7 @@ So: a focused `LiveEditor` element of our own, on GPUI primitives that are solid
 
 | phase | scope | done when |
 |---|---|---|
-| 0 spike (3 days) | element renders a real note with hidden markers and sized headings; caret, typing, IME, backspace; display map with tests | typing in `AI in Design Factory.md` looks live and saves byte-correct text; go or no-go |
+| 0 spike (3 days) | element renders a real note with hidden markers and sized headings; caret, typing, IME, backspace; display map with tests | typing in `AI in Design Systems.md` looks live and saves byte-correct text; go or no-go |
 | 1 editor basics (1 week) | selection (shift and mouse drag, double and triple click), word and line moves, undo/redo with grouping, copy/cut/paste, select all, scrolling, visible-line layout | all keyboard and mouse basics behave like a normal text editor; a 15 KB note types without lag |
 | 2 markdown behaviour (4 days) | Enter continues lists, tasks and quotes (numbers increment), Enter on an empty item ends the list, Tab and Shift+Tab indent, click toggles tasks, Cmd+click opens links and wikilinks | the Obsidian list and task habits work |
 | 3 blocks (4 days) | drawings inline with Edit and Delete, code blocks with highlighting, tables rendered off the caret, callouts, embeds when image support lands | a converted Obsidian note reads like Obsidian |

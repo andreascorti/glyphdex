@@ -1,6 +1,6 @@
 # feature inventory
 
-Measured from the real vault (`~/workspaces/archi_doc/notes`, 667 markdown notes) on 2026-11-13. This is what is actually used, by evidence, not by what is installed.
+Measured from the real vault (the owner's real Obsidian vault, 667 markdown notes) on 2026-11-13. This is what is actually used, by evidence, not by what is installed.
 
 ## Used (must rebuild)
 
