@@ -1,6 +1,6 @@
 # Security policy
 
-Glyphdex is source-available software under the FSL-1.1-Apache-2.0 licence.
+Glyphdex is source-available software under the FSL-1.1-ALv2 licence (Functional Source License with an Apache 2.0 future licence).
 
 ## Reporting a vulnerability
 
