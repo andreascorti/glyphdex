@@ -61,8 +61,24 @@ fn hidden(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().starts_with('.')
 }
 
+/// Resolve symlinks even when `p` does not exist yet: canonicalise the
+/// deepest existing ancestor and re-append the missing tail. A plain
+/// fallback to `p` would compare `/var/...` with `/private/var/...`.
 fn canon(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    let mut tail = Vec::new();
+    let mut cur = p;
+    loop {
+        if let Ok(c) = cur.canonicalize() {
+            return tail.iter().rev().fold(c, |acc, n| acc.join(n));
+        }
+        match (cur.file_name(), cur.parent()) {
+            (Some(n), Some(parent)) => {
+                tail.push(n);
+                cur = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
 }
 
 /// Every visible file under `root`, relative, `/`-separated, sorted.
@@ -383,6 +399,17 @@ mod tests {
             import_obsidian(&src.path().join("Notes"), src.path()).is_err(),
             "around the vault"
         );
+        #[cfg(unix)]
+        {
+            // A not-yet-existing destination reached through a symlink.
+            let links = tempfile::tempdir().unwrap();
+            let link = links.path().join("link");
+            std::os::unix::fs::symlink(src.path(), &link).unwrap();
+            assert!(
+                import_obsidian(src.path(), &link.join("a/b/dex")).is_err(),
+                "inside the vault through a symlink"
+            );
+        }
         let full = tempfile::tempdir().unwrap();
         std::fs::write(full.path().join("x.md"), "x").unwrap();
         assert!(
