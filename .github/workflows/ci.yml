@@ -52,10 +52,10 @@ jobs:
           export HOME="$(mktemp -d)"
           cargo test $PORTABLE
 
-  # The app uses GPUI, which builds on macOS only. Same runner label as the release workflow.
+  # The app uses GPUI, which builds on macOS only. It runs on the macos-26 runner (Apple silicon).
   macos:
     name: Build, clippy and tests (workspace, macOS)
-    runs-on: xcode-27
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
@@ -64,8 +64,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: macos-ci-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: macos-ci-cargo-
+          key: macos26-ci-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: macos26-ci-cargo-
       - name: Build
         run: cargo build --workspace --all-targets
       - name: Clippy

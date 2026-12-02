@@ -33,7 +33,7 @@ Two test files read a dex and skip when none is set. Point them at a copy, never
 
 - `fmt`: `cargo fmt --all --check`.
 - `portable`: clippy with `-D warnings` and tests of `core`, `draw`, `live`, `graph`, `export`, `ai` and `mcp` on Linux. These crates have no UI dependency.
-- `macos`: build, clippy and tests of the whole workspace on macOS, because GPUI builds there only. It uses the runner label of the release workflow.
+- `macos`: build, clippy and tests of the whole workspace on macOS, because GPUI builds there only. It runs on the `macos-26` runner (Apple silicon).
 
 Tests run with a scratch `HOME`. The toolchain comes from `rust-toolchain.toml`, and `~/.cargo` and `target` are cached with `actions/cache`. Update the `portable` crate list when you add a crate without a UI dependency.
 
