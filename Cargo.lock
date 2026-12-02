@@ -2356,7 +2356,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-ai"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2364,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "glyphdex-ai",
@@ -2388,7 +2388,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "notify",
@@ -2400,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-draw"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lz-str",
  "resvg 0.45.1",
@@ -2410,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-export"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "glyphdex-core",
@@ -2424,7 +2424,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-graph"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "glyphdex-core",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-live"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "pulldown-cmark",
@@ -2446,7 +2446,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "glyphdex-core",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-menubar"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -2475,7 +2475,7 @@ dependencies = [
 
 [[package]]
 name = "glyphdex-update"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
