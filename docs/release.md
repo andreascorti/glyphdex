@@ -149,7 +149,7 @@ From step 7 of [21-source-available-release-plan.md](21-source-available-release
 - [ ] OWNER DECISION taken: full or squashed history (section 5).
 - [ ] Blockers from the plan cleared: employer IP check, CLA or DCO, Apple Developer account, asset audit.
 - [ ] History and content scan done (gitleaks or trufflehog), no secrets or personal paths.
-- [ ] Gates green on a clean checkout: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo deny check licenses` once `deny.toml` exists.
+- [ ] Gates green on a clean checkout: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo deny check licenses`.
 - [ ] `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md` are in the repo.
 - [ ] `UPDATE_SIGNING_KEY` is set, its public key is in `EMBEDDED_PUBLIC_KEY`, and the private key is backed up outside GitHub.
 - [ ] Developer ID and notarization secrets are set (section 2), or the owner accepted shipping ad hoc.
@@ -158,5 +158,5 @@ From step 7 of [21-source-available-release-plan.md](21-source-available-release
 - [ ] An installed older build updated to the new release from inside the app (Settings, Updates, Check now).
 - [ ] The repo is public.
 - [ ] Private vulnerability reporting is enabled (Settings, Code security).
-- [ ] Discussions or Issues are enabled, as chosen, with the labels used by the issue forms created first.
+- [ ] Discussions or Issues are enabled, as chosen, (the issue forms declare no labels, so none need creating first).
 - [ ] An ADR records the licence decision and the alternatives.
