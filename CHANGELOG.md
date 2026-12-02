@@ -10,6 +10,9 @@ Entries come from the git history and tags of `main`. Each release is cut by the
 
 - The source-available release plan, `docs/21-source-available-release-plan.md`.
 - This changelog and the release runbook, `docs/release.md`.
+- The source-available licence, FSL-1.1-ALv2 (Functional Source License, Apache 2.0 future licence), with the decision recorded in ADR 0018.
+- Contributor and agent docs: `AGENTS.md`, `docs/development.md`, `CONTRIBUTING.md`, `SECURITY.md` and `CODE_OF_CONDUCT.md`.
+- Third party notices in `THIRD_PARTY_NOTICES.md` and a licence check with `cargo deny check licenses`.
 
 ## [0.2.1] - 2026-12-02
 
