@@ -72,9 +72,9 @@ jobs:
       matrix:
         include:
           - arch: intel
-            runner: macos-15-intel
+            runner: macos-26-intel
           - arch: apple-silicon
-            runner: macos-15
+            runner: xcode-27
     steps:
       - uses: actions/checkout@v7
 
