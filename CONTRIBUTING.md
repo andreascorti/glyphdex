@@ -24,7 +24,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-All three must pass.
+All three must pass. The same checks run on every pull request in `.github/workflows/ci.yml`: formatting, then clippy and tests of the crates without a UI dependency on Linux, then build, clippy and tests of the whole workspace on macOS. A pull request needs them green to merge.
 
 ## Test safely
 

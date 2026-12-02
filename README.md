@@ -4,6 +4,10 @@
 
 <h1 align="center">Glyphdex</h1>
 
+<p align="center">
+  <a href="https://github.com/andreascorti/glyphdex/actions/workflows/ci.yml"><img src="https://github.com/andreascorti/glyphdex/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
+
 A local-first notes app for macOS, written in Rust on [GPUI](https://www.gpui.rs) with [gpui-component](https://github.com/longbridge/gpui-component). It replaces Obsidian for one person's real use: markdown notes with hand-drawn diagrams inside them, tasks gathered on a Home dashboard, wikilinks, search, a knowledge graph, and agents that can write notes through MCP.
 
 Your notes stay plain markdown files in a folder (the **dex**). They open in Obsidian too, and nothing needs a server or an account.

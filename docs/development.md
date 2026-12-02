@@ -27,6 +27,16 @@ Two test files read a dex and skip when none is set. Point them at a copy, never
 - `crates/glyphdex-core/tests/okf_dex.rs`: set `GLYPHDEX_DEX_COPY`.
 - `crates/glyphdex-core/tests/real_vault.rs`: set `GLYPHDEX_REAL_VAULT`, run with `-- --ignored`.
 
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`, and cancels a run when a newer commit arrives. It has three jobs:
+
+- `fmt`: `cargo fmt --all --check`.
+- `portable`: clippy with `-D warnings` and tests of `core`, `draw`, `live`, `graph`, `export`, `ai` and `mcp` on Linux. These crates have no UI dependency.
+- `macos`: build, clippy and tests of the whole workspace on macOS, because GPUI builds there only. It uses the runner label of the release workflow.
+
+Tests run with a scratch `HOME`. The toolchain comes from `rust-toolchain.toml`, and `~/.cargo` and `target` are cached with `actions/cache`. Update the `portable` crate list when you add a crate without a UI dependency.
+
 ## Run and bundle
 
 `scripts/` entries:
