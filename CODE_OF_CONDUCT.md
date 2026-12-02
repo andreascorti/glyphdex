@@ -62,7 +62,9 @@ Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement through GitHub
 private reporting: open the Security tab of this repository and choose "Report a
 vulnerability", and mark the report as a Code of Conduct matter. All complaints
-will be reviewed and investigated promptly and fairly.
+will be reviewed and investigated promptly and fairly. Reports about the
+maintainer should go to GitHub Support instead, because the maintainer would
+otherwise receive them.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.
