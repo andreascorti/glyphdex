@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml pins the toolchain; rustup installs it on first use.
+      - run: cargo fmt --all --check
+
+  # The crates without a UI dependency (see AGENTS.md). They build and test on Linux.
+  portable:
+    name: Clippy and tests (portable crates, Linux)
+    runs-on: ubuntu-latest
+    env:
+      PORTABLE: >-
+        -p glyphdex-core -p glyphdex-draw -p glyphdex-live -p glyphdex-graph
+        -p glyphdex-export -p glyphdex-ai -p glyphdex-mcp
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: linux-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: linux-cargo-
+      - name: Clippy
+        run: cargo clippy $PORTABLE --all-targets -- -D warnings
+      - name: Tests
+        run: |
+          # Tests must never touch a real HOME. Keep the toolchain and registry where they are.
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$(mktemp -d)"
+          cargo test $PORTABLE
+
+  # The app uses GPUI, which builds on macOS only. Same runner label as the release workflow.
+  macos:
+    name: Build, clippy and tests (workspace, macOS)
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-ci-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: macos-ci-cargo-
+      - name: Build
+        run: cargo build --workspace --all-targets
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: |
+          # Tests must never touch a real HOME. Keep the toolchain and registry where they are.
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$(mktemp -d)"
+          cargo test --workspace
