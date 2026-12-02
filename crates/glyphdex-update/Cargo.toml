@@ -3,7 +3,7 @@ name = "glyphdex-update"
 description = "glyphdex in-app updates: manifest, Ed25519 verification, download, unpack, install (ADR 0017)"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

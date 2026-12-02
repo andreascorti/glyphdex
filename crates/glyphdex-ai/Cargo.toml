@@ -3,7 +3,7 @@ name = "glyphdex-ai"
 description = "glyphdex connector to the AI command-line tools already installed on the Mac (ADR 0013)"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -42,6 +42,8 @@ cp "$APP_BIN" "$STAGE/Contents/MacOS/glyphdex"
 cp "$INSTALL_BIN" "$STAGE/Contents/MacOS/glyphdex-install"
 cp "$MENUBAR_BIN" "$STAGE/Contents/Helpers/Glyphdex Menu.app/Contents/MacOS/glyphdex-menubar"
 python3 "$ROOT/scripts/png-to-icns.py" "$ICONSET" "$STAGE/Contents/Resources/Glyphdex.icns"
+# Licence and third party notices travel with every copy of the app (FSL redistribution clause).
+cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/Contents/Resources/"
 
 cat > "$STAGE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

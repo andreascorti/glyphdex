@@ -163,3 +163,13 @@ cargo test --workspace
 ```
 
 Tests never touch your settings or your dex: they use temporary folders and no config file. When you try a build by hand, give it a scratch `HOME` so your real settings stay untouched.
+
+## Licence
+
+Source-available, not open source.
+
+Glyphdex is source-available under the Functional Source License (FSL-1.1-ALv2), see [LICENSE](LICENSE). You can use, copy, modify and redistribute it for any Permitted Purpose, which includes internal use, but not for a Competing Use. See the Competing Use definition in the [LICENSE](LICENSE) for the exact terms. Each version converts to an Apache 2.0 future licence on the second anniversary of its release, so old releases become Apache 2.0 after two years. Third party components and their licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Trademark
+
+The name Glyphdex and the Glyphdex logo are trademarks of the author. Please rename a fork or modified version and do not use the logo. This is a request that relies on trademark law, it is not a term of the licence, and the licence is unchanged by it.

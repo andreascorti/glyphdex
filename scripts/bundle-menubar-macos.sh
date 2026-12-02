@@ -23,6 +23,8 @@ BIN="$ROOT/target/$PROFILE/glyphdex-menubar"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/glyphdex-menubar"
+mkdir -p "$APP/Contents/Resources"
+cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

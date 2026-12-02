@@ -3,7 +3,7 @@ name = "glyphdex-mcp"
 description = "glyphdex MCP server (stdio, and local HTTP from the app): lets an AI assistant create and edit notes, tasks and drawings in a dex"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 
 [lib]
