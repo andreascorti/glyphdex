@@ -18,7 +18,7 @@ See how notes relate, find things that should be connected, and let agents help 
 | tags | 24 distinct, on 18 notes |
 | folders | 301 notes under "00 Archi notes", 129 meetings, 68 at the root |
 
-Consequence: a plain link graph would be 475 dots and a few small clusters. The explicit graph is the skeleton, and most of the value is in structure nobody has written down yet: mentions of other notes' titles without a link, shared topics, and entities (Nevio, Cockpit, A2UI, Design Factory) spread over many notes. That is where agents help, so the plan has two layers.
+Consequence: a plain link graph would be 475 dots and a few small clusters. The explicit graph is the skeleton, and most of the value is in structure nobody has written down yet: mentions of other notes' titles without a link, shared topics, and entities (Nevio, Cockpit, A2UI, Design Systems) spread over many notes. That is where agents help, so the plan has two layers.
 
 ## Two layers
 

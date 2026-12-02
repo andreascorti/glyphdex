@@ -70,7 +70,7 @@ cargo build --release -p glyphdex-mcp
 {
   "mcpServers": {
     "glyphdex": {
-      "command": "/Users/ascorti/personal_project/glyphdex/target/release/glyphdex-mcp",
+      "command": "/path/to/glyphdex/target/release/glyphdex-mcp",
       "args": ["--dex", "/path/to/dex"]
     }
   }

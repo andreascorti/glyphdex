@@ -1,6 +1,6 @@
 # homepage and tasks
 
-Derived from the user's real Obsidian Home note (`~/workspaces/archi_doc/notes/Home.md`), which opens on startup. It is not a static note; it is a live dashboard that aggregates tasks from across the whole vault.
+Derived from the user's real Obsidian Home note (`Home.md` in the owner's real Obsidian vault), which opens on startup. It is not a static note; it is a live dashboard that aggregates tasks from across the whole vault.
 
 ## Design direction
 

@@ -339,7 +339,7 @@ mod tests {
             "00 Archi notes/004 Nevio/001 Cockpit.md",
             "02 Meeting Notes/Interview prototype - Marine.md",
             "Generic tasks.md",
-            "AI in Design Factory.md",
+            "AI in Design Systems.md",
             "00 Archi notes/Architecture review.md",
         ]
         .iter()

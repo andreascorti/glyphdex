@@ -10,10 +10,7 @@ use chrono::{NaiveDate, Weekday};
 use glyphdex_core::{Index, Note, Vault};
 
 fn vault_path() -> Option<PathBuf> {
-    let p = std::env::var_os("GLYPHDEX_REAL_VAULT").map_or_else(
-        || PathBuf::from("/Users/ascorti/workspaces/archi_doc/notes"),
-        PathBuf::from,
-    );
+    let p = PathBuf::from(std::env::var_os("GLYPHDEX_REAL_VAULT")?);
     p.is_dir().then_some(p)
 }
 
